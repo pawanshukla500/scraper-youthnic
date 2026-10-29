@@ -3,8 +3,8 @@
   "appName": "Flipkart Scraper Desktop Worker",
   "databaseUrl": "postgresql://pawanshukla:Xchange4SQL%24@200.141.1.119:5433/scapingtoo",
   "port": 48291,
-  "githubRepo": "pawanshukla500/flipkart-scraper-worker",
-  "autoUpdateCheck": true,
+  "githubRepo": "",
+  "autoUpdateCheck": false,
   "scheduler": {
     "enabled": true,
     "offerTime": "09:00",

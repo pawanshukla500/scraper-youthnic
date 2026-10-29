@@ -15,7 +15,7 @@ function loadConfig() {
   } catch (_) {}
   return {
     version: '1.0.0',
-    githubRepo: 'pawanshukla500/flipkart-scraper-worker'
+    githubRepo: ''
   };
 }
 
@@ -122,7 +122,7 @@ class GitHubUpdater {
 
   getRepo() {
     const cfg = loadConfig();
-    return cfg.githubRepo || 'pawanshukla500/flipkart-scraper-worker';
+    return cfg.githubRepo || '';
   }
 
   async checkForUpdates() {
@@ -132,7 +132,17 @@ class GitHubUpdater {
     try {
       const cfg = loadConfig();
       const currentVer = cfg.version || '1.0.0';
-      const repo = cfg.githubRepo || 'pawanshukla500/flipkart-scraper-worker';
+      const repo = cfg.githubRepo || '';
+
+      if (!repo || repo.trim() === '' || repo === 'none') {
+        return {
+          ok: true,
+          hasUpdate: false,
+          currentVersion: currentVer,
+          localMode: true,
+          message: 'Local testing mode: remote repository checks disabled until new report repository is created.'
+        };
+      }
 
       const apiUrl = `https://api.github.com/repos/${repo}/releases/latest`;
       console.log(`[UPDATER] Checking GitHub Releases: ${apiUrl}`);
