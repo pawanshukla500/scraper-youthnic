@@ -1,6 +1,6 @@
 'use strict';
 
-const { Pool } = require('pg');
+const { Pool, Client } = require('pg');
 const fs = require('fs');
 const path = require('path');
 
@@ -255,7 +255,91 @@ async function ensureSchema() {
   try {
     await query(`ALTER TABLE listing_selling_prices ADD COLUMN IF NOT EXISTS attempt_count INT NOT NULL DEFAULT 0;`);
   } catch (_) {}
+  try {
+    await query(`
+      CREATE OR REPLACE FUNCTION notify_job_queue_event()
+      RETURNS trigger AS $$
+      BEGIN
+        IF NEW.status IN ('queued', 'pending') THEN
+          PERFORM pg_notify('job_queue_events', json_build_object('table', TG_TABLE_NAME, 'id', NEW.id, 'status', NEW.status)::text);
+        END IF;
+        RETURN NEW;
+      END;
+      $$ LANGUAGE plpgsql;
+
+      DROP TRIGGER IF EXISTS trg_notify_scrape_jobs ON scrape_jobs;
+      CREATE TRIGGER trg_notify_scrape_jobs
+      AFTER INSERT OR UPDATE OF status ON scrape_jobs
+      FOR EACH ROW EXECUTE FUNCTION notify_job_queue_event();
+
+      DROP TRIGGER IF EXISTS trg_notify_price_scrape_jobs ON price_scrape_jobs;
+      CREATE TRIGGER trg_notify_price_scrape_jobs
+      AFTER INSERT OR UPDATE OF status ON price_scrape_jobs
+      FOR EACH ROW EXECUTE FUNCTION notify_job_queue_event();
+
+      DROP TRIGGER IF EXISTS trg_notify_recall_scrape_jobs ON recall_scrape_jobs;
+      CREATE TRIGGER trg_notify_recall_scrape_jobs
+      AFTER INSERT OR UPDATE OF status ON recall_scrape_jobs
+      FOR EACH ROW EXECUTE FUNCTION notify_job_queue_event();
+    `);
+  } catch (_) {}
   schemaChecked = true;
+}
+
+let listenerClient = null;
+let listenerReconnectTimeout = null;
+
+function startQueueListener(onNotification, onLog) {
+  if (listenerClient) {
+    try { listenerClient.end(); } catch (_) {}
+    listenerClient = null;
+  }
+  if (listenerReconnectTimeout) {
+    clearTimeout(listenerReconnectTimeout);
+    listenerReconnectTimeout = null;
+  }
+
+  const url = currentConfig.databaseUrl;
+  const isSsl = /sslmode=require|neon\.tech/i.test(url);
+  const client = new Client({
+    connectionString: url,
+    ssl: isSsl ? { rejectUnauthorized: false } : undefined,
+    connectionTimeoutMillis: 10000,
+  });
+
+  client.connect().then(async () => {
+    listenerClient = client;
+    await client.query('LISTEN job_queue_events');
+    if (onLog) onLog('info', 'PostgreSQL LISTEN active on channel "job_queue_events" (instant <50ms dispatch)');
+    
+    client.on('notification', (msg) => {
+      try {
+        const payload = msg.payload ? JSON.parse(msg.payload) : {};
+        if (onNotification) onNotification(payload);
+      } catch (_) {
+        if (onNotification) onNotification({ raw: msg.payload });
+      }
+    });
+  }).catch((err) => {
+    if (onLog) onLog('warn', `PostgreSQL LISTEN connect error: ${err.message}. Retrying in 8s...`);
+    listenerReconnectTimeout = setTimeout(() => startQueueListener(onNotification, onLog), 8000);
+  });
+
+  client.on('error', (err) => {
+    if (onLog) onLog('warn', `PostgreSQL LISTEN connection lost: ${err.message}. Reconnecting...`);
+    try { client.end(); } catch (_) {}
+    listenerClient = null;
+    if (!listenerReconnectTimeout) {
+      listenerReconnectTimeout = setTimeout(() => startQueueListener(onNotification, onLog), 8000);
+    }
+  });
+
+  client.on('end', () => {
+    listenerClient = null;
+    if (!listenerReconnectTimeout) {
+      listenerReconnectTimeout = setTimeout(() => startQueueListener(onNotification, onLog), 8000);
+    }
+  });
 }
 
 async function getDbStats() {
@@ -307,4 +391,5 @@ module.exports = {
   ensureSchema,
   getDbStats,
   updateDatabaseUrl,
+  startQueueListener,
 };
