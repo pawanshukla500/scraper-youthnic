@@ -146,25 +146,37 @@ https://scraper.youthnic.shop/
 
 Set-Content (Join-Path $TargetDir "README.txt") -Value $ReadmeContent -Encoding UTF8
 
-# 9. Create Distribution ZIP Files
-Write-Host "[*] Creating distribution zip: $ZipFile..." -ForegroundColor Cyan
+# 9. Create 100% Standard Windows Explorer Compatible Distribution ZIP Files
+Write-Host "[*] Creating standard Windows Explorer-compliant distribution zip: $ZipFile..." -ForegroundColor Cyan
 if (Test-Path $ZipFile) { Remove-Item $ZipFile -Force }
 if (Test-Path $GenericZip) { Remove-Item $GenericZip -Force }
 
-$tarExe = Get-Command tar.exe -ErrorAction SilentlyContinue
-if ($tarExe) {
-    Write-Host "    [+] Using high-speed tar.exe archiver..." -ForegroundColor Gray
-    & tar.exe -a -c -f $ZipFile -C $TargetDir .
-} else {
-    Compress-Archive -Path "$TargetDir\*" -DestinationPath $ZipFile -CompressionLevel Optimal
-}
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+[System.IO.Compression.ZipFile]::CreateFromDirectory($TargetDir, $ZipFile, [System.IO.Compression.CompressionLevel]::Optimal, $false)
 Copy-Item $ZipFile $GenericZip -Force
 
 $ZipSizeMb = [math]::Round((Get-Item $ZipFile).Length / 1MB, 2)
+Write-Host "    [+] Created standard Windows ZIP: $ZipFile ($ZipSizeMb MB)" -ForegroundColor Green
+
+# 10. Compile Single-File Standalone Windows Setup Installer (.exe)
+Write-Host "[*] Compiling standalone Windows Setup Installer (Flipkart-Scraper-Worker-Setup.exe)..." -ForegroundColor Cyan
+$InstallerCs = Join-Path $ScriptDir "desktop-worker\Installer\FlipkartWorkerInstaller.cs"
+$InstallerExe = Join-Path $ScriptDir "Flipkart-Scraper-Worker-Setup.exe"
+if (Test-Path $InstallerExe) { Remove-Item $InstallerExe -Force }
+
+$resArg = "/res:$ZipFile,PackagePayload"
+& $CscPath /target:winexe /optimize+ /platform:anycpu /r:System.dll /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll /r:Microsoft.CSharp.dll "`"$resArg`"" /out:"$InstallerExe" "$InstallerCs"
+if ($LASTEXITCODE -eq 0) {
+    $SetupSizeMb = [math]::Round((Get-Item $InstallerExe).Length / 1MB, 2)
+    Write-Host "    [+] Built standalone installer: $InstallerExe ($SetupSizeMb MB)" -ForegroundColor Green
+} else {
+    Write-Host "    [-] Warning: Installer compilation failed, but ZIP packages are ready." -ForegroundColor Yellow
+}
 
 Write-Host "============================================================" -ForegroundColor Green
 Write-Host " BUILD SUCCESSFUL!" -ForegroundColor Green
 Write-Host " Package Directory: $TargetDir" -ForegroundColor Green
+Write-Host " Setup Installer:   $InstallerExe" -ForegroundColor Green
 Write-Host " Distribution ZIP:  $ZipFile ($ZipSizeMb MB)" -ForegroundColor Green
 Write-Host " Generic ZIP:       $GenericZip ($ZipSizeMb MB)" -ForegroundColor Green
 Write-Host "============================================================" -ForegroundColor Green

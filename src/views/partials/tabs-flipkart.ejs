@@ -1,0 +1,74 @@
+<%
+  const _tab = typeof activeTab !== 'undefined' ? activeTab : '';
+%>
+<nav class="tab-bar" aria-label="Flipkart Operations navigation">
+  <a href="/offers/live" class="tab-item <%= _tab === 'offers-live' ? 'active' : '' %>" <%= _tab === 'offers-live' ? 'aria-current="page"' : '' %>>
+    <span class="tab-icon">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon>
+      </svg>
+    </span>
+    <span>Offer Scraping</span>
+  </a>
+  <a href="/offers" class="tab-item <%= _tab === 'offers' ? 'active' : '' %>" <%= _tab === 'offers' ? 'aria-current="page"' : '' %>>
+    <span class="tab-icon">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <line x1="8" y1="6" x2="21" y2="6"></line>
+        <line x1="8" y1="12" x2="21" y2="12"></line>
+        <line x1="8" y1="18" x2="21" y2="18"></line>
+        <line x1="3" y1="6" x2="3.01" y2="6"></line>
+        <line x1="3" y1="12" x2="3.01" y2="12"></line>
+        <line x1="3" y1="18" x2="3.01" y2="18"></line>
+      </svg>
+    </span>
+    <span>Offer Reports</span>
+  </a>
+  <a href="/prices/live" class="tab-item <%= _tab === 'prices-live' ? 'active' : '' %>" <%= _tab === 'prices-live' ? 'aria-current="page"' : '' %>>
+    <span class="tab-icon">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"></path>
+        <line x1="7" y1="7" x2="7.01" y2="7"></line>
+      </svg>
+    </span>
+    <span>Price Scraping</span>
+  </a>
+  <a href="/prices" class="tab-item <%= _tab === 'prices' ? 'active' : '' %>" <%= _tab === 'prices' ? 'aria-current="page"' : '' %>>
+    <span class="tab-icon">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <line x1="12" y1="1" x2="12" y2="23"></line>
+        <path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"></path>
+      </svg>
+    </span>
+    <span>Price Reports</span>
+  </a>
+  <a href="/listings/active" class="tab-item <%= _tab === 'active-listings' ? 'active' : '' %>" <%= _tab === 'active-listings' ? 'aria-current="page"' : '' %>>
+    <span class="tab-icon">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <line x1="16.5" y1="9.4" x2="7.5" y2="4.21"></line>
+        <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"></path>
+        <polyline points="3.27 6.96 12 12.01 20.73 6.96"></polyline>
+        <line x1="12" y1="22.08" x2="12" y2="12"></line>
+      </svg>
+    </span>
+    <span>Active Listings</span>
+  </a>
+  <a href="/price-changes" class="tab-item <%= _tab === 'price-changes' ? 'active' : '' %>" <%= _tab === 'price-changes' ? 'aria-current="page"' : '' %>>
+    <span class="tab-icon">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <polyline points="23 6 13.5 15.5 8.5 10.5 1 18"></polyline>
+        <polyline points="17 6 23 6 23 12"></polyline>
+      </svg>
+    </span>
+    <span>Price Changes</span>
+  </a>
+  <a href="/recalls/live" class="tab-item <%= _tab === 'recalls' ? 'active' : '' %>" <%= _tab === 'recalls' ? 'aria-current="page"' : '' %>>
+    <span class="tab-icon">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <polyline points="23 4 23 10 17 10"></polyline>
+        <polyline points="1 20 1 14 7 14"></polyline>
+        <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path>
+      </svg>
+    </span>
+    <span>Recalls</span>
+  </a>
+</nav>

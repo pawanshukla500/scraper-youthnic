@@ -1,0 +1,42 @@
+<%
+  const _tab = typeof activeTab !== 'undefined' ? activeTab : '';
+%>
+<nav class="tab-bar" aria-label="Monitor navigation">
+  <a href="/monitor/activity" class="tab-item <%= _tab === 'activity' ? 'active' : '' %>" <%= _tab === 'activity' ? 'aria-current="page"' : '' %>>
+    <span class="tab-icon">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline>
+      </svg>
+    </span>
+    <span>Activity</span>
+  </a>
+  <a href="/monitor/failures" class="tab-item <%= _tab === 'failures' ? 'active' : '' %>" <%= _tab === 'failures' ? 'aria-current="page"' : '' %>>
+    <span class="tab-icon">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="12" cy="12" r="10"></circle>
+        <line x1="12" y1="8" x2="12" y2="12"></line>
+        <line x1="12" y1="16" x2="12.01" y2="16"></line>
+      </svg>
+    </span>
+    <span>Failures</span>
+  </a>
+  <a href="/monitor/exports" class="tab-item <%= _tab === 'exports' ? 'active' : '' %>" <%= _tab === 'exports' ? 'aria-current="page"' : '' %>>
+    <span class="tab-icon">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+        <polyline points="7 10 12 15 17 10"></polyline>
+        <line x1="12" y1="15" x2="12" y2="3"></line>
+      </svg>
+    </span>
+    <span>Exports</span>
+  </a>
+  <a href="/monitor/logs" class="tab-item <%= _tab === 'logs' ? 'active' : '' %>" <%= _tab === 'logs' ? 'aria-current="page"' : '' %>>
+    <span class="tab-icon">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <polyline points="4 17 10 11 4 5"></polyline>
+        <line x1="12" y1="19" x2="20" y2="19"></line>
+      </svg>
+    </span>
+    <span>Logs</span>
+  </a>
+</nav>

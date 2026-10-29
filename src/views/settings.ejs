@@ -1,0 +1,725 @@
+<%- include('partials/header') %>
+
+<section class="panel" style="margin-bottom:1.25rem">
+  <div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:1rem">
+    <div>
+      <div style="display:flex;align-items:center;gap:0.75rem;flex-wrap:wrap">
+        <h1 style="margin:0;font-size:1.5rem">System Settings &amp; Configuration</h1>
+        <span class="badge ok" style="font-size:0.75rem;padding:0.25rem 0.6rem;display:inline-flex;align-items:center;gap:0.35rem">
+          <span style="width:7px;height:7px;border-radius:50%;background:#10b981;display:inline-block"></span>
+          Admin Access
+        </span>
+      </div>
+      <p class="muted" style="margin:0.3rem 0 0;font-size:0.875rem">
+        Manage marketplace credentials, customer price-scrape phone, email alerts, and cron schedules.
+      </p>
+    </div>
+    <div style="display:flex;gap:0.5rem;align-items:center">
+      <a href="/admin/users" class="btn ghost" style="font-size:0.85rem">User Access</a>
+      <a href="/health" class="btn ghost" style="font-size:0.85rem">System Health</a>
+    </div>
+  </div>
+
+  <% if (typeof notice !== 'undefined' && notice) { %>
+    <div style="margin-top:1rem;padding:0.75rem 1rem;background:#ECFDF5;border:1px solid #A7F3D0;border-radius:8px;color:#065F46;font-size:0.875rem;font-weight:600;display:flex;align-items:center;gap:0.5rem">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="20 6 9 17 4 12"></polyline></svg>
+      <%= notice %>
+    </div>
+  <% } %>
+  <% if (typeof error !== 'undefined' && error) { %>
+    <div style="margin-top:1rem;padding:0.75rem 1rem;background:#FEF2F2;border:1px solid #FECACA;border-radius:8px;color:#991B1B;font-size:0.875rem;font-weight:600;display:flex;align-items:center;gap:0.5rem">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="8" x2="12" y2="12"></line><line x1="12" y1="16" x2="12.01" y2="16"></line></svg>
+      <%= error %>
+    </div>
+  <% } %>
+</section>
+
+<!-- Segregated Settings Tabs Navigation -->
+<div class="settings-nav-tabs" role="tablist" aria-label="Settings Categories">
+  <button type="button" class="settings-tab-btn active" data-tab="tab-seller" role="tab" aria-selected="true" aria-controls="tab-seller">
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path></svg>
+    Seller Hub Credentials
+  </button>
+  <button type="button" class="settings-tab-btn" data-tab="tab-phone" role="tab" aria-selected="false" aria-controls="tab-phone">
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="2" width="14" height="20" rx="2" ry="2"></rect><line x1="12" y1="18" x2="12.01" y2="18"></line></svg>
+    Price Scrape &amp; OTP Mobile
+  </button>
+  <button type="button" class="settings-tab-btn" data-tab="tab-alerts" role="tab" aria-selected="false" aria-controls="tab-alerts">
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"></path><polyline points="22,6 12,13 2,6"></polyline></svg>
+    Email Alerts &amp; Reports
+  </button>
+  <button type="button" class="settings-tab-btn" data-tab="tab-schedules" role="tab" aria-selected="false" aria-controls="tab-schedules">
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>
+    Automation Schedules
+  </button>
+</div>
+
+<!-- =========================================================================
+     TAB 1: Flipkart Seller Hub Credentials
+     ========================================================================= -->
+<div id="tab-seller" class="settings-tab-pane active" role="tabpanel" aria-labelledby="tab-seller">
+  <div class="panel">
+    <div style="margin-bottom:1.25rem">
+      <h2 style="margin:0 0 0.35rem;font-size:1.15rem">Flipkart Seller Hub Account</h2>
+      <p class="muted" style="margin:0;font-size:0.875rem">
+        Credentials utilized by the background Chromium worker to authenticate with Flipkart Seller Hub and sync opted-in promotion campaigns.
+      </p>
+    </div>
+
+    <form method="post" action="/settings/seller" class="settings-form-grid">
+      <div class="form-group-card">
+        <label class="form-label-title" for="seller-email">
+          <span>Flipkart Seller Email</span>
+          <span class="badge info" style="font-size:0.7rem">Required</span>
+        </label>
+        <input type="email" id="seller-email" name="email" required value="<%= email || '' %>" placeholder="seller@yourcompany.com" style="width:100%;padding:0.6rem 0.75rem;border:1px solid var(--border);border-radius:8px;font-family:inherit;font-size:0.95rem" />
+        <div class="form-hint">Must match the registered login email on seller.flipkart.com.</div>
+      </div>
+
+      <div class="form-group-card">
+        <label class="form-label-title" for="seller-password">
+          <span>Flipkart Seller Password</span>
+          <span class="badge info" style="font-size:0.7rem">Required</span>
+        </label>
+        <div class="input-with-action">
+          <input type="password" id="seller-password" name="password" required placeholder="••••••••••••" autocomplete="new-password" style="width:100%;padding:0.6rem 2.5rem 0.6rem 0.75rem;border:1px solid var(--border);border-radius:8px;font-family:inherit;font-size:0.95rem" />
+          <button type="button" id="btn-toggle-password" class="input-action-btn" title="Show/Hide password" aria-label="Toggle password visibility">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>
+          </button>
+        </div>
+        <div class="form-hint">Stored securely in PostgreSQL and decrypted only in-memory during headless browser login.</div>
+      </div>
+
+      <!-- Account Status Badge -->
+      <div style="background:var(--bg);border:1px solid var(--border);border-radius:10px;padding:0.85rem 1rem;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.75rem;font-size:0.85rem">
+        <div>
+          <span class="muted">Active Stored Account:</span>
+          <strong class="mono" style="margin-left:0.25rem"><%= email || 'Not configured' %></strong>
+        </div>
+        <div>
+          <span class="muted">Last Updated:</span>
+          <strong style="margin-left:0.25rem"><%= updatedAtLabel %></strong>
+        </div>
+      </div>
+
+      <div>
+        <button class="btn" type="submit">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"></path><polyline points="17 21 17 13 7 13 7 21"></polyline><polyline points="7 3 7 8 15 8"></polyline></svg>
+          Save Seller Credentials
+        </button>
+      </div>
+    </form>
+  </div>
+
+
+    <!-- Anti-Bot Evasion & Auto-CAPTCHA Solver (Optional) -->
+    <form method="post" action="/settings/anti-bot" class="settings-form-grid" style="grid-template-columns:1fr;margin-top:1.25rem">
+      <div class="form-group-card">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.4rem">
+          <label class="form-label-title" style="margin-bottom:0">
+            <span>🛡️ Anti-Bot Evasion &amp; Automated Solvers</span>
+            <span class="badge info" style="font-size:0.7rem">Optional Advanced</span>
+          </label>
+        </div>
+        <p class="muted" style="font-size:0.82rem;margin:0 0 0.85rem">
+          Flipkart triggers reCAPTCHA Enterprise on VPS data center IPs. You can route through a residential Indian proxy or plug in an auto-solver API key to solve challenges 100% autonomously.
+        </p>
+
+        <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(280px, 1fr));gap:0.75rem">
+          <div>
+            <label style="font-size:0.8rem;font-weight:600;display:flex;justify-content:space-between;align-items:center;margin-bottom:0.25rem" for="seller_proxy_url">
+              <span>Residential Indian Proxy (e.g. IPCook)</span>
+              <button type="button" id="btn-test-proxy" style="background:none;border:none;color:#3b82f6;cursor:pointer;font-size:0.75rem;padding:0;text-decoration:underline;font-weight:600">⚡ Test Connection</button>
+            </label>
+            <input type="text" id="seller_proxy_url" name="seller_proxy_url" value="<%= typeof sellerProxyUrl !== 'undefined' ? sellerProxyUrl : '' %>" placeholder="http://geo.ipcook.com:32345 or http://user:pass@geo.ipcook.com:32345" style="width:100%;padding:0.5rem 0.65rem;border:1px solid var(--border);border-radius:6px;font-family:monospace;font-size:0.82rem" />
+            <span class="form-hint" style="font-size:0.75rem">Requires Gateway Host &amp; Port from IPCook. Do NOT enter your email address.</span>
+            <div id="proxy-test-result" style="display:none;margin-top:0.4rem;padding:0.4rem 0.6rem;border-radius:4px;font-size:0.78rem"></div>
+
+            <!-- IPCook Step-by-Step Helper Guide -->
+            <details style="margin-top:0.5rem;background:var(--bg-subtle, #f8fafc);border:1px dashed #cbd5e1;border-radius:6px;padding:0.45rem 0.65rem;font-size:0.76rem">
+              <summary style="font-weight:600;color:#2563eb;cursor:pointer">💡 How to get your IPCook Proxy (Click for 3-step guide)</summary>
+              <div style="margin-top:0.45rem;line-height:1.45;color:#334155">
+                <p style="margin:0 0 0.35rem"><strong>Method 1 (Easiest — Whitelist Hostinger VPS IP):</strong></p>
+                <ol style="margin:0 0 0.45rem 1.2rem;padding:0">
+                  <li>In IPCook, click <strong>My Proxy</strong> &rarr; <strong>Residential</strong>.</li>
+                  <li>Click <strong>IP Whitelist</strong> tab, click <strong>Add IP</strong>, and enter VPS IP: <code style="background:#e2e8f0;padding:1px 4px;border-radius:3px">200.141.1.119</code>.</li>
+                  <li>Copy the Gateway domain and port shown (e.g. <code style="background:#e2e8f0;padding:1px 4px;border-radius:3px">http://geo.ipcook.com:32345</code>) and paste it into the field above.</li>
+                </ol>
+                <p style="margin:0 0 0.35rem"><strong>Method 2 (Username / Password Auth):</strong></p>
+                <ol style="margin:0 0 0.45rem 1.2rem;padding:0">
+                  <li>In IPCook, go to <strong>My Proxy</strong> &rarr; <strong>Residential</strong> &rarr; <strong>User &amp; Pass Auth</strong>.</li>
+                  <li>Select Country: <strong>India (IN)</strong>, Protocol: <strong>HTTP</strong>.</li>
+                  <li>Copy the proxy string (e.g. <code>http://user:pass@geo.ipcook.com:32345</code> or <code>host:port:user:pass</code>) and paste above.</li>
+                </ol>
+                <p style="margin:0;color:#64748b">Once entered, click <strong>⚡ Test Connection</strong> to confirm your egress IP is working before saving.</p>
+              </div>
+            </details>
+          </div>
+
+          <div>
+            <label style="font-size:0.8rem;font-weight:600;display:block;margin-bottom:0.25rem" for="capsolver_api_key">CapSolver API Key</label>
+            <input type="password" id="capsolver_api_key" name="capsolver_api_key" value="<%= typeof capsolverApiKey !== 'undefined' ? capsolverApiKey : '' %>" placeholder="CAP-..." style="width:100%;padding:0.5rem 0.65rem;border:1px solid var(--border);border-radius:6px;font-family:monospace;font-size:0.82rem" />
+            <span class="form-hint" style="font-size:0.75rem">Automatically solves reCAPTCHA Enterprise token via CapSolver.</span>
+          </div>
+
+          <div>
+            <label style="font-size:0.8rem;font-weight:600;display:block;margin-bottom:0.25rem" for="twocaptcha_api_key">2Captcha API Key</label>
+            <input type="password" id="twocaptcha_api_key" name="twocaptcha_api_key" value="<%= typeof twocaptchaApiKey !== 'undefined' ? twocaptchaApiKey : '' %>" placeholder="2captcha API key" style="width:100%;padding:0.5rem 0.65rem;border:1px solid var(--border);border-radius:6px;font-family:monospace;font-size:0.82rem" />
+            <span class="form-hint" style="font-size:0.75rem">Alternative automated token solver via 2Captcha.</span>
+          </div>
+        </div>
+
+        <div style="margin-top:0.75rem">
+          <button class="btn" type="submit" style="padding:0.35rem 0.75rem;font-size:0.82rem">Save Anti-Bot Settings</button>
+        </div>
+      </div>
+    </form>
+
+    <div style="margin-top:1.25rem;padding:0.85rem 1rem;background:#0b1329;border:1px solid #1e3a8a;border-radius:8px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.75rem">
+      <div>
+        <strong style="color:#93c5fd;font-size:0.9rem">🎮 Interactive Live Remote Browser Studio</strong>
+        <p style="margin:0.2rem 0 0;font-size:0.82rem;color:#94a3b8">
+          Prefer to log in visually on the VPS? Open the live browser on the Dashboard to click, type credentials, solve CAPTCHA on screen, and save the session directly.
+        </p>
+      </div>
+      <a href="/#preview-box" class="btn" style="background:#1e40af;border-color:#3b82f6;color:#fff;padding:0.4rem 0.85rem;font-size:0.82rem;font-weight:600">
+        Open Live Remote Browser &rarr;
+      </a>
+    </div>
+  </div>
+</div>
+
+<!-- =========================================================================
+     TAB 2: Flipkart.com Price Scrape Mobile (OTP)
+     ========================================================================= -->
+<div id="tab-phone" class="settings-tab-pane" role="tabpanel" aria-labelledby="tab-phone">
+  <div class="panel">
+    <div style="margin-bottom:1.25rem">
+      <h2 style="margin:0 0 0.35rem;font-size:1.15rem">Flipkart.com Customer Price Login (OTP)</h2>
+      <p class="muted" style="margin:0;font-size:0.875rem">
+        Mobile phone utilized for customer-facing selling price extraction on Flipkart.com (completely independent of Seller Hub).
+      </p>
+    </div>
+
+    <form method="post" action="/settings/price-phone" class="settings-form-grid">
+      <div class="form-group-card">
+        <label class="form-label-title" for="price-phone">
+          <span>Customer Login Mobile Number</span>
+          <span class="badge info" style="font-size:0.7rem">10-Digit Mobile</span>
+        </label>
+        <input type="tel" id="price-phone" name="price_phone" required pattern="[0-9+\s-]{10,15}" inputmode="numeric"
+          value="<%= pricePhone || '' %>" placeholder="9876543210"
+          style="width:100%;padding:0.6rem 0.75rem;border:1px solid var(--border);border-radius:8px;font-family:var(--mono);font-size:1.05rem;letter-spacing:0.05em" />
+        <div class="form-hint">
+          If Flipkart limits or blocks this number with <em>"Maximum attempts reached"</em>, switch to a fresh mobile number here.
+        </div>
+      </div>
+
+      <div style="background:var(--bg);border:1px solid var(--border);border-radius:10px;padding:0.85rem 1rem;font-size:0.85rem;line-height:1.5;color:var(--muted)">
+        <strong style="color:var(--text)">Automatic Cookie Invalidation:</strong>
+        When you update this mobile number, previously stored session cookies are automatically purged so that the next scheduled price scrape initiates a clean authentication sequence.
+      </div>
+
+      <div>
+        <button class="btn" type="submit">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"></path><polyline points="17 21 17 13 7 13 7 21"></polyline><polyline points="7 3 7 8 15 8"></polyline></svg>
+          Save Price Login Number
+        </button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- =========================================================================
+     TAB 3: Service-Wise Email Alerts & Delivery Settings
+     ========================================================================= -->
+<div id="tab-alerts" class="settings-tab-pane" role="tabpanel" aria-labelledby="tab-alerts">
+  <div class="panel">
+    <div style="margin-bottom:1.5rem;display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:1rem">
+      <div>
+        <h2 style="margin:0 0 0.35rem;font-size:1.25rem;display:flex;align-items:center;gap:0.5rem">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="color:var(--brand)"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path><path d="M13.73 21a2 2 0 0 1-3.46 0"></path></svg>
+          Service-Wise Email Alerts &amp; Report Delivery
+        </h2>
+        <p class="muted" style="margin:0;font-size:0.875rem">
+          Fine-grained notification routing per marketplace. Configure separate recipient lists (To, CC, BCC) and enable/disable specific service events.
+        </p>
+      </div>
+      <div style="font-size:0.8rem;background:var(--bg);border:1px solid var(--border);border-radius:8px;padding:0.4rem 0.75rem;color:var(--muted)">
+        Sender: <span class="mono" style="color:var(--brand);font-weight:600">fk_Scaper@youthnic.shop</span>
+      </div>
+    </div>
+
+    <form method="post" action="/settings/alerts" class="settings-form-grid" style="gap:1.5rem">
+
+      <!-- ========================================== -->
+      <!-- SECTION 1: GLOBAL MASTER NOTIFICATION CONTROLS -->
+      <!-- ========================================== -->
+      <div style="background:var(--bg);border:1px solid var(--border);border-radius:12px;padding:1.25rem">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:1rem;flex-wrap:wrap;gap:0.5rem;border-bottom:1px solid var(--border);padding-bottom:0.75rem">
+          <div style="display:flex;align-items:center;gap:0.6rem">
+            <span style="display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;border-radius:6px;background:rgba(15,23,42,0.08);color:var(--text)">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>
+            </span>
+            <div>
+              <strong style="font-size:1rem;display:block">Global Notification Engine &amp; Fallbacks</strong>
+              <span class="muted" style="font-size:0.8rem">Master switch and system-wide default recipients</span>
+            </div>
+          </div>
+          <label style="display:inline-flex;align-items:center;gap:0.5rem;cursor:pointer;font-weight:600;font-size:0.875rem">
+            <input type="checkbox" id="alerts_enabled" name="alerts_enabled" value="1" <%= alertsEnabled ? 'checked' : '' %> style="width:18px;height:18px;accent-color:var(--brand);cursor:pointer" />
+            <span>Master Alert System Active</span>
+          </label>
+        </div>
+
+        <div style="display:grid;grid-template-columns:1fr;gap:1rem">
+          <div>
+            <label class="form-label-title" for="alert_email_to">
+              <span>Default Alert Recipients (To)</span>
+              <span class="muted" style="font-size:0.75rem">Fallback when service-specific list is empty</span>
+            </label>
+            <textarea id="alert_email_to" name="alert_email_to" rows="2" placeholder="admin@company.com, ops@company.com" style="width:100%;padding:0.6rem 0.75rem;border:1px solid var(--border);border-radius:8px;font-family:inherit;font-size:0.9rem"><%= alertEmailTo %></textarea>
+            <div class="form-hint">Used as default destination across any scraper alert that does not have dedicated recipients.</div>
+          </div>
+
+          <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(280px, 1fr));gap:1rem">
+            <div>
+              <label class="form-label-title" for="alert_email_cc">
+                <span>Global Carbon Copy (CC)</span>
+                <span class="muted" style="font-size:0.75rem">Optional</span>
+              </label>
+              <textarea id="alert_email_cc" name="alert_email_cc" rows="2" placeholder="team@company.com" style="width:100%;padding:0.5rem 0.75rem;border:1px solid var(--border);border-radius:8px;font-family:inherit;font-size:0.9rem"><%= alertEmailCc %></textarea>
+            </div>
+            <div>
+              <label class="form-label-title" for="alert_email_bcc">
+                <span>Global Blind Carbon Copy (BCC)</span>
+                <span class="muted" style="font-size:0.75rem">Optional audit trail</span>
+              </label>
+              <textarea id="alert_email_bcc" name="alert_email_bcc" rows="2" placeholder="audit@company.com" style="width:100%;padding:0.5rem 0.75rem;border:1px solid var(--border);border-radius:8px;font-family:inherit;font-size:0.9rem"><%= alertEmailBcc %></textarea>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- ========================================== -->
+      <!-- SECTION 2: FLIPKART MARKETPLACE ALERTS -->
+      <!-- ========================================== -->
+      <div style="background:var(--bg);border:1px solid var(--border);border-radius:12px;padding:1.25rem">
+        <div style="display:flex;align-items:center;gap:0.6rem;margin-bottom:1rem;border-bottom:1px solid var(--border);padding-bottom:0.75rem">
+          <span style="display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;border-radius:6px;background:#2874F0;color:#fff">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="9" cy="21" r="1"></circle><circle cx="20" cy="21" r="1"></circle><path d="M1 1h4l2.68 13.39a2 2 0 0 0 2 1.61h9.72a2 2 0 0 0 2-1.61L23 6H6"></path></svg>
+          </span>
+          <div>
+            <strong style="font-size:1rem;display:block">Flipkart Marketplace Alerts &amp; Reports</strong>
+            <span class="muted" style="font-size:0.8rem">Seller Hub 2FA OTP, customer price-variance reports, and recall file downloads</span>
+          </div>
+        </div>
+
+        <div style="display:grid;grid-template-columns:1fr;gap:1.25rem">
+          <!-- Flipkart Sub-service 1: OTP / 2FA Alerts -->
+          <div style="background:var(--card-bg, #fff);border:1px solid var(--border);border-radius:10px;padding:1rem">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.75rem;flex-wrap:wrap;gap:0.5rem">
+              <label style="display:inline-flex;align-items:center;gap:0.5rem;cursor:pointer;font-weight:650;font-size:0.92rem">
+                <input type="checkbox" id="flipkart_otp_alerts_enabled" name="flipkart_otp_alerts_enabled" value="1" <%= flipkartOtpAlertsEnabled ? 'checked' : '' %> style="width:17px;height:17px;accent-color:var(--brand);cursor:pointer" />
+                <span>Urgent Flipkart OTP / 2FA &amp; CAPTCHA Alerts</span>
+              </label>
+              <span class="badge <%= flipkartOtpAlertsEnabled ? 'ok' : 'muted' %>" style="font-size:0.7rem">
+                <%= flipkartOtpAlertsEnabled ? 'Active' : 'Disabled' %>
+              </span>
+            </div>
+            <label class="form-label-title" for="flipkart_otp_email_to">
+              <span>Dedicated Recipients (To)</span>
+              <span class="muted" style="font-size:0.75rem">Leave empty to use global default recipients</span>
+            </label>
+            <textarea id="flipkart_otp_email_to" name="flipkart_otp_email_to" rows="2" placeholder="vaibhav@vbexports.co.in, returnorders@vbexports.co.in" style="width:100%;padding:0.5rem 0.75rem;border:1px solid var(--border);border-radius:8px;font-family:inherit;font-size:0.88rem"><%= flipkartOtpEmailTo %></textarea>
+            <div class="form-hint">Dispatched immediately when Flipkart requires human SMS OTP code to complete promotion sync.</div>
+          </div>
+
+          <!-- Flipkart Sub-service 2: Price Change Report -->
+          <div style="background:var(--card-bg, #fff);border:1px solid var(--border);border-radius:10px;padding:1rem">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.75rem;flex-wrap:wrap;gap:0.5rem">
+              <label style="display:inline-flex;align-items:center;gap:0.5rem;cursor:pointer;font-weight:650;font-size:0.92rem">
+                <input type="checkbox" id="price_change_alerts" name="price_change_alerts" value="1" <%= priceChangeAlerts ? 'checked' : '' %> style="width:17px;height:17px;accent-color:var(--brand);cursor:pointer" />
+                <span>Daily Flipkart Price-Change Report (Excel XLSX + HTML Summary)</span>
+              </label>
+              <span class="badge <%= priceChangeAlerts ? 'ok' : 'muted' %>" style="font-size:0.7rem">
+                <%= priceChangeAlerts ? 'Active' : 'Disabled' %>
+              </span>
+            </div>
+            <label class="form-label-title" for="price_change_email_to">
+              <span>Dedicated Price-Change Recipients (To)</span>
+              <span class="muted" style="font-size:0.75rem">Leave empty to use global default recipients</span>
+            </label>
+            <textarea id="price_change_email_to" name="price_change_email_to" rows="2" placeholder="vaibhav@vbexports.co.in, listings@vbexports.co.in" style="width:100%;padding:0.5rem 0.75rem;border:1px solid var(--border);border-radius:8px;font-family:inherit;font-size:0.88rem"><%= priceChangeEmailTo %></textarea>
+            
+            <div style="margin-top:0.75rem;display:flex;align-items:center;gap:0.75rem;flex-wrap:wrap">
+              <label for="price_change_min_rs" style="font-weight:600;font-size:0.85rem">
+                Minimum Price Variance Threshold:
+              </label>
+              <div style="display:inline-flex;align-items:center;gap:0.35rem">
+                <span style="font-weight:700;color:var(--text)">₹</span>
+                <input type="number" id="price_change_min_rs" name="price_change_min_rs" min="1" step="1" value="<%= priceChangeMinRs %>" style="width:6rem;padding:0.4rem 0.6rem;border:1px solid var(--border);border-radius:8px;font-family:inherit;font-size:0.9rem" />
+              </div>
+              <span class="muted" style="font-size:0.8rem">Listings with price change &gt; ₹ threshold are highlighted in report.</span>
+            </div>
+          </div>
+
+          <!-- Flipkart Sub-service 3: Recall Files Sync Alerts -->
+          <div style="background:var(--card-bg, #fff);border:1px solid var(--border);border-radius:10px;padding:1rem">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.75rem;flex-wrap:wrap;gap:0.5rem">
+              <label style="display:inline-flex;align-items:center;gap:0.5rem;cursor:pointer;font-weight:650;font-size:0.92rem">
+                <input type="checkbox" id="flipkart_recall_alerts_enabled" name="flipkart_recall_alerts_enabled" value="1" <%= flipkartRecallAlertsEnabled ? 'checked' : '' %> style="width:17px;height:17px;accent-color:var(--brand);cursor:pointer" />
+                <span>Flipkart Returns &amp; Recall Files Sync Notifications</span>
+              </label>
+              <span class="badge <%= flipkartRecallAlertsEnabled ? 'ok' : 'muted' %>" style="font-size:0.7rem">
+                <%= flipkartRecallAlertsEnabled ? 'Active' : 'Disabled' %>
+              </span>
+            </div>
+            <label class="form-label-title" for="flipkart_recall_email_to">
+              <span>Dedicated Recall Sync Recipients (To)</span>
+              <span class="muted" style="font-size:0.75rem">Leave empty to use global default recipients</span>
+            </label>
+            <textarea id="flipkart_recall_email_to" name="flipkart_recall_email_to" rows="2" placeholder="returnorders@vbexports.co.in" style="width:100%;padding:0.5rem 0.75rem;border:1px solid var(--border);border-radius:8px;font-family:inherit;font-size:0.88rem"><%= flipkartRecallEmailTo %></textarea>
+            <div class="form-hint">Dispatched upon completion or failure of scheduled return recall manifest syncs.</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- ========================================== -->
+      <!-- SECTION 3: AMAZON MARKETPLACE ALERTS -->
+      <!-- ========================================== -->
+      <div style="background:var(--bg);border:1px solid var(--border);border-radius:12px;padding:1.25rem">
+        <div style="display:flex;align-items:center;gap:0.6rem;margin-bottom:1rem;border-bottom:1px solid var(--border);padding-bottom:0.75rem">
+          <span style="display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;border-radius:6px;background:#FF9900;color:#111">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"></path><polyline points="3.27 6.96 12 12.01 20.73 6.96"></polyline><line x1="12" y1="22.08" x2="12" y2="12"></line></svg>
+          </span>
+          <div>
+            <strong style="font-size:1rem;display:block">Amazon Marketplace Alerts &amp; Intelligence</strong>
+            <span class="muted" style="font-size:0.8rem">Top-50 category competitive reports and brand ranking tracker</span>
+          </div>
+        </div>
+
+        <div style="display:grid;grid-template-columns:1fr;gap:1.25rem">
+          <!-- Amazon Sub-service 1: Top-50 Competitive Analysis -->
+          <div style="background:var(--card-bg, #fff);border:1px solid var(--border);border-radius:10px;padding:1rem">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.75rem;flex-wrap:wrap;gap:0.5rem">
+              <label style="display:inline-flex;align-items:center;gap:0.5rem;cursor:pointer;font-weight:650;font-size:0.92rem">
+                <input type="checkbox" id="amazon_analysis_alerts_enabled" name="amazon_analysis_alerts_enabled" value="1" <%= amazonAnalysisAlertsEnabled ? 'checked' : '' %> style="width:17px;height:17px;accent-color:var(--brand);cursor:pointer" />
+                <span>Daily Top-50 Competitive Analysis Report (Excel Workbook Attached)</span>
+              </label>
+              <span class="badge <%= amazonAnalysisAlertsEnabled ? 'ok' : 'muted' %>" style="font-size:0.7rem">
+                <%= amazonAnalysisAlertsEnabled ? 'Active' : 'Disabled' %>
+              </span>
+            </div>
+            <label class="form-label-title" for="amazon_analysis_email_to">
+              <span>Top-50 Analysis Recipients (To)</span>
+              <span class="muted" style="font-size:0.75rem">Leave empty to use global default recipients</span>
+            </label>
+            <textarea id="amazon_analysis_email_to" name="amazon_analysis_email_to" rows="2" placeholder="vaibhav@vbexports.co.in, returnorders@vbexports.co.in, nidhi@vbexports.co.in" style="width:100%;padding:0.5rem 0.75rem;border:1px solid var(--border);border-radius:8px;font-family:inherit;font-size:0.88rem"><%= amazonAnalysisEmailTo %></textarea>
+            <div class="form-hint">Includes rank deltas, rating movements, new competitor entrants, and full Excel workbook attachment.</div>
+          </div>
+
+          <!-- Amazon Sub-service 2: Own Brand Watch Alert -->
+          <div style="background:var(--card-bg, #fff);border:1px solid var(--border);border-radius:10px;padding:1rem">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.75rem;flex-wrap:wrap;gap:0.5rem">
+              <label style="display:inline-flex;align-items:center;gap:0.5rem;cursor:pointer;font-weight:650;font-size:0.92rem">
+                <input type="checkbox" id="amazon_brand_alerts_enabled" name="amazon_brand_alerts_enabled" value="1" <%= amazonBrandAlertsEnabled ? 'checked' : '' %> style="width:17px;height:17px;accent-color:var(--brand);cursor:pointer" />
+                <span>Own-Brand Watch Alert (Youthnic / EthnicJunction in Top-50)</span>
+              </label>
+              <span class="badge <%= amazonBrandAlertsEnabled ? 'ok' : 'muted' %>" style="font-size:0.7rem">
+                <%= amazonBrandAlertsEnabled ? 'Active' : 'Disabled' %>
+              </span>
+            </div>
+            <label class="form-label-title" for="amazon_brand_email_to">
+              <span>Own-Brand Watch Recipients (To)</span>
+              <span class="muted" style="font-size:0.75rem">Leave empty to use global default recipients</span>
+            </label>
+            <textarea id="amazon_brand_email_to" name="amazon_brand_email_to" rows="2" placeholder="vaibhav@vbexports.co.in, nidhi@vbexports.co.in" style="width:100%;padding:0.5rem 0.75rem;border:1px solid var(--border);border-radius:8px;font-family:inherit;font-size:0.88rem"><%= amazonBrandEmailTo %></textarea>
+            <div class="form-hint">Instant alert whenever an in-house brand listing achieves a ranking in the Amazon Top-50 bestsellers.</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- ========================================== -->
+      <!-- SECTION 4: MYNTRA MARKETPLACE ALERTS -->
+      <!-- ========================================== -->
+      <div style="background:var(--bg);border:1px solid var(--border);border-radius:12px;padding:1.25rem">
+        <div style="display:flex;align-items:center;gap:0.6rem;margin-bottom:1rem;border-bottom:1px solid var(--border);padding-bottom:0.75rem">
+          <span style="display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;border-radius:6px;background:#FF3E6C;color:#fff">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20.38 3.46L16 2a4 4 0 0 1-8 0L3.62 3.46a2 2 0 0 0-1.34 2.23l.58 3.47a1 1 0 0 0 .99.84H6v10c0 1.1.9 2 2 2h8a2 2 0 0 0 2-2V10h2.15a1 1 0 0 0 .99-.84l.58-3.47a2 2 0 0 0-1.34-2.23z"></path></svg>
+          </span>
+          <div>
+            <strong style="font-size:1rem;display:block">Myntra Marketplace Alerts &amp; Reports</strong>
+            <span class="muted" style="font-size:0.8rem">Monday weekly product movement reports and pricing delta analysis</span>
+          </div>
+        </div>
+
+        <div style="background:var(--card-bg, #fff);border:1px solid var(--border);border-radius:10px;padding:1rem">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.75rem;flex-wrap:wrap;gap:0.5rem">
+            <label style="display:inline-flex;align-items:center;gap:0.5rem;cursor:pointer;font-weight:650;font-size:0.92rem">
+              <input type="checkbox" id="myntra_weekly_alerts_enabled" name="myntra_weekly_alerts_enabled" value="1" <%= myntraWeeklyAlertsEnabled ? 'checked' : '' %> style="width:17px;height:17px;accent-color:var(--brand);cursor:pointer" />
+              <span>Monday Weekly Product Movement Report (Excel XLSX Attached)</span>
+            </label>
+            <span class="badge <%= myntraWeeklyAlertsEnabled ? 'ok' : 'muted' %>" style="font-size:0.7rem">
+              <%= myntraWeeklyAlertsEnabled ? 'Active' : 'Disabled' %>
+            </span>
+          </div>
+
+          <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(280px, 1fr));gap:1rem">
+            <div>
+              <label class="form-label-title" for="myntra_weekly_email_to">
+                <span>Myntra Report Recipients (To)</span>
+                <span class="muted" style="font-size:0.75rem">Leave empty to use default (Nidhi, Vaibhav)</span>
+              </label>
+              <textarea id="myntra_weekly_email_to" name="myntra_weekly_email_to" rows="2" placeholder="Nidhi@vbexports.co.in, vaibhav@vbexports.co.in" style="width:100%;padding:0.5rem 0.75rem;border:1px solid var(--border);border-radius:8px;font-family:inherit;font-size:0.88rem"><%= myntraWeeklyEmailTo %></textarea>
+            </div>
+            <div>
+              <label class="form-label-title" for="myntra_weekly_email_cc">
+                <span>Myntra Report Carbon Copy (CC)</span>
+                <span class="muted" style="font-size:0.75rem">Leave empty to use default (Returnorders, Listings)</span>
+              </label>
+              <textarea id="myntra_weekly_email_cc" name="myntra_weekly_email_cc" rows="2" placeholder="returnorders@vbexports.co.in, listings@vbexports.co.in" style="width:100%;padding:0.5rem 0.75rem;border:1px solid var(--border);border-radius:8px;font-family:inherit;font-size:0.88rem"><%= myntraWeeklyEmailCc %></textarea>
+            </div>
+          </div>
+          <div class="form-hint" style="margin-top:0.5rem">Dispatched every Monday morning post-scrape with complete category rank and price movements.</div>
+        </div>
+      </div>
+
+      <!-- ========================================== -->
+      <!-- SECTION 5: REVIEWS & RATINGS ALERTS -->
+      <!-- ========================================== -->
+      <div style="background:var(--bg);border:1px solid var(--border);border-radius:12px;padding:1.25rem">
+        <div style="display:flex;align-items:center;gap:0.6rem;margin-bottom:1rem;border-bottom:1px solid var(--border);padding-bottom:0.75rem">
+          <span style="display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;border-radius:6px;background:#8B5CF6;color:#fff">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg>
+          </span>
+          <div>
+            <strong style="font-size:1rem;display:block">Public Reviews &amp; Star-Rating Monitoring Alerts</strong>
+            <span class="muted" style="font-size:0.8rem">Amazon ASIN &amp; Flipkart FSN public rating drops &amp; negative review digests</span>
+          </div>
+        </div>
+
+        <div style="background:var(--card-bg, #fff);border:1px solid var(--border);border-radius:10px;padding:1rem">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.75rem;flex-wrap:wrap;gap:0.5rem">
+            <label style="display:inline-flex;align-items:center;gap:0.5rem;cursor:pointer;font-weight:650;font-size:0.92rem">
+              <input type="checkbox" id="reviews_alert_enabled" name="reviews_alert_enabled" value="1" <%= reviewsAlertEnabled ? 'checked' : '' %> style="width:17px;height:17px;accent-color:var(--brand);cursor:pointer" />
+              <span>Enable Reviews &amp; Star Ratings Alert Digest</span>
+            </label>
+            <span class="badge <%= reviewsAlertEnabled ? 'ok' : 'muted' %>" style="font-size:0.7rem">
+              <%= reviewsAlertEnabled ? 'Active' : 'Disabled' %>
+            </span>
+          </div>
+          <label class="form-label-title" for="reviews_alert_email_to">
+            <span>Reviews Alert Recipients (To)</span>
+            <span class="muted" style="font-size:0.75rem">Leave empty to use global default recipients</span>
+          </label>
+          <textarea id="reviews_alert_email_to" name="reviews_alert_email_to" rows="2" placeholder="listings@vbexports.co.in, vaibhav@vbexports.co.in" style="width:100%;padding:0.5rem 0.75rem;border:1px solid var(--border);border-radius:8px;font-family:inherit;font-size:0.88rem"><%= reviewsAlertEmailTo %></textarea>
+          <div class="form-hint">Dispatched when star rating falls below threshold or significant negative customer feedback is detected.</div>
+        </div>
+      </div>
+
+      <!-- Action Button Bar -->
+      <div style="display:flex;gap:1rem;align-items:center;padding-top:0.5rem">
+        <button class="btn" type="submit" style="padding:0.65rem 1.5rem;font-size:0.95rem;font-weight:650">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"></path><polyline points="17 21 17 13 7 13 7 21"></polyline><polyline points="7 3 7 8 15 8"></polyline></svg>
+          Save Service Alert Settings
+        </button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- =========================================================================
+     TAB 4: Automation Schedules & Background Cron Matrix
+     ========================================================================= -->
+<div id="tab-schedules" class="settings-tab-pane" role="tabpanel" aria-labelledby="tab-schedules">
+  <div class="panel">
+    <div style="margin-bottom:1.25rem">
+      <h2 style="margin:0 0 0.35rem;font-size:1.15rem">Automation Schedules &amp; Background Cron Engine</h2>
+      <p class="muted" style="margin:0;font-size:0.875rem">
+        All crons run automatically in Indian Standard Time (Asia/Kolkata, UTC+05:30) via the Hostinger systemd service.
+      </p>
+    </div>
+
+    <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(280px, 1fr));gap:1rem;margin-bottom:1.5rem">
+      
+      <!-- Schedule Card 1 -->
+      <div style="background:var(--bg);border:1px solid var(--border);border-radius:12px;padding:1.1rem">
+        <div style="display:flex;justify-content:space-between;align-items:flex-start">
+          <div style="font-weight:700;font-size:0.95rem">Flipkart Offer Scrape</div>
+          <span class="badge ok">9:00 AM IST</span>
+        </div>
+        <div class="mono" style="font-size:0.75rem;color:var(--brand);margin-top:0.35rem">Cron: 0 9 * * *</div>
+        <div style="font-size:0.82rem;color:var(--muted);margin-top:0.5rem;line-height:1.4">
+          Crls Seller Hub promotions tab, pulls opted-in ongoing campaigns, calculates discounts, and discovers eligible SKUs.
+        </div>
+      </div>
+
+      <!-- Schedule Card 2 -->
+      <div style="background:var(--bg);border:1px solid var(--border);border-radius:12px;padding:1.1rem">
+        <div style="display:flex;justify-content:space-between;align-items:flex-start">
+          <div style="font-weight:700;font-size:0.95rem">Customer Selling Prices</div>
+          <span class="badge ok">11:00 AM IST</span>
+        </div>
+        <div class="mono" style="font-size:0.75rem;color:var(--brand);margin-top:0.35rem">Cron: 0 11 * * *</div>
+        <div style="font-size:0.82rem;color:var(--muted);margin-top:0.5rem;line-height:1.4">
+          Dispatches 4 parallel Chromium workers to pull active selling prices across unique catalog listings on Flipkart.com.
+        </div>
+      </div>
+
+      <!-- Schedule Card 3 -->
+      <div style="background:var(--bg);border:1px solid var(--border);border-radius:12px;padding:1.1rem">
+        <div style="display:flex;justify-content:space-between;align-items:flex-start">
+          <div style="font-weight:700;font-size:0.95rem">Flipkart Recall Files</div>
+          <span class="badge ok">11:00 PM IST</span>
+        </div>
+        <div class="mono" style="font-size:0.75rem;color:var(--brand);margin-top:0.35rem">Cron: 0 23 * * *</div>
+        <div style="font-size:0.82rem;color:var(--muted);margin-top:0.5rem;line-height:1.4">
+          Downloads return recall manifest sheets from Flipkart Seller Hub and syncs approved/in-transit records.
+        </div>
+      </div>
+
+      <!-- Schedule Card 4 -->
+      <div style="background:var(--bg);border:1px solid var(--border);border-radius:12px;padding:1.1rem">
+        <div style="display:flex;justify-content:space-between;align-items:flex-start">
+          <div style="font-weight:700;font-size:0.95rem">Myntra Category Intelligence</div>
+          <span class="badge ok">7:30 AM IST</span>
+        </div>
+        <div class="mono" style="font-size:0.75rem;color:var(--brand);margin-top:0.35rem">Cron: 30 7 * * *</div>
+        <div style="font-size:0.82rem;color:var(--muted);margin-top:0.5rem;line-height:1.4">
+          Scrapes enabled Myntra category URLs for organic ranking, pricing deltas, and rating distributions.
+        </div>
+      </div>
+
+    </div>
+
+    <!-- Operational Runbook Notes -->
+    <div style="background:var(--bg);border:1px solid var(--border);border-radius:12px;padding:1rem 1.25rem;font-size:0.85rem;line-height:1.6;color:var(--muted)">
+      <strong style="color:var(--text);display:block;margin-bottom:0.35rem">Operational Execution Rules:</strong>
+      <ul style="margin:0;padding-left:1.2rem">
+        <li><strong>Idempotent Re-runs:</strong> Same-day manual triggers safely overwrite or update the current date's records without duplicate row inflation.</li>
+        <li><strong>Role-Based Access:</strong> Only team members with the <code>admin</code> role can trigger manual scrapes or alter settings. Members and viewers have read-only access.</li>
+        <li><strong>Service Health &amp; Logs:</strong> All worker outputs are captured in PostgreSQL tables (<code>scrape_job_logs</code>, <code>price_job_logs</code>) and retained for 90 days.</li>
+      </ul>
+    </div>
+  </div>
+</div>
+
+<!-- Interactive Client Tab Engine & Password Visibility Toggle -->
+<script>
+(function() {
+  var tabButtons = document.querySelectorAll('.settings-tab-btn');
+  var tabPanes = document.querySelectorAll('.settings-tab-pane');
+
+  function activateTab(tabId) {
+    if (!document.getElementById(tabId)) return;
+    tabButtons.forEach(function(btn) {
+      var match = btn.getAttribute('data-tab') === tabId;
+      btn.classList.toggle('active', match);
+      btn.setAttribute('aria-selected', match ? 'true' : 'false');
+    });
+    tabPanes.forEach(function(pane) {
+      pane.classList.toggle('active', pane.id === tabId);
+    });
+    try {
+      localStorage.setItem('active_settings_tab', tabId);
+      if (history.replaceState) {
+        history.replaceState(null, null, '#' + tabId);
+      }
+    } catch (_) {}
+  }
+
+  tabButtons.forEach(function(btn) {
+    btn.addEventListener('click', function() {
+      activateTab(this.getAttribute('data-tab'));
+    });
+  });
+
+  // Activate tab based on URL hash or localStorage
+  var hash = (window.location.hash || '').replace('#', '');
+  var saved = '';
+  try { saved = localStorage.getItem('active_settings_tab') || ''; } catch (_) {}
+
+  if (hash && document.getElementById(hash)) {
+    activateTab(hash);
+  } else if (saved && document.getElementById(saved)) {
+    activateTab(saved);
+  }
+
+  // Password visibility toggle
+  var toggleBtn = document.getElementById('btn-toggle-password');
+  var pwdInput = document.getElementById('seller-password');
+  if (toggleBtn && pwdInput) {
+    toggleBtn.addEventListener('click', function() {
+      var isPwd = pwdInput.getAttribute('type') === 'password';
+      pwdInput.setAttribute('type', isPwd ? 'text' : 'password');
+      toggleBtn.innerHTML = isPwd
+        ? '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"></path><line x1="1" y1="1" x2="23" y2="23"></line></svg>'
+        : '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>';
+    });
+  }
+
+  // Proxy Tester handler
+  var proxyBtn = document.getElementById('btn-test-proxy');
+  var proxyInput = document.getElementById('seller_proxy_url');
+  var proxyResult = document.getElementById('proxy-test-result');
+  if (proxyBtn && proxyInput && proxyResult) {
+    proxyBtn.addEventListener('click', async function() {
+      var val = (proxyInput.value || '').trim();
+      if (!val) {
+        proxyResult.style.display = 'block';
+        proxyResult.style.background = '#fef2f2';
+        proxyResult.style.color = '#b91c1c';
+        proxyResult.style.border = '1px solid #fca5a5';
+        proxyResult.textContent = 'Please enter a proxy URL first.';
+        return;
+      }
+      if (/^[^\s@:]+@[^\s@:]+\.[^\s@:]+$/i.test(val)) {
+        proxyResult.style.display = 'block';
+        proxyResult.style.background = '#fffbeb';
+        proxyResult.style.color = '#b45309';
+        proxyResult.style.border = '1px solid #fde68a';
+        proxyResult.textContent = '⚠️ You entered an email address. A proxy requires an IPCook gateway server and port (e.g. http://geo.ipcook.com:32345). Click "💡 How to get your IPCook Proxy" above for 3 quick steps.';
+        return;
+      }
+      proxyBtn.disabled = true;
+      proxyBtn.textContent = 'Testing...';
+      proxyResult.style.display = 'block';
+      proxyResult.style.background = '#eff6ff';
+      proxyResult.style.color = '#1d4ed8';
+      proxyResult.style.border = '1px solid #bfdbfe';
+      proxyResult.textContent = 'Connecting through proxy and verifying egress IP...';
+
+      try {
+        var res = await fetch('/api/settings/test-proxy', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ proxy_url: val })
+        });
+        var data = await res.json();
+        if (data.success) {
+          proxyResult.style.background = data.isIndia ? '#f0fdf4' : '#fefce8';
+          proxyResult.style.color = data.isIndia ? '#15803d' : '#854d0e';
+          proxyResult.style.border = '1px solid ' + (data.isIndia ? '#86efac' : '#fde047');
+          proxyResult.textContent = '✓ ' + (data.message || 'Connected successfully!');
+        } else {
+          proxyResult.style.background = '#fef2f2';
+          proxyResult.style.color = '#b91c1c';
+          proxyResult.style.border = '1px solid #fca5a5';
+          proxyResult.textContent = '✗ ' + (data.error || 'Proxy connection failed.');
+        }
+      } catch (err) {
+        proxyResult.style.background = '#fef2f2';
+        proxyResult.style.color = '#b91c1c';
+        proxyResult.style.border = '1px solid #fca5a5';
+        proxyResult.textContent = '✗ ' + (err.message || 'Network error testing proxy.');
+      } finally {
+        proxyBtn.disabled = false;
+        proxyBtn.textContent = '⚡ Test Connection';
+      }
+    });
+  }
+})();
+</script>
+
+<%- include('partials/footer') %>

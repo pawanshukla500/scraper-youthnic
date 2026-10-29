@@ -1,0 +1,69 @@
+<%- include('partials/header') %>
+
+<section class="panel">
+  <h1>Scraping logs</h1>
+  <p class="lead">Job logs and recent alert emails. Pick a job to inspect.</p>
+
+  <form class="filters" method="get" action="/monitor/logs">
+    <label>Source
+      <select name="kind">
+        <option value="offers" <%= kind === 'offers' ? 'selected' : '' %>>Offer jobs</option>
+        <option value="prices" <%= kind === 'prices' ? 'selected' : '' %>>Price jobs</option>
+        <option value="recalls" <%= kind === 'recalls' ? 'selected' : '' %>>Recall jobs</option>
+        <option value="myntra" <%= kind === 'myntra' ? 'selected' : '' %>>Myntra jobs</option>
+        <option value="alerts" <%= kind === 'alerts' ? 'selected' : '' %>>Alert log</option>
+      </select>
+    </label>
+    <% if (kind !== 'alerts') { %>
+    <label>Job ID
+      <select name="job_id">
+        <option value="">Latest</option>
+        <% jobs.forEach(function(j) { %>
+          <option value="<%= j.id %>" <%= String(jobId) === String(j.id) ? 'selected' : '' %>>
+            #<%= j.id %> · <%= j.status %> · <%= fmtDate(j.started_at) %>
+          </option>
+        <% }) %>
+      </select>
+    </label>
+    <% } %>
+    <button class="btn" type="submit">Load</button>
+  </form>
+</section>
+
+<%- include('partials/tabs-monitor', { activeTab: 'logs' }) %>
+
+<section class="panel">
+  <% if (kind === 'alerts') { %>
+    <h2 style="margin:0 0 0.75rem;font-size:1.05rem">Recent alerts</h2>
+    <table>
+      <thead><tr><th>When</th><th>Kind</th><th>Message</th></tr></thead>
+      <tbody>
+        <% if (!alerts.length) { %>
+          <tr><td colspan="3" class="muted">No alerts logged</td></tr>
+        <% } %>
+        <% alerts.forEach(function(a) { %>
+          <tr>
+            <td class="mono"><%= fmtDate(a.created_at) %></td>
+            <td class="mono"><%= a.kind %></td>
+            <td><%= a.message %></td>
+          </tr>
+        <% }) %>
+      </tbody>
+    </table>
+  <% } else { %>
+    <h2 style="margin:0 0 0.5rem;font-size:1.05rem">
+      <%= kind === 'prices' ? 'Price' : kind === 'recalls' ? 'Recall' : kind === 'myntra' ? 'Myntra' : 'Offer' %> job
+      <% if (selectedJob) { %>#<%= selectedJob.id %> · <span class="badge <%= selectedJob.status %>"><%= selectedJob.status %></span><% } %>
+    </h2>
+    <div class="logbox" style="max-height:420px;min-height:200px">
+      <% if (!logs.length) { %>
+        <div class="muted">No log lines</div>
+      <% } %>
+      <% logs.forEach(function(row) { %>
+        <div>[<%= row.level %>] <%= row.message %></div>
+      <% }) %>
+    </div>
+  <% } %>
+</section>
+
+<%- include('partials/footer') %>

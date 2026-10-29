@@ -47,11 +47,13 @@ namespace FlipkartScraperDesktop
         private Label _valCatalog;
         private Label _valOffers;
         private Label _valPricesToday;
+        private Label _valRecalls;
         private Label _valStaging;
 
         // Dashboard Controls
         private Button _btnStartPrice;
         private Button _btnStartOffer;
+        private Button _btnStartRecall;
         private Button _btnRunPipeline;
         private Button _btnStopScraper;
         private Button _btnSellerLogin;
@@ -224,9 +226,9 @@ namespace FlipkartScraperDesktop
             pnlCards.Height = 90;
             pnlCards.Padding = new Padding(10, 10, 10, 5);
 
-            int cardW = 205;
+            int cardW = 172;
             int cardH = 72;
-            int gap = 12;
+            int gap = 10;
 
             Panel c1 = CreateCard("POSTGRESQL DB", "Online", Color.FromArgb(16, 185, 129), out _valDbHealth);
             c1.Location = new Point(10, 10); c1.Size = new Size(cardW, cardH);
@@ -240,10 +242,13 @@ namespace FlipkartScraperDesktop
             Panel c4 = CreateCard("PRICES TODAY", "...", Color.FromArgb(245, 158, 11), out _valPricesToday);
             c4.Location = new Point(10 + (cardW + gap) * 3, 10); c4.Size = new Size(cardW, cardH);
 
-            Panel c5 = CreateCard("STAGING QUEUE", "Clean (0)", Color.FromArgb(52, 211, 153), out _valStaging);
+            Panel c5 = CreateCard("FBF RECALLS", "...", Color.FromArgb(249, 115, 22), out _valRecalls);
             c5.Location = new Point(10 + (cardW + gap) * 4, 10); c5.Size = new Size(cardW, cardH);
 
-            pnlCards.Controls.AddRange(new Control[] { c1, c2, c3, c4, c5 });
+            Panel c6 = CreateCard("STAGING QUEUE", "Clean (0)", Color.FromArgb(52, 211, 153), out _valStaging);
+            c6.Location = new Point(10 + (cardW + gap) * 5, 10); c6.Size = new Size(cardW, cardH);
+
+            pnlCards.Controls.AddRange(new Control[] { c1, c2, c3, c4, c5, c6 });
 
             // Actions Panel
             Panel pnlActions = new Panel();
@@ -251,36 +256,40 @@ namespace FlipkartScraperDesktop
             pnlActions.Height = 55;
             pnlActions.Padding = new Padding(10, 5, 10, 5);
 
-            _btnStartPrice = CreateButton("▶ Run Price Scrape", Color.FromArgb(16, 185, 129), 160);
+            _btnStartPrice = CreateButton("▶ Price Scrape", Color.FromArgb(16, 185, 129), 135);
             _btnStartPrice.Location = new Point(10, 8);
             _btnStartPrice.Click += new EventHandler(delegate(object s, EventArgs e) { TriggerApi("prices/start"); });
 
-            _btnStartOffer = CreateButton("🎁 Run Offer Scrape", Color.FromArgb(14, 165, 233), 160);
-            _btnStartOffer.Location = new Point(180, 8);
+            _btnStartOffer = CreateButton("🎁 Offer Scrape", Color.FromArgb(14, 165, 233), 135);
+            _btnStartOffer.Location = new Point(155, 8);
             _btnStartOffer.Click += new EventHandler(delegate(object s, EventArgs e) { TriggerApi("offers/start"); });
 
-            _btnRunPipeline = CreateButton("⚡ Run Full Pipeline", Color.FromArgb(139, 92, 246), 160);
-            _btnRunPipeline.Location = new Point(350, 8);
+            _btnStartRecall = CreateButton("📦 FBF Recall", Color.FromArgb(234, 88, 12), 135);
+            _btnStartRecall.Location = new Point(300, 8);
+            _btnStartRecall.Click += new EventHandler(delegate(object s, EventArgs e) { TriggerApi("recalls/start"); });
+
+            _btnRunPipeline = CreateButton("⚡ Full Pipeline", Color.FromArgb(139, 92, 246), 140);
+            _btnRunPipeline.Location = new Point(445, 8);
             _btnRunPipeline.Click += new EventHandler(delegate(object s, EventArgs e) { TriggerApi("pipeline/start"); });
 
-            _btnStopScraper = CreateButton("⏹ Stop Worker", Color.FromArgb(239, 68, 68), 130);
-            _btnStopScraper.Location = new Point(520, 8);
-            _btnStopScraper.Click += new EventHandler(delegate(object s, EventArgs e) { TriggerApi("prices/cancel"); });
+            _btnStopScraper = CreateButton("⏹ Stop", Color.FromArgb(239, 68, 68), 90);
+            _btnStopScraper.Location = new Point(595, 8);
+            _btnStopScraper.Click += new EventHandler(delegate(object s, EventArgs e) { TriggerApi("prices/stop"); });
 
-            _btnSellerLogin = CreateButton("🔑 Seller Login", Color.FromArgb(245, 158, 11), 130);
-            _btnSellerLogin.Location = new Point(660, 8);
-            _btnSellerLogin.Click += new EventHandler(delegate(object s, EventArgs e) { TriggerApi("seller/login-window"); });
+            _btnSellerLogin = CreateButton("🔑 Seller Login", Color.FromArgb(245, 158, 11), 125);
+            _btnSellerLogin.Location = new Point(695, 8);
+            _btnSellerLogin.Click += new EventHandler(delegate(object s, EventArgs e) { TriggerApi("login/open"); });
 
             _btnRefreshStats = CreateButton("🔄 Refresh", Color.FromArgb(71, 85, 105), 100);
-            _btnRefreshStats.Location = new Point(800, 8);
+            _btnRefreshStats.Location = new Point(830, 8);
             _btnRefreshStats.Click += new EventHandler(delegate(object s, EventArgs e) { RefreshStatus(); });
 
-            _btnOpenWeb = CreateButton("🌐 Web View", Color.FromArgb(51, 65, 85), 100);
-            _btnOpenWeb.Location = new Point(910, 8);
+            _btnOpenWeb = CreateButton("🌐 Web View", Color.FromArgb(51, 65, 85), 105);
+            _btnOpenWeb.Location = new Point(940, 8);
             _btnOpenWeb.Click += new EventHandler(delegate(object s, EventArgs e) { Process.Start(_appUrl); });
 
             pnlActions.Controls.AddRange(new Control[] {
-                _btnStartPrice, _btnStartOffer, _btnRunPipeline, _btnStopScraper, _btnSellerLogin, _btnRefreshStats, _btnOpenWeb
+                _btnStartPrice, _btnStartOffer, _btnStartRecall, _btnRunPipeline, _btnStopScraper, _btnSellerLogin, _btnRefreshStats, _btnOpenWeb
             });
 
             // Progress Section
@@ -798,9 +807,10 @@ namespace FlipkartScraperDesktop
                 if (data.ContainsKey("counts"))
                 {
                     Dictionary<string, object> c = (Dictionary<string, object>)data["counts"];
-                    _valCatalog.Text = Convert.ToInt32(c["uniqueListings"]).ToString("N0");
-                    _valOffers.Text = Convert.ToInt32(c["offers"]).ToString("N0");
-                    _valPricesToday.Text = Convert.ToInt32(c["pricesToday"]).ToString("N0");
+                    if (c.ContainsKey("uniqueListings")) _valCatalog.Text = Convert.ToInt32(c["uniqueListings"]).ToString("N0");
+                    if (c.ContainsKey("offers")) _valOffers.Text = Convert.ToInt32(c["offers"]).ToString("N0");
+                    if (c.ContainsKey("pricesToday")) _valPricesToday.Text = Convert.ToInt32(c["pricesToday"]).ToString("N0");
+                    if (c.ContainsKey("totalRecalls")) _valRecalls.Text = Convert.ToInt32(c["totalRecalls"]).ToString("N0");
                 }
 
                 // Staging Queue
@@ -1021,6 +1031,7 @@ namespace FlipkartScraperDesktop
             _trayMenu.Items.Add(new ToolStripSeparator());
             _trayMenu.Items.Add("Start Price Scrape", null, new EventHandler(delegate(object s, EventArgs e) { TriggerApi("prices/start"); }));
             _trayMenu.Items.Add("Start Offer Scrape", null, new EventHandler(delegate(object s, EventArgs e) { TriggerApi("offers/start"); }));
+            _trayMenu.Items.Add("Start FBF Recall Scrape", null, new EventHandler(delegate(object s, EventArgs e) { TriggerApi("recalls/start"); }));
             _trayMenu.Items.Add("Run Full Pipeline", null, new EventHandler(delegate(object s, EventArgs e) { TriggerApi("pipeline/start"); }));
             _trayMenu.Items.Add(new ToolStripSeparator());
             _trayMenu.Items.Add("Exit Worker", null, new EventHandler(delegate(object s, EventArgs e) { ExitApp(); }));

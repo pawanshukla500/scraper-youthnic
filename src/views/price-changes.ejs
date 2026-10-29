@@ -1,0 +1,76 @@
+<%- include('partials/header') %>
+
+<section class="panel">
+  <%- include('partials/tabs-flipkart', { activeTab: 'price-changes' }) %>
+  <h1>Price changes</h1>
+  <p class="lead">
+    Day-over-day selling price moves greater than ₹<%= minRs %>.
+    Compare <span class="mono"><%= date %></span> vs previous day.
+  </p>
+
+  <form class="filters" method="get" action="/prices/changes">
+    <label>As-of date
+      <input type="date" name="date" value="<%= date %>" />
+    </label>
+    <label>Min change (₹)
+      <input type="number" name="min_rs" min="1" step="1" value="<%= minRs %>" style="width:6rem" />
+    </label>
+    <button class="btn" type="submit">Compare</button>
+    <a class="btn ghost" href="/analysis">SKU eligibility analysis</a>
+  </form>
+
+  <div class="stats">
+    <div class="stat"><div class="n"><%= drops.length %></div><div class="l">Dropped</div></div>
+    <div class="stat"><div class="n"><%= increases.length %></div><div class="l">Increased</div></div>
+  </div>
+</section>
+
+<section class="panel">
+  <h2 style="margin:0 0 0.75rem;font-size:1.05rem">Drops</h2>
+  <table>
+    <thead>
+      <tr><th>Listing</th><th>FSN</th><th>SKU</th><th>Yesterday</th><th>Today</th><th>Δ</th></tr>
+    </thead>
+    <tbody>
+      <% if (!drops.length) { %>
+        <tr><td colspan="6" class="muted">No drops above threshold</td></tr>
+      <% } %>
+      <% drops.forEach(function(r) { %>
+        <tr>
+          <td class="mono"><%= r.listing_id %></td>
+          <td class="mono"><%= r.fsn %></td>
+          <td class="mono"><%= r.sku || '—' %></td>
+          <td class="mono">₹<%= Number(r.yesterday).toFixed(2) %></td>
+          <td class="mono">₹<%= Number(r.today).toFixed(2) %></td>
+          <td class="mono" style="color:var(--err)">−₹<%= Number(r.delta).toFixed(2) %></td>
+        </tr>
+      <% }) %>
+    </tbody>
+  </table>
+</section>
+
+<section class="panel">
+  <h2 style="margin:0 0 0.75rem;font-size:1.05rem">Increases</h2>
+  <table>
+    <thead>
+      <tr><th>Listing</th><th>FSN</th><th>SKU</th><th>Yesterday</th><th>Today</th><th>Δ</th></tr>
+    </thead>
+    <tbody>
+      <% if (!increases.length) { %>
+        <tr><td colspan="6" class="muted">No increases above threshold</td></tr>
+      <% } %>
+      <% increases.forEach(function(r) { %>
+        <tr>
+          <td class="mono"><%= r.listing_id %></td>
+          <td class="mono"><%= r.fsn %></td>
+          <td class="mono"><%= r.sku || '—' %></td>
+          <td class="mono">₹<%= Number(r.yesterday).toFixed(2) %></td>
+          <td class="mono">₹<%= Number(r.today).toFixed(2) %></td>
+          <td class="mono" style="color:var(--ok)">+₹<%= Number(r.delta).toFixed(2) %></td>
+        </tr>
+      <% }) %>
+    </tbody>
+  </table>
+</section>
+
+<%- include('partials/footer') %>

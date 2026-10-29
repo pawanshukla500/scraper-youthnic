@@ -1,0 +1,89 @@
+<%- include('partials/header') %>
+
+<section class="panel">
+  <%- include('partials/tabs-amazon', { activeTab: 'settings' }) %>
+  <h1>Amazon category URLs</h1>
+  <p class="lead">
+    Bestsellers links for Top-50 vertical scrape. Add more verticals anytime (Kurtas, Sarees, or any new browse-node URL).
+  </p>
+
+  <% if (notice) { %><p style="color:var(--ok);font-weight:600"><%= notice %></p><% } %>
+  <% if (error) { %><p style="color:var(--err);font-weight:600"><%= error %></p><% } %>
+
+  <% if (disabled) { %>
+    <p class="muted">Configure <code>AMAZON_DATABASE_URL</code> on the server first.</p>
+  <% } else { %>
+    <form method="post" action="/amazon/settings" style="display:grid;gap:1.25rem">
+      <% categories.forEach(function(c) { %>
+        <div style="border:1px solid var(--border);border-radius:10px;padding:1rem;display:grid;gap:0.65rem">
+          <div style="display:flex;gap:1rem;flex-wrap:wrap;align-items:center;justify-content:space-between">
+            <strong><%= c.id %></strong>
+            <label style="display:flex;gap:0.4rem;align-items:center;font-weight:500">
+              <input type="checkbox" name="enabled_<%= c.id %>" value="1" <%= c.enabled ? 'checked' : '' %> />
+              Enabled
+            </label>
+          </div>
+          <label>
+            Label
+            <input type="text" name="label_<%= c.id %>" value="<%= c.label %>" style="width:100%;padding:0.5rem;margin-top:0.25rem" />
+          </label>
+          <label>
+            Feed product type (kurta / saree / …)
+            <input type="text" name="feed_<%= c.id %>" value="<%= c.feed_product_type || '' %>"
+              placeholder="kurta" style="width:100%;padding:0.5rem;margin-top:0.25rem" />
+          </label>
+          <label>
+            Bestsellers URL (page 1 — top ~50 ASINs)
+            <input type="url" name="url_<%= c.id %>" required value="<%= c.bestsellers_url %>"
+              style="width:100%;padding:0.5rem;margin-top:0.25rem;font-family:var(--mono);font-size:0.85rem" />
+          </label>
+          <p class="muted" style="margin:0;font-size:0.8rem">
+            Browse node: <span class="mono"><%= c.browse_node || '—' %></span>
+            · <a href="<%= c.bestsellers_url %>" target="_blank" rel="noopener">Open current link</a>
+          </p>
+        </div>
+      <% }) %>
+      <button class="btn" type="submit" style="max-width:220px">Save category URLs</button>
+    </form>
+  <% } %>
+</section>
+
+<% if (!disabled) { %>
+<section class="panel">
+  <h2 style="margin:0 0 0.75rem;font-size:1.05rem">Add a new vertical</h2>
+  <p class="muted" style="margin-top:0">
+    Paste any Amazon bestsellers URL. Example: Women’s Kurtas, Sarees, or a future category.
+  </p>
+  <form method="post" action="/amazon/settings/add" style="display:grid;gap:0.75rem;max-width:640px">
+    <label>
+      ID (slug, unique)
+      <input type="text" name="id" required pattern="[a-z0-9\\-]{3,60}" placeholder="womens-leggings"
+        style="width:100%;padding:0.5rem;margin-top:0.25rem;font-family:var(--mono)" />
+    </label>
+    <label>
+      Label
+      <input type="text" name="label" required placeholder="Women's Leggings"
+        style="width:100%;padding:0.5rem;margin-top:0.25rem" />
+    </label>
+    <label>
+      Feed product type
+      <input type="text" name="feed_product_type" placeholder="kurta / saree / …"
+        style="width:100%;padding:0.5rem;margin-top:0.25rem" />
+    </label>
+    <label>
+      Bestsellers URL
+      <input type="url" name="bestsellers_url" required
+        placeholder="https://www.amazon.in/gp/bestsellers/apparel/...."
+        style="width:100%;padding:0.5rem;margin-top:0.25rem;font-family:var(--mono);font-size:0.85rem" />
+    </label>
+    <label>
+      Browse node (optional — auto from URL if blank)
+      <input type="text" name="browse_node" placeholder="1968255031"
+        style="width:100%;padding:0.5rem;margin-top:0.25rem;font-family:var(--mono)" />
+    </label>
+    <button class="btn" type="submit" style="max-width:220px">Add vertical</button>
+  </form>
+</section>
+<% } %>
+
+<%- include('partials/footer') %>

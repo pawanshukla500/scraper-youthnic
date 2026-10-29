@@ -1,0 +1,60 @@
+<%- include('partials/header') %>
+
+<section class="panel">
+  <h1>Failed scraping records</h1>
+  <p class="lead">Offer failures from the latest jobs and selling-price errors for the selected date.</p>
+  <form class="filters" method="get" action="/monitor/failures">
+    <label>Price date
+      <input type="date" name="date" value="<%= date %>" />
+    </label>
+    <button class="btn" type="submit">Refresh</button>
+    <a class="btn ghost" href="/prices/live">Retry prices</a>
+    <a class="btn ghost" href="/offers/live">Retry offers</a>
+  </form>
+</section>
+
+<%- include('partials/tabs-monitor', { activeTab: 'failures' }) %>
+
+<section class="panel">
+  <h2 style="margin:0 0 0.75rem;font-size:1.05rem">Offer failures (recent jobs)</h2>
+  <table>
+    <thead><tr><th>Job</th><th>Offer ID</th><th>Error</th></tr></thead>
+    <tbody>
+      <% if (!offerFails.length) { %>
+        <tr><td colspan="3" class="muted">No failed offers in recent jobs</td></tr>
+      <% } %>
+      <% offerFails.forEach(function(f) { %>
+        <tr>
+          <td class="mono">#<%= f.job_id %></td>
+          <td class="mono"><a href="/offers/<%= encodeURIComponent(f.offer_id) %>"><%= f.offer_id %></a></td>
+          <td class="muted"><%= f.error || '—' %></td>
+        </tr>
+      <% }) %>
+    </tbody>
+  </table>
+</section>
+
+<section class="panel">
+  <h2 style="margin:0 0 0.75rem;font-size:1.05rem">Price failures (<%= date %>)</h2>
+  <p class="muted" style="margin-top:0"><%= priceFails.length %> error row(s) shown (max 200)</p>
+  <table>
+    <thead><tr><th>Listing</th><th>FSN</th><th>SKU</th><th>Status</th><th>Error</th><th>Scraped</th></tr></thead>
+    <tbody>
+      <% if (!priceFails.length) { %>
+        <tr><td colspan="6" class="muted">No price errors for this date</td></tr>
+      <% } %>
+      <% priceFails.forEach(function(r) { %>
+        <tr>
+          <td class="mono"><%= r.listing_id %></td>
+          <td class="mono"><%= r.fsn || '—' %></td>
+          <td class="mono"><%= r.sku || '—' %></td>
+          <td><span class="badge <%= r.status %>"><%= r.status %></span></td>
+          <td class="mono muted"><%= r.error_message || '—' %></td>
+          <td class="mono muted"><%= fmtDate(r.scraped_at) %></td>
+        </tr>
+      <% }) %>
+    </tbody>
+  </table>
+</section>
+
+<%- include('partials/footer') %>

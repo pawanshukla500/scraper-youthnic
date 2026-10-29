@@ -1,0 +1,775 @@
+<%- include('partials/header') %>
+
+<div class="panel">
+  <%- include('partials/tabs-amazon', { activeTab: 'asin-scraper' }) %>
+
+  <!-- Top Hero Bar -->
+  <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:1.5rem; flex-wrap:wrap; margin-bottom:1.5rem;">
+    <div>
+      <h1 style="margin:0 0 0.35rem 0; font-size:1.5rem; font-weight:700; display:flex; align-items:center; gap:0.6rem;">
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color:var(--brand, #2563EB);">
+          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+          <polyline points="17 8 12 3 7 8"></polyline>
+          <line x1="12" y1="3" x2="12" y2="15"></line>
+        </svg>
+        Amazon ASIN Product Scraper
+      </h1>
+      <p class="muted" style="margin:0; font-size:0.92rem;">
+        Upload Excel / CSV or paste ASINs to extract live prices, MRP, discounts, stock availability, ratings, and BSR — properly exported to Excel.
+      </p>
+    </div>
+    <div style="display:flex; gap:0.65rem; align-items:center; flex-wrap:wrap;">
+      <a href="/api/amazon/asin-scraper/template.xlsx" class="btn ghost" style="display:inline-flex; align-items:center; gap:0.4rem; font-size:0.85rem; text-decoration:none; padding:0.5rem 0.9rem;">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+        Download Excel Template
+      </a>
+      <a href="/amazon/dotd" class="btn ghost" style="display:inline-flex; align-items:center; gap:0.4rem; font-size:0.85rem; text-decoration:none; padding:0.5rem 0.9rem;">
+        DOTD Sheet Scraper ➔
+      </a>
+    </div>
+  </div>
+
+  <!-- Main Upload & Scraper Controls Card -->
+  <div style="background:var(--card-bg, #ffffff); border:1px solid var(--border); border-radius:10px; padding:1.25rem; margin-bottom:1.5rem; box-shadow:0 1px 3px rgba(0,0,0,0.04);">
+    <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(320px, 1fr)); gap:1.25rem; margin-bottom:1.25rem;">
+      
+      <!-- Option 1: File Upload (Excel / CSV) -->
+      <div>
+        <label style="display:block; font-size:0.85rem; font-weight:700; margin-bottom:0.5rem; color:var(--text-color);">
+          Method 1: Upload Excel or CSV File
+        </label>
+        <div id="asin-drop-zone" style="border:2px dashed var(--border); border-radius:8px; padding:1.5rem 1rem; text-align:center; background:var(--bg, #f8fafc); cursor:pointer; transition:all 0.2s ease;">
+          <input type="file" id="asin-file-input" accept=".xlsx,.xls,.csv,.txt" style="display:none;" />
+          <div style="display:flex; flex-direction:column; align-items:center; gap:0.4rem;">
+            <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color:var(--brand, #2563EB);">
+              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+              <polyline points="14 2 14 8 20 8"></polyline>
+              <line x1="12" y1="18" x2="12" y2="12"></line>
+              <line x1="9" y1="15" x2="15" y2="15"></line>
+            </svg>
+            <div style="font-size:0.9rem; font-weight:600;">
+              Drop Excel (.xlsx, .xls) or CSV here, or <span style="color:var(--brand, #2563EB); text-decoration:underline;">browse files</span>
+            </div>
+            <div class="muted" style="font-size:0.78rem;">
+              Automatically detects ASINs from any column or sheet.
+            </div>
+            <div id="file-status-badge" style="display:none; margin-top:0.4rem;"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Option 2: Direct Textarea Input -->
+      <div>
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.5rem;">
+          <label style="font-size:0.85rem; font-weight:700; color:var(--text-color);">
+            Method 2: Paste ASINs or URLs
+          </label>
+          <div style="display:flex; gap:0.5rem; align-items:center;">
+            <button type="button" id="btn-sample-asins" style="background:none; border:none; color:var(--brand, #2563EB); font-size:0.78rem; font-weight:600; cursor:pointer; padding:0; text-decoration:underline;">
+              + Load Sample ASINs
+            </button>
+            <span class="muted" style="font-size:0.75rem;">|</span>
+            <button type="button" id="btn-clear-asins" style="background:none; border:none; color:var(--muted); font-size:0.78rem; cursor:pointer; padding:0;">
+              Clear
+            </button>
+          </div>
+        </div>
+        <textarea id="asin-text-input" placeholder="Paste 10-character ASINs or Amazon product URLs separated by commas, spaces, or lines.&#10;e.g.&#10;B08N5WRWNW&#10;B0CR6PQM8V&#10;https://www.amazon.in/dp/B0C7Q48Y6H" rows="5" style="width:100%; box-sizing:border-box; padding:0.65rem; border:1px solid var(--border); border-radius:8px; font-family:monospace; font-size:0.85rem; resize:vertical; background:var(--card-bg, #ffffff); line-height:1.4;"></textarea>
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-top:0.35rem;">
+          <span id="asin-count-display" style="font-size:0.8rem; font-weight:600; color:var(--muted);">0 valid ASINs detected</span>
+          <span class="muted" style="font-size:0.75rem;">Auto-deduplicated</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- Scraper Execution Options & Launch Bar -->
+    <div style="border-top:1px solid var(--border); padding-top:1rem; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:1rem;">
+      <div style="display:flex; align-items:center; gap:1.25rem; flex-wrap:wrap;">
+        <label style="display:flex; align-items:center; gap:0.45rem; font-size:0.82rem; font-weight:600;">
+          <span>Scraping Engine:</span>
+          <select id="sel-scraper-mode" style="padding:0.35rem 0.6rem; border:1px solid var(--border); border-radius:6px; font-size:0.82rem; background:var(--bg, #f8fafc);">
+            <option value="fast" selected>Fast HTTP (Cheerio + Stealth fallback)</option>
+            <option value="browser">Full Headless Browser (Puppeteer Stealth)</option>
+          </select>
+        </label>
+
+        <label style="display:flex; align-items:center; gap:0.45rem; font-size:0.82rem; font-weight:600;">
+          <span>Concurrent Workers:</span>
+          <select id="sel-workers" style="padding:0.35rem 0.6rem; border:1px solid var(--border); border-radius:6px; font-size:0.82rem; background:var(--bg, #f8fafc);">
+            <option value="2">2 Workers</option>
+            <option value="3" selected>3 Workers (Optimal)</option>
+            <option value="4">4 Workers</option>
+          </select>
+        </label>
+      </div>
+
+      <div style="display:flex; align-items:center; gap:0.65rem;">
+        <button id="btn-start-scrape" type="button" class="btn" style="background:var(--primary, #2563EB); color:#ffffff; padding:0.6rem 1.4rem; font-size:0.92rem; font-weight:600; display:inline-flex; align-items:center; gap:0.5rem; border:none; border-radius:6px; cursor:pointer; box-shadow:0 1px 3px rgba(0,0,0,0.1);">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
+          Start ASIN Scrape
+        </button>
+        <button id="btn-stop-scrape" type="button" class="btn ghost" style="display:none; padding:0.6rem 1rem; font-size:0.85rem; color:#ef4444; border-color:#fca5a5;">
+          ⏹ Stop Scrape
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Live Progress & Results Panel -->
+  <div id="live-progress-card" style="<%= (activeJob || latestJob) ? 'display:block;' : 'display:none;' %> background:var(--card-bg, #ffffff); border:1px solid var(--border); border-radius:10px; padding:1.25rem; margin-bottom:1.5rem; box-shadow:0 1px 3px rgba(0,0,0,0.04);">
+    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:1rem; margin-bottom:1rem;">
+      <div style="display:flex; align-items:center; gap:0.75rem;">
+        <h2 style="margin:0; font-size:1.15rem; font-weight:700;">
+          Job #<span id="stat-job-id"><%= (activeJob || latestJob)?.id || '-' %></span>
+        </h2>
+        <span id="badge-job-status" class="tag" style="text-transform:uppercase; font-size:0.75rem; font-weight:700; padding:0.25rem 0.6rem; border-radius:4px; <%= (activeJob?.status === 'running') ? 'background:#e0e7ff; color:#3730a3;' : ((activeJob || latestJob)?.status === 'completed') ? 'background:#dcfce7; color:#166534;' : 'background:#fee2e2; color:#991b1b;' %>">
+          <%= (activeJob || latestJob)?.status || 'QUEUED' %>
+        </span>
+      </div>
+
+      <!-- Prominent Download Buttons -->
+      <div style="display:flex; align-items:center; gap:0.5rem;">
+        <a id="btn-export-excel" href="/api/amazon/asin-scraper/jobs/<%= (activeJob || latestJob)?.id %>/export.xlsx" class="btn" style="background:#10b981; color:#ffffff; text-decoration:none; font-weight:600; font-size:0.88rem; padding:0.5rem 1rem; border-radius:6px; display:inline-flex; align-items:center; gap:0.4rem; box-shadow:0 1px 2px rgba(16,185,129,0.2);">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+          Download Excel (.xlsx)
+        </a>
+        <a id="btn-export-csv" href="/api/amazon/asin-scraper/jobs/<%= (activeJob || latestJob)?.id %>/export.csv" class="btn ghost" style="text-decoration:none; font-size:0.82rem; padding:0.5rem 0.85rem; border-radius:6px;">
+          CSV
+        </a>
+        <button type="button" id="btn-toggle-logs" class="btn ghost" style="font-size:0.82rem; padding:0.5rem 0.85rem; border-radius:6px;">
+          View Logs
+        </button>
+      </div>
+    </div>
+
+    <!-- Progress Bar -->
+    <div style="margin-bottom:1.25rem;">
+      <div style="display:flex; justify-content:space-between; font-size:0.82rem; margin-bottom:0.35rem;">
+        <span id="stat-progress-text" style="font-weight:600;">
+          Progress: <span id="stat-processed"><%= (activeJob || latestJob)?.processed || 0 %></span> / <span id="stat-total"><%= (activeJob || latestJob)?.total || 0 %></span> ASINs
+        </span>
+        <span id="stat-percent" style="font-weight:700; color:var(--brand, #2563EB);">
+          <% const pTotal = (activeJob || latestJob)?.total || 0; %>
+          <% const pDone = (activeJob || latestJob)?.processed || 0; %>
+          <%= pTotal > 0 ? Math.round((pDone / pTotal) * 100) : 0 %>%
+        </span>
+      </div>
+      <div style="height:8px; width:100%; background:var(--border, #e2e8f0); border-radius:999px; overflow:hidden;">
+        <div id="stat-progress-bar" style="height:100%; background:var(--primary, #2563EB); border-radius:999px; width:<%= pTotal > 0 ? Math.round((pDone / pTotal) * 100) : 0 %>%; transition:width 0.3s ease;"></div>
+      </div>
+    </div>
+
+    <!-- Stat KPI Cards -->
+    <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(140px, 1fr)); gap:0.75rem; margin-bottom:1rem;">
+      <div style="background:var(--bg, #f8fafc); border:1px solid var(--border); border-radius:8px; padding:0.75rem 1rem;">
+        <div class="muted" style="font-size:0.72rem; text-transform:uppercase; font-weight:700; letter-spacing:0.04em;">Total ASINs</div>
+        <div id="stat-card-total" style="font-size:1.35rem; font-weight:700; margin-top:0.2rem;"><%= (activeJob || latestJob)?.total || 0 %></div>
+      </div>
+      <div style="background:var(--bg, #f8fafc); border:1px solid var(--border); border-radius:8px; padding:0.75rem 1rem;">
+        <div class="muted" style="font-size:0.72rem; text-transform:uppercase; font-weight:700; letter-spacing:0.04em; color:#166534;">Scraped OK</div>
+        <div id="stat-card-ok" style="font-size:1.35rem; font-weight:700; color:#10b981; margin-top:0.2rem;"><%= (activeJob || latestJob)?.ok_count || 0 %></div>
+      </div>
+      <div style="background:var(--bg, #f8fafc); border:1px solid var(--border); border-radius:8px; padding:0.75rem 1rem;">
+        <div class="muted" style="font-size:0.72rem; text-transform:uppercase; font-weight:700; letter-spacing:0.04em; color:#991b1b;">Failed</div>
+        <div id="stat-card-fail" style="font-size:1.35rem; font-weight:700; color:#ef4444; margin-top:0.2rem;"><%= (activeJob || latestJob)?.fail_count || 0 %></div>
+      </div>
+      <div style="background:var(--bg, #f8fafc); border:1px solid var(--border); border-radius:8px; padding:0.75rem 1rem;">
+        <div class="muted" style="font-size:0.72rem; text-transform:uppercase; font-weight:700; letter-spacing:0.04em;">In Stock</div>
+        <div id="stat-card-instock" style="font-size:1.35rem; font-weight:700; color:#059669; margin-top:0.2rem;">
+          <%= (typeof initialItems !== 'undefined' ? initialItems.filter(i => i.in_stock).length : 0) %>
+        </div>
+      </div>
+      <div style="background:var(--bg, #f8fafc); border:1px solid var(--border); border-radius:8px; padding:0.75rem 1rem;">
+        <div class="muted" style="font-size:0.72rem; text-transform:uppercase; font-weight:700; letter-spacing:0.04em;">Out of Stock</div>
+        <div id="stat-card-outofstock" style="font-size:1.35rem; font-weight:700; color:#d97706; margin-top:0.2rem;">
+          <%= (typeof initialItems !== 'undefined' ? initialItems.filter(i => !i.in_stock && i.status === 'ok').length : 0) %>
+        </div>
+      </div>
+    </div>
+
+    <!-- Live Logs Terminal (Collapsible) -->
+    <div id="live-logs-container" style="display:none; background:#0f172a; color:#f8fafc; border-radius:8px; padding:0.75rem 1rem; font-family:monospace; font-size:0.8rem; height:150px; overflow-y:auto; margin-bottom:1rem; line-height:1.5;">
+      <div id="live-logs-body" class="muted" style="color:#94a3b8;">Listening for scrape logs...</div>
+    </div>
+
+    <!-- Search & Filter Bar for Live Items Table -->
+    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.75rem; margin-top:1.25rem; margin-bottom:0.75rem;">
+      <div style="display:flex; align-items:center; gap:0.5rem; flex:1; max-width:380px;">
+        <input type="text" id="table-search-input" placeholder="Filter by Title, ASIN, or Brand..." style="width:100%; padding:0.45rem 0.75rem; border:1px solid var(--border); border-radius:6px; font-size:0.85rem;" />
+      </div>
+      <div style="display:flex; align-items:center; gap:0.5rem;">
+        <select id="table-status-filter" style="padding:0.45rem 0.65rem; border:1px solid var(--border); border-radius:6px; font-size:0.82rem; background:var(--card-bg, #ffffff);">
+          <option value="">All Statuses</option>
+          <option value="ok">Scraped OK</option>
+          <option value="failed">Errors / Failed</option>
+        </select>
+        <span id="table-items-count" class="muted" style="font-size:0.82rem;">
+          Showing <span id="count-visible-items"><%= (typeof initialItems !== 'undefined' ? initialItems.length : 0) %></span> items
+        </span>
+      </div>
+    </div>
+
+    <!-- Scraped Products Table -->
+    <div style="overflow-x:auto; border:1px solid var(--border); border-radius:8px;">
+      <table style="width:100%; border-collapse:collapse; font-size:0.85rem; text-align:left;">
+        <thead>
+          <tr style="background:#232F3E; color:#ffffff; font-size:0.8rem; text-transform:uppercase; letter-spacing:0.04em;">
+            <th style="padding:0.65rem 0.75rem; width:45px;">#</th>
+            <th style="padding:0.65rem 0.75rem; width:50px;">Img</th>
+            <th style="padding:0.65rem 0.75rem; width:110px;">ASIN</th>
+            <th style="padding:0.65rem 0.75rem;">Title &amp; Brand</th>
+            <th style="padding:0.65rem 0.75rem; width:110px;">Price</th>
+            <th style="padding:0.65rem 0.75rem; width:90px;">MRP</th>
+            <th style="padding:0.65rem 0.75rem; width:80px;">Discount</th>
+            <th style="padding:0.65rem 0.75rem; width:110px;">Rating</th>
+            <th style="padding:0.65rem 0.75rem; width:130px;">Stock</th>
+            <th style="padding:0.65rem 0.75rem; width:110px;">BSR Rank</th>
+            <th style="padding:0.65rem 0.75rem; width:85px;">Status</th>
+          </tr>
+        </thead>
+        <tbody id="asin-items-tbody">
+          <% if (typeof initialItems !== 'undefined' && initialItems && initialItems.length) { %>
+            <% initialItems.forEach(function(item, idx) { %>
+              <tr style="border-bottom:1px solid var(--border); <%= idx % 2 === 1 ? 'background:var(--bg, #f8fafc);' : '' %>">
+                <td style="padding:0.65rem 0.75rem; font-weight:600; color:var(--muted);"><%= idx + 1 %></td>
+                <td style="padding:0.65rem 0.75rem;">
+                  <% if (item.image_url) { %>
+                    <img src="<%= item.image_url %>" alt="" style="width:36px; height:36px; object-fit:contain; border-radius:4px; border:1px solid var(--border);" loading="lazy" />
+                  <% } else { %>
+                    <div style="width:36px; height:36px; background:#f1f5f9; border-radius:4px; display:flex; align-items:center; justify-content:center; color:#94a3b8; font-size:0.65rem;">N/A</div>
+                  <% } %>
+                </td>
+                <td style="padding:0.65rem 0.75rem; font-family:monospace; font-weight:700;">
+                  <a href="<%= item.product_url || ('https://www.amazon.in/dp/' + item.asin) %>" target="_blank" rel="noopener noreferrer" style="color:var(--brand, #2563EB); text-decoration:none;">
+                    <%= item.asin %> ↗
+                  </a>
+                </td>
+                <td style="padding:0.65rem 0.75rem;">
+                  <div style="font-weight:600; color:var(--text-color); max-width:340px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;" title="<%= item.title || '' %>">
+                    <%= item.title || 'Amazon Item' %>
+                  </div>
+                  <% if (item.brand) { %>
+                    <div class="muted" style="font-size:0.75rem; margin-top:0.15rem;">Brand: <%= item.brand %></div>
+                  <% } %>
+                </td>
+                <td style="padding:0.65rem 0.75rem; font-weight:700; color:#047857;">
+                  <%= item.standard_price != null ? ('₹' + Number(item.standard_price).toLocaleString('en-IN')) : '-' %>
+                </td>
+                <td style="padding:0.65rem 0.75rem; color:var(--muted); text-decoration:line-through; font-size:0.8rem;">
+                  <%= item.maximum_retail_price != null ? ('₹' + Number(item.maximum_retail_price).toLocaleString('en-IN')) : '-' %>
+                </td>
+                <td style="padding:0.65rem 0.75rem;">
+                  <% if (item.discount_percent != null && item.discount_percent > 0) { %>
+                    <span style="background:#dcfce7; color:#15803d; font-size:0.75rem; font-weight:700; padding:0.15rem 0.45rem; border-radius:4px;">
+                      <%= item.discount_percent %>%
+                    </span>
+                  <% } else { %>
+                    <span class="muted">-</span>
+                  <% } %>
+                </td>
+                <td style="padding:0.65rem 0.75rem; font-size:0.8rem;">
+                  <% if (item.rating != null) { %>
+                    <span style="color:#d97706; font-weight:700;">★ <%= item.rating %></span>
+                    <% if (item.review_count != null) { %>
+                      <div class="muted" style="font-size:0.72rem;">(<%= Number(item.review_count).toLocaleString('en-IN') %>)</div>
+                    <% } %>
+                  <% } else { %>
+                    <span class="muted">-</span>
+                  <% } %>
+                </td>
+                <td style="padding:0.65rem 0.75rem; font-size:0.8rem;">
+                  <% if (item.in_stock) { %>
+                    <span style="color:#15803d; font-weight:600;"><%= item.availability || 'In Stock' %></span>
+                  <% } else { %>
+                    <span style="color:#b91c1c; font-weight:600;"><%= item.availability || 'Unavailable' %></span>
+                  <% } %>
+                </td>
+                <td style="padding:0.65rem 0.75rem; font-size:0.8rem;">
+                  <% if (item.bsr_rank != null) { %>
+                    <div style="font-weight:600;">#<%= Number(item.bsr_rank).toLocaleString('en-IN') %></div>
+                    <% if (item.bsr_category) { %>
+                      <div class="muted" style="font-size:0.72rem; max-width:120px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;" title="<%= item.bsr_category %>"><%= item.bsr_category %></div>
+                    <% } %>
+                  <% } else { %>
+                    <span class="muted">-</span>
+                  <% } %>
+                </td>
+                <td style="padding:0.65rem 0.75rem;">
+                  <% if (item.status === 'ok') { %>
+                    <span style="background:#dcfce7; color:#15803d; font-size:0.72rem; font-weight:700; padding:0.2rem 0.5rem; border-radius:4px;">OK</span>
+                  <% } else { %>
+                    <span style="background:#fee2e2; color:#b91c1c; font-size:0.72rem; font-weight:700; padding:0.2rem 0.5rem; border-radius:4px;" title="<%= item.error_message || '' %>">ERR</span>
+                  <% } %>
+                </td>
+              </tr>
+            <% }); %>
+          <% } else { %>
+            <tr id="row-empty-table">
+              <td colspan="11" class="muted" style="text-align:center; padding:2rem 1rem;">
+                No ASIN products scraped yet. Upload an Excel file or paste ASINs above, then click <strong>Start ASIN Scrape</strong>.
+              </td>
+            </tr>
+          <% } %>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <!-- Past Jobs History Section -->
+  <div style="background:var(--card-bg, #ffffff); border:1px solid var(--border); border-radius:10px; padding:1.25rem;">
+    <h3 style="margin:0 0 0.85rem 0; font-size:1.05rem; font-weight:700;">Recent ASIN Scraping Jobs</h3>
+    <% if (typeof recentJobs !== 'undefined' && recentJobs && recentJobs.length) { %>
+      <div style="overflow-x:auto;">
+        <table style="width:100%; border-collapse:collapse; font-size:0.85rem; text-align:left;">
+          <thead>
+            <tr style="border-bottom:2px solid var(--border); color:var(--muted); font-size:0.78rem; text-transform:uppercase;">
+              <th style="padding:0.6rem 0.75rem;">Job ID</th>
+              <th style="padding:0.6rem 0.75rem;">Date</th>
+              <th style="padding:0.6rem 0.75rem;">Total ASINs</th>
+              <th style="padding:0.6rem 0.75rem;">Success</th>
+              <th style="padding:0.6rem 0.75rem;">Failed</th>
+              <th style="padding:0.6rem 0.75rem;">Status</th>
+              <th style="padding:0.6rem 0.75rem;">Triggered By</th>
+              <th style="padding:0.6rem 0.75rem; text-align:right;">Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            <% recentJobs.forEach(function(j) { %>
+              <tr style="border-bottom:1px solid var(--border);">
+                <td style="padding:0.6rem 0.75rem; font-weight:700;">#<%= j.id %></td>
+                <td style="padding:0.6rem 0.75rem;" class="muted">
+                  <%= j.created_at ? new Date(j.created_at).toLocaleString('en-IN', { day:'2-digit', month:'short', hour:'2-digit', minute:'2-digit' }) : '-' %>
+                </td>
+                <td style="padding:0.6rem 0.75rem; font-weight:600;"><%= j.total %></td>
+                <td style="padding:0.6rem 0.75rem; color:#10b981; font-weight:600;"><%= j.ok_count %></td>
+                <td style="padding:0.6rem 0.75rem; color:#ef4444;"><%= j.fail_count %></td>
+                <td style="padding:0.6rem 0.75rem;">
+                  <span class="tag" style="text-transform:uppercase; font-size:0.72rem; font-weight:700; padding:0.15rem 0.45rem; border-radius:4px; <%= j.status === 'completed' ? 'background:#dcfce7; color:#166534;' : j.status === 'running' ? 'background:#e0e7ff; color:#3730a3;' : 'background:#fee2e2; color:#991b1b;' %>">
+                    <%= j.status %>
+                  </span>
+                </td>
+                <td style="padding:0.6rem 0.75rem;" class="muted"><%= j.triggered_by || 'ui' %></td>
+                <td style="padding:0.6rem 0.75rem; text-align:right;">
+                  <a href="/amazon/asin-scraper?jobId=<%= j.id %>" class="btn ghost" style="padding:0.25rem 0.6rem; font-size:0.78rem; text-decoration:none; margin-right:0.35rem;">
+                    View
+                  </a>
+                  <a href="/api/amazon/asin-scraper/jobs/<%= j.id %>/export.xlsx" class="btn" style="background:#10b981; color:#ffffff; padding:0.25rem 0.65rem; font-size:0.78rem; text-decoration:none; border-radius:4px;">
+                    Download Excel
+                  </a>
+                </td>
+              </tr>
+            <% }); %>
+          </tbody>
+        </table>
+      </div>
+    <% } else { %>
+      <div class="muted" style="font-size:0.85rem; padding:1rem 0;">No previous ASIN scraping jobs recorded yet.</div>
+    <% } %>
+  </div>
+</div>
+
+<script>
+(function() {
+  var ASIN_REGEX = /^[B0-9][A-Z0-9]{9}$/i;
+  var URL_REGEX = /\/(?:dp|product|gp\/product)\/([B0-9][A-Z0-9]{9})/i;
+
+  var dropZone = document.getElementById('asin-drop-zone');
+  var fileInput = document.getElementById('asin-file-input');
+  var textInput = document.getElementById('asin-text-input');
+  var countDisplay = document.getElementById('asin-count-display');
+  var fileBadge = document.getElementById('file-status-badge');
+  var btnStart = document.getElementById('btn-start-scrape');
+  var btnStop = document.getElementById('btn-stop-scrape');
+  var btnSample = document.getElementById('btn-sample-asins');
+  var btnClear = document.getElementById('btn-clear-asins');
+  var selMode = document.getElementById('sel-scraper-mode');
+  var selWorkers = document.getElementById('sel-workers');
+
+  var liveCard = document.getElementById('live-progress-card');
+  var statJobId = document.getElementById('stat-job-id');
+  var badgeStatus = document.getElementById('badge-job-status');
+  var statProcessed = document.getElementById('stat-processed');
+  var statTotal = document.getElementById('stat-total');
+  var statPercent = document.getElementById('stat-percent');
+  var statProgressBar = document.getElementById('stat-progress-bar');
+  var statCardTotal = document.getElementById('stat-card-total');
+  var statCardOk = document.getElementById('stat-card-ok');
+  var statCardFail = document.getElementById('stat-card-fail');
+  var statCardInStock = document.getElementById('stat-card-instock');
+  var statCardOutOfStock = document.getElementById('stat-card-outofstock');
+  var btnExportExcel = document.getElementById('btn-export-excel');
+  var btnExportCsv = document.getElementById('btn-export-csv');
+  var tbody = document.getElementById('asin-items-tbody');
+  var btnToggleLogs = document.getElementById('btn-toggle-logs');
+  var logsContainer = document.getElementById('live-logs-container');
+  var logsBody = document.getElementById('live-logs-body');
+  var searchInput = document.getElementById('table-search-input');
+  var statusFilter = document.getElementById('table-status-filter');
+  var countVisibleItems = document.getElementById('count-visible-items');
+
+  var currentJobId = <%= (activeJob?.id || latestJob?.id || 'null') %>;
+  var isJobRunning = <%= (activeJob && activeJob.status === 'running') ? 'true' : 'false' %>;
+  var pollTimer = null;
+  var lastLogId = 0;
+  var cachedItems = [];
+
+  // Parse ASIN tokens from string
+  function extractAsins(text) {
+    if (!text) return [];
+    var raw = String(text).replace(/[\r\n,;|\t]+/g, ' ');
+    var tokens = raw.split(/\s+/).map(function(s) { return s.trim(); }).filter(Boolean);
+    var seen = new Set();
+    var out = [];
+    tokens.forEach(function(tok) {
+      var asin = null;
+      if (ASIN_REGEX.test(tok)) {
+        asin = tok.toUpperCase();
+      } else {
+        var m = tok.match(URL_REGEX);
+        if (m && m[1]) asin = m[1].toUpperCase();
+      }
+      if (asin && !seen.has(asin)) {
+        seen.add(asin);
+        out.push(asin);
+      }
+    });
+    return out;
+  }
+
+  function updateCount() {
+    var asins = extractAsins(textInput.value);
+    countDisplay.textContent = asins.length + ' valid ASIN' + (asins.length === 1 ? '' : 's') + ' detected';
+    if (asins.length > 0) {
+      countDisplay.style.color = '#10b981';
+    } else {
+      countDisplay.style.color = 'var(--muted)';
+    }
+  }
+
+  textInput.addEventListener('input', updateCount);
+
+  // Sample ASINs loader
+  btnSample.addEventListener('click', function() {
+    textInput.value = [
+      'B08N5WRWNW', // Apple MacBook Pro M1
+      'B0CR6PQM8V', // OnePlus 12
+      'B0C7Q48Y6H', // Samsung Galaxy M34
+      'B0BDK62PDX', // Apple iPhone 14
+      'B09G9BL5CP', // Apple iPad
+    ].join('\n');
+    updateCount();
+  });
+
+  btnClear.addEventListener('click', function() {
+    textInput.value = '';
+    fileBadge.style.display = 'none';
+    fileBadge.innerHTML = '';
+    fileInput.value = '';
+    updateCount();
+  });
+
+  // Drag and Drop
+  dropZone.addEventListener('click', function() { fileInput.click(); });
+  dropZone.addEventListener('dragover', function(e) {
+    e.preventDefault();
+    dropZone.style.borderColor = 'var(--primary, #2563EB)';
+    dropZone.style.background = '#eff6ff';
+  });
+  dropZone.addEventListener('dragleave', function() {
+    dropZone.style.borderColor = 'var(--border)';
+    dropZone.style.background = 'var(--bg, #f8fafc)';
+  });
+  dropZone.addEventListener('drop', function(e) {
+    e.preventDefault();
+    dropZone.style.borderColor = 'var(--border)';
+    dropZone.style.background = 'var(--bg, #f8fafc)';
+    if (e.dataTransfer.files && e.dataTransfer.files[0]) {
+      handleUploadedFile(e.dataTransfer.files[0]);
+    }
+  });
+  fileInput.addEventListener('change', function() {
+    if (fileInput.files && fileInput.files[0]) {
+      handleUploadedFile(fileInput.files[0]);
+    }
+  });
+
+  function handleUploadedFile(file) {
+    var reader = new FileReader();
+    var isText = file.name.endsWith('.csv') || file.name.endsWith('.txt');
+
+    reader.onload = function(e) {
+      var content = e.target.result;
+      var textContent = '';
+      if (typeof content === 'string') {
+        textContent = content;
+      } else {
+        // Binary excel: scan for ascii 10-char alphanumeric chunks
+        var bytes = new Uint8Array(content);
+        var str = '';
+        for (var i = 0; i < Math.min(bytes.length, 1000000); i++) {
+          var c = bytes[i];
+          if ((c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 10 || c === 13 || c === 44 || c === 9) {
+            str += String.fromCharCode(c);
+          } else {
+            str += ' ';
+          }
+        }
+        textContent = str;
+      }
+
+      var asins = extractAsins(textContent);
+      if (asins.length > 0) {
+        textInput.value = asins.join('\n');
+        updateCount();
+        fileBadge.style.display = 'inline-block';
+        fileBadge.innerHTML = '<span class="tag ok" style="background:#dcfce7; color:#166534; font-size:0.75rem; padding:0.25rem 0.6rem; border-radius:4px; font-weight:600;">✓ Extracted ' + asins.length + ' ASINs from ' + file.name + '</span>';
+      } else {
+        alert('Could not find valid 10-character Amazon ASINs in ' + file.name + '.');
+      }
+    };
+
+    if (isText) {
+      reader.readAsText(file);
+    } else {
+      reader.readAsArrayBuffer(file);
+    }
+  }
+
+  // Start Scrape
+  btnStart.addEventListener('click', async function() {
+    var asins = extractAsins(textInput.value);
+    if (!asins.length) {
+      alert('Please upload an Excel file or paste at least one valid Amazon ASIN.');
+      return;
+    }
+
+    btnStart.disabled = true;
+    btnStart.innerHTML = 'Starting Scrape...';
+
+    try {
+      var res = await fetch('/api/amazon/asin-scraper/start', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          asins: asins,
+          mode: selMode.value,
+          workers: Number(selWorkers.value),
+        }),
+      });
+
+      var data = await res.json();
+      if (!res.ok) {
+        alert('Failed to start scrape: ' + (data.error || 'Server error'));
+        btnStart.disabled = false;
+        btnStart.innerHTML = '<svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg> Start ASIN Scrape';
+        return;
+      }
+
+      currentJobId = data.jobId;
+      isJobRunning = true;
+      liveCard.style.display = 'block';
+      statJobId.textContent = currentJobId;
+      badgeStatus.textContent = 'RUNNING';
+      badgeStatus.style.background = '#e0e7ff';
+      badgeStatus.style.color = '#3730a3';
+
+      btnExportExcel.href = '/api/amazon/asin-scraper/jobs/' + currentJobId + '/export.xlsx';
+      btnExportCsv.href = '/api/amazon/asin-scraper/jobs/' + currentJobId + '/export.csv';
+
+      btnStop.style.display = 'inline-flex';
+      btnStart.innerHTML = 'Scraping in Progress...';
+
+      tbody.innerHTML = '<tr><td colspan="11" class="muted" style="text-align:center; padding:2rem 1rem;">Scraping in progress... Items will appear live as workers process them.</td></tr>';
+      cachedItems = [];
+      lastLogId = 0;
+      startPolling();
+    } catch (err) {
+      alert('Network error: ' + err.message);
+      btnStart.disabled = false;
+      btnStart.innerHTML = '<svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg> Start ASIN Scrape';
+    }
+  });
+
+  // Stop Scrape
+  btnStop.addEventListener('click', async function() {
+    if (!currentJobId) return;
+    if (!confirm('Are you sure you want to stop the scraping job?')) return;
+    btnStop.disabled = true;
+    btnStop.textContent = 'Stopping...';
+    try {
+      await fetch('/api/amazon/asin-scraper/stop', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ jobId: currentJobId }),
+      });
+    } catch (_) {}
+  });
+
+  // Logs Toggle
+  btnToggleLogs.addEventListener('click', function() {
+    if (logsContainer.style.display === 'none') {
+      logsContainer.style.display = 'block';
+      btnToggleLogs.textContent = 'Hide Logs';
+    } else {
+      logsContainer.style.display = 'none';
+      btnToggleLogs.textContent = 'View Logs';
+    }
+  });
+
+  // Table filtering
+  searchInput.addEventListener('input', renderFilteredTable);
+  statusFilter.addEventListener('change', renderFilteredTable);
+
+  function renderFilteredTable() {
+    var q = (searchInput.value || '').toLowerCase().trim();
+    var st = statusFilter.value;
+
+    var filtered = cachedItems.filter(function(item) {
+      if (st && item.status !== st) return false;
+      if (q) {
+        var matchTitle = (item.title || '').toLowerCase().includes(q);
+        var matchAsin = (item.asin || '').toLowerCase().includes(q);
+        var matchBrand = (item.brand || '').toLowerCase().includes(q);
+        var matchStock = (item.availability || '').toLowerCase().includes(q);
+        if (!matchTitle && !matchAsin && !matchBrand && !matchStock) return false;
+      }
+      return true;
+    });
+
+    countVisibleItems.textContent = filtered.length;
+
+    if (!filtered.length) {
+      tbody.innerHTML = '<tr><td colspan="11" class="muted" style="text-align:center; padding:1.5rem 1rem;">No items match your filter.</td></tr>';
+      return;
+    }
+
+    var html = '';
+    filtered.forEach(function(item, idx) {
+      var isOk = item.status === 'ok';
+      var priceStr = item.standard_price != null ? ('₹' + Number(item.standard_price).toLocaleString('en-IN')) : '-';
+      var mrpStr = item.maximum_retail_price != null ? ('₹' + Number(item.maximum_retail_price).toLocaleString('en-IN')) : '-';
+      var discPill = (item.discount_percent != null && item.discount_percent > 0)
+        ? '<span style="background:#dcfce7; color:#15803d; font-size:0.75rem; font-weight:700; padding:0.15rem 0.45rem; border-radius:4px;">' + item.discount_percent + '%</span>'
+        : '<span class="muted">-</span>';
+      
+      var ratingStr = item.rating != null
+        ? '<span style="color:#d97706; font-weight:700;">★ ' + item.rating + '</span>' + (item.review_count != null ? '<div class="muted" style="font-size:0.72rem;">(' + Number(item.review_count).toLocaleString('en-IN') + ')</div>' : '')
+        : '<span class="muted">-</span>';
+
+      var stockStr = item.in_stock
+        ? '<span style="color:#15803d; font-weight:600;">' + (item.availability || 'In Stock') + '</span>'
+        : '<span style="color:#b91c1c; font-weight:600;">' + (item.availability || 'Unavailable') + '</span>';
+
+      var bsrStr = item.bsr_rank != null
+        ? '<div style="font-weight:600;">#' + Number(item.bsr_rank).toLocaleString('en-IN') + '</div>' + (item.bsr_category ? '<div class="muted" style="font-size:0.72rem; max-width:120px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;" title="' + item.bsr_category + '">' + item.bsr_category + '</div>' : '')
+        : '<span class="muted">-</span>';
+
+      var statusPill = isOk
+        ? '<span style="background:#dcfce7; color:#15803d; font-size:0.72rem; font-weight:700; padding:0.2rem 0.5rem; border-radius:4px;">OK</span>'
+        : '<span style="background:#fee2e2; color:#b91c1c; font-size:0.72rem; font-weight:700; padding:0.2rem 0.5rem; border-radius:4px;" title="' + (item.error_message || '') + '">ERR</span>';
+
+      var imgHtml = item.image_url
+        ? '<img src="' + item.image_url + '" alt="" style="width:36px; height:36px; object-fit:contain; border-radius:4px; border:1px solid var(--border);" loading="lazy" />'
+        : '<div style="width:36px; height:36px; background:#f1f5f9; border-radius:4px; display:flex; align-items:center; justify-content:center; color:#94a3b8; font-size:0.65rem;">N/A</div>';
+
+      html += '<tr style="border-bottom:1px solid var(--border); ' + (idx % 2 === 1 ? 'background:var(--bg, #f8fafc);' : '') + '">' +
+        '<td style="padding:0.65rem 0.75rem; font-weight:600; color:var(--muted);">' + (idx + 1) + '</td>' +
+        '<td style="padding:0.65rem 0.75rem;">' + imgHtml + '</td>' +
+        '<td style="padding:0.65rem 0.75rem; font-family:monospace; font-weight:700;"><a href="' + (item.product_url || ('https://www.amazon.in/dp/' + item.asin)) + '" target="_blank" rel="noopener noreferrer" style="color:var(--brand, #2563EB); text-decoration:none;">' + item.asin + ' ↗</a></td>' +
+        '<td style="padding:0.65rem 0.75rem;"><div style="font-weight:600; color:var(--text-color); max-width:340px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;" title="' + (item.title || '') + '">' + (item.title || 'Amazon Item') + '</div>' + (item.brand ? '<div class="muted" style="font-size:0.75rem; margin-top:0.15rem;">Brand: ' + item.brand + '</div>' : '') + '</td>' +
+        '<td style="padding:0.65rem 0.75rem; font-weight:700; color:#047857;">' + priceStr + '</td>' +
+        '<td style="padding:0.65rem 0.75rem; color:var(--muted); text-decoration:line-through; font-size:0.8rem;">' + mrpStr + '</td>' +
+        '<td style="padding:0.65rem 0.75rem;">' + discPill + '</td>' +
+        '<td style="padding:0.65rem 0.75rem; font-size:0.8rem;">' + ratingStr + '</td>' +
+        '<td style="padding:0.65rem 0.75rem; font-size:0.8rem;">' + stockStr + '</td>' +
+        '<td style="padding:0.65rem 0.75rem; font-size:0.8rem;">' + bsrStr + '</td>' +
+        '<td style="padding:0.65rem 0.75rem;">' + statusPill + '</td>' +
+      '</tr>';
+    });
+
+    tbody.innerHTML = html;
+  }
+
+  // Polling Job Status & Items
+  function startPolling() {
+    if (pollTimer) clearInterval(pollTimer);
+    pollTimer = setInterval(pollJobStatus, 1500);
+  }
+
+  async function pollJobStatus() {
+    if (!currentJobId) return;
+    try {
+      var res = await fetch('/api/amazon/asin-scraper/jobs/' + currentJobId + '?includeItems=1&limit=200&afterLog=' + lastLogId);
+      if (!res.ok) return;
+      var data = await res.json();
+
+      statProcessed.textContent = data.processed || 0;
+      statTotal.textContent = data.total || 0;
+      statCardTotal.textContent = data.total || 0;
+      statCardOk.textContent = data.ok_count || 0;
+      statCardFail.textContent = data.fail_count || 0;
+
+      var total = data.total || 0;
+      var processed = data.processed || 0;
+      var pct = total > 0 ? Math.round((processed / total) * 100) : 0;
+      statPercent.textContent = pct + '%';
+      statProgressBar.style.width = pct + '%';
+
+      badgeStatus.textContent = String(data.status || '').toUpperCase();
+
+      if (data.items && data.items.length) {
+        cachedItems = data.items;
+        var inStockCount = cachedItems.filter(function(i) { return i.in_stock; }).length;
+        statCardInStock.textContent = inStockCount;
+        statCardOutOfStock.textContent = cachedItems.filter(function(i) { return !i.in_stock && i.status === 'ok'; }).length;
+        renderFilteredTable();
+      }
+
+      // Append logs
+      if (data.logs && data.logs.length) {
+        data.logs.forEach(function(l) {
+          lastLogId = Math.max(lastLogId, l.id);
+          var line = document.createElement('div');
+          var color = l.level === 'error' ? '#f87171' : l.level === 'warn' ? '#fbbf24' : '#94a3b8';
+          line.style.color = color;
+          line.textContent = '[' + new Date(l.created_at).toLocaleTimeString() + '] ' + l.message;
+          logsBody.appendChild(line);
+        });
+        logsContainer.scrollTop = logsContainer.scrollHeight;
+      }
+
+      if (data.status !== 'running' && data.status !== 'queued') {
+        isJobRunning = false;
+        clearInterval(pollTimer);
+        btnStart.disabled = false;
+        btnStart.innerHTML = '<svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg> Start ASIN Scrape';
+        btnStop.style.display = 'none';
+
+        if (data.status === 'completed') {
+          badgeStatus.style.background = '#dcfce7';
+          badgeStatus.style.color = '#166534';
+        } else {
+          badgeStatus.style.background = '#fee2e2';
+          badgeStatus.style.color = '#991b1b';
+        }
+      }
+    } catch (_) {}
+  }
+
+  // If a job is currently running on page load, begin polling automatically
+  if (isJobRunning) {
+    btnStart.disabled = true;
+    btnStart.innerHTML = 'Scraping in Progress...';
+    btnStop.style.display = 'inline-flex';
+    startPolling();
+  }
+
+  // Cache initial items on load if any
+  <% if (typeof initialItems !== 'undefined' && initialItems && initialItems.length) { %>
+    cachedItems = <%- JSON.stringify(initialItems) %>;
+  <% } %>
+
+})();
+</script>
+
+<%- include('partials/footer') %>

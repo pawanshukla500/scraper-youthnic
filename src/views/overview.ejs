@@ -1,0 +1,543 @@
+<%- include('partials/header') %>
+
+<%
+  const cd = typeof chartData !== 'undefined' && chartData ? chartData : {
+    offerStatus: [
+      { status: 'ongoing', count: stats.ongoing_count || 0 },
+      { status: 'other', count: Math.max(0, (stats.offer_count || 0) - (stats.ongoing_count || 0)) }
+    ],
+    sevenDayHistory: []
+  };
+
+  const totalOffers = Number(stats.offer_count || 0);
+  const ongoingOffers = Number(stats.ongoing_count || 0);
+  const ongoingPct = totalOffers > 0 ? Math.round((ongoingOffers / totalOffers) * 100) : 0;
+  const uniqueListings = Number(stats.unique_listings || (stats.priced_today || 0) + (stats.price_pending || 0));
+  const pricedToday = Number(stats.priced_today || 0);
+  const pricePct = uniqueListings > 0 ? Math.min(100, Math.round((pricedToday / uniqueListings) * 100)) : 0;
+%>
+
+<!-- Executive Dashboard Header -->
+<section class="panel" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:1rem;margin-bottom:1.25rem">
+  <div>
+    <div style="display:flex;align-items:center;gap:0.75rem;flex-wrap:wrap">
+      <h1 style="margin:0;font-size:1.5rem">Operations Dashboard</h1>
+      <span class="badge ok" style="font-size:0.75rem;padding:0.25rem 0.65rem;display:inline-flex;align-items:center;gap:0.35rem">
+        <span style="width:7px;height:7px;border-radius:50%;background:#10b981;display:inline-block"></span>
+        Systems Live
+      </span>
+      <button type="button" class="btn-info-pill btn-info-trigger" data-info-target="#dashboard-info-content" aria-label="View system and cron runbook information">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="16" x2="12" y2="12"></line><line x1="12" y1="8" x2="12.01" y2="8"></line></svg>
+        System &amp; Cron Info
+      </button>
+    </div>
+    <p class="muted" style="margin:0.25rem 0 0;font-size:0.875rem">
+      Unified marketplace analytics, offer catalog performance, and price scrape velocity.
+    </p>
+  </div>
+  <div style="display:flex;gap:0.5rem;align-items:center;flex-wrap:wrap">
+    <a href="/offers/live" class="btn ghost" style="font-size:0.85rem">Live Offer Scrape</a>
+    <a href="/prices/live" class="btn ghost" style="font-size:0.85rem">Live Price Scrape</a>
+    <a href="/reviews" class="btn ghost" style="font-size:0.85rem">Reviews Intel</a>
+  </div>
+</section>
+
+<!-- Executive KPI Summary Cards -->
+<section style="margin-bottom:1.25rem">
+  <div class="stats" style="grid-template-columns:repeat(auto-fit, minmax(180px, 1fr));gap:0.85rem">
+    <div class="stat">
+      <div class="n"><%= totalOffers.toLocaleString('en-IN') %></div>
+      <div class="l">Offers in Catalog</div>
+      <div style="font-size:0.72rem;color:var(--muted);margin-top:0.3rem">
+        <span style="color:#0d9488;font-weight:600"><%= ongoingOffers %> Ongoing</span> · <%= Math.max(0, totalOffers - ongoingOffers) %> Inactive
+      </div>
+    </div>
+
+    <div class="stat">
+      <div class="n" style="color:#0d9488"><%= ongoingOffers.toLocaleString('en-IN') %></div>
+      <div class="l">Ongoing Offers Active</div>
+      <div style="font-size:0.72rem;color:var(--muted);margin-top:0.3rem">
+        <strong><%= ongoingPct %>%</strong> of catalog live
+      </div>
+    </div>
+
+    <div class="stat">
+      <div class="n"><%= Number(stats.listings_today || 0).toLocaleString('en-IN') %></div>
+      <div class="l">Listings Tracked Today</div>
+      <div style="font-size:0.72rem;color:var(--muted);margin-top:0.3rem">
+        Daily snapshot verified
+      </div>
+    </div>
+
+    <div class="stat">
+      <div class="n" style="color:#2563eb"><%= pricedToday.toLocaleString('en-IN') %></div>
+      <div class="l">Prices Scraped Today</div>
+      <div style="margin-top:0.35rem">
+        <div style="height:4px;width:100%;background:rgba(37,99,235,0.15);border-radius:99px;overflow:hidden">
+          <div style="height:100%;width:<%= pricePct %>%;background:#2563eb;border-radius:99px;transition:width 0.4s ease"></div>
+        </div>
+        <div style="font-size:0.72rem;color:var(--muted);margin-top:0.25rem;display:flex;justify-content:space-between">
+          <span><%= pricePct %>% complete</span>
+          <span>Target: <%= uniqueListings %></span>
+        </div>
+      </div>
+    </div>
+
+    <div class="stat">
+      <div class="n" style="color:<%= Number(stats.price_pending || 0) > 0 ? '#d97706' : '#10b981' %>">
+        <%= Number(stats.price_pending || 0).toLocaleString('en-IN') %>
+      </div>
+      <div class="l">Prices Pending Queue</div>
+      <div style="font-size:0.72rem;color:var(--muted);margin-top:0.3rem">
+        <% if (Number(stats.price_pending || 0) > 0) { %>
+          <span style="color:#d97706">Awaiting daily run</span>
+        <% } else { %>
+          <span style="color:#10b981">✓ All prices up to date</span>
+        <% } %>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- Visual Analytics Grid: Donut Breakdown + 7-Day Velocity Area Chart -->
+<section class="dash-analytics-grid">
+  <!-- Chart 1: Offer Status Donut Breakdown -->
+  <div class="dash-chart-card">
+    <div class="dash-chart-head">
+      <div>
+        <div class="dash-chart-title">Offer Catalog Status Distribution</div>
+        <div class="dash-chart-sub">Active campaigns vs. expired &amp; paused promotions</div>
+      </div>
+      <span class="badge ok" style="font-size:0.72rem">Live Catalog</span>
+    </div>
+
+    <div class="chart-container-box" style="display:flex;align-items:center;justify-content:center;min-height:220px">
+      <canvas id="offerStatusChart" aria-label="Offer Status Breakdown Chart" role="img"></canvas>
+    </div>
+
+    <!-- Data fallback & accessible legend tags -->
+    <div style="display:flex;flex-wrap:wrap;gap:0.5rem;justify-content:center;margin-top:0.75rem;padding-top:0.75rem;border-top:1px solid var(--border)">
+      <% if (cd.offerStatus && cd.offerStatus.length) { %>
+        <% cd.offerStatus.forEach(function(s) { %>
+          <div style="display:inline-flex;align-items:center;gap:0.35rem;font-size:0.78rem;background:var(--bg);padding:0.25rem 0.55rem;border-radius:6px;border:1px solid var(--border)">
+            <span style="font-weight:600;text-transform:capitalize"><%= s.status %>:</span>
+            <span class="mono" style="font-weight:700"><%= Number(s.count).toLocaleString('en-IN') %></span>
+          </div>
+        <% }) %>
+      <% } else { %>
+        <div class="muted" style="font-size:0.8rem">No status distribution records available.</div>
+      <% } %>
+    </div>
+  </div>
+
+  <!-- Chart 2: 7-Day Scraping Velocity Area/Line Chart -->
+  <div class="dash-chart-card">
+    <div class="dash-chart-head">
+      <div>
+        <div class="dash-chart-title">7-Day Scraping Velocity &amp; Volume</div>
+        <div class="dash-chart-sub">Daily listings synchronized vs. selling prices extracted</div>
+      </div>
+      <div style="display:flex;gap:0.5rem;align-items:center">
+        <span style="display:inline-flex;align-items:center;gap:0.3rem;font-size:0.72rem;color:var(--muted)">
+          <span style="width:8px;height:8px;border-radius:2px;background:#0d9488;display:inline-block"></span> Listings
+        </span>
+        <span style="display:inline-flex;align-items:center;gap:0.3rem;font-size:0.72rem;color:var(--muted)">
+          <span style="width:8px;height:8px;border-radius:2px;background:#6366f1;display:inline-block"></span> Prices
+        </span>
+      </div>
+    </div>
+
+    <div class="chart-container-box" style="min-height:220px">
+      <canvas id="scrapeVelocityChart" aria-label="7-Day Scraping Velocity Chart" role="img"></canvas>
+    </div>
+
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-top:0.75rem;padding-top:0.75rem;border-top:1px solid var(--border);font-size:0.78rem;color:var(--muted)">
+      <span>Last 7 calendar days snapshot</span>
+      <span>PostgreSQL Timeseries Engine</span>
+    </div>
+  </div>
+</section>
+
+<!-- Engine Runtime Status Modules -->
+<section class="panel" style="margin-bottom:1.25rem">
+  <h2 style="margin:0 0 0.85rem;font-size:1.05rem">Automated Scraper Engines</h2>
+  <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(280px, 1fr));gap:1rem">
+    
+    <!-- Offer Scraper Engine Card -->
+    <div style="background:var(--bg);border:1px solid var(--border);border-radius:12px;padding:1rem;display:flex;flex-direction:column;justify-content:space-between">
+      <div>
+        <div style="display:flex;justify-content:space-between;align-items:flex-start">
+          <div style="font-weight:700;font-size:0.95rem">Flipkart Seller Hub Offers</div>
+          <% if (offerJob) { %>
+            <span class="badge <%= offerJob.status %>"><%= offerJob.status %></span>
+          <% } else { %>
+            <span class="badge muted">Idle</span>
+          <% } %>
+        </div>
+        <div style="font-size:0.8rem;color:var(--muted);margin-top:0.35rem">
+          Daily cron <strong>9:00 AM IST</strong> · Chromium Headless
+        </div>
+        <div style="margin-top:0.75rem;font-size:0.85rem">
+          Processed: <strong><%= offerJob ? (offerJob.processed || 0) : 0 %></strong> /
+          <span class="muted"><%= offerJob && offerJob.total_offers != null ? offerJob.total_offers : '—' %> offers</span>
+        </div>
+      </div>
+      <div style="margin-top:1rem;display:flex;gap:0.5rem">
+        <a href="/offers/live" class="btn ghost" style="padding:0.35rem 0.75rem;font-size:0.8rem;width:100%;text-align:center">Open Scraper</a>
+        <a href="/offers" class="btn ghost" style="padding:0.35rem 0.75rem;font-size:0.8rem;width:100%;text-align:center">View Reports</a>
+      </div>
+    </div>
+
+    <!-- Selling Price Scraper Engine Card -->
+    <div style="background:var(--bg);border:1px solid var(--border);border-radius:12px;padding:1rem;display:flex;flex-direction:column;justify-content:space-between">
+      <div>
+        <div style="display:flex;justify-content:space-between;align-items:flex-start">
+          <div style="font-weight:700;font-size:0.95rem">Flipkart Customer Selling Prices</div>
+          <% if (priceJob) { %>
+            <span class="badge <%= priceJob.status %>"><%= priceJob.status %></span>
+          <% } else { %>
+            <span class="badge muted">Idle</span>
+          <% } %>
+        </div>
+        <div style="font-size:0.8rem;color:var(--muted);margin-top:0.35rem">
+          Daily cron <strong>11:00 AM IST</strong> · 4 Concurrent Workers
+        </div>
+        <div style="margin-top:0.75rem;font-size:0.85rem">
+          Progress: <strong><%= priceJob ? (priceJob.processed || 0) : 0 %></strong> /
+          <span class="muted"><%= priceJob && priceJob.total ? priceJob.total : '—' %> listings</span>
+        </div>
+      </div>
+      <div style="margin-top:1rem;display:flex;gap:0.5rem">
+        <a href="/prices/live" class="btn ghost" style="padding:0.35rem 0.75rem;font-size:0.8rem;width:100%;text-align:center">Open Scraper</a>
+        <a href="/prices" class="btn ghost" style="padding:0.35rem 0.75rem;font-size:0.8rem;width:100%;text-align:center">Daily Prices</a>
+      </div>
+    </div>
+
+    <!-- Public Reviews & Ratings Engine Card -->
+    <div style="background:var(--bg);border:1px solid var(--border);border-radius:12px;padding:1rem;display:flex;flex-direction:column;justify-content:space-between">
+      <div>
+        <div style="display:flex;justify-content:space-between;align-items:flex-start">
+          <div style="font-weight:700;font-size:0.95rem">Amazon &amp; Flipkart Reviews Intel</div>
+          <span class="badge ok">Public (No Login)</span>
+        </div>
+        <div style="font-size:0.8rem;color:var(--muted);margin-top:0.35rem">
+          ASIN &amp; FSN multi-channel consumer sentiment tracking
+        </div>
+        <div style="margin-top:0.75rem;font-size:0.85rem">
+          Features: 5★-1★ star distribution, customer feedback, and day-wise velocity.
+        </div>
+      </div>
+      <div style="margin-top:1rem;display:flex;gap:0.5rem">
+        <a href="/reviews" class="btn ghost" style="padding:0.35rem 0.75rem;font-size:0.8rem;width:100%;text-align:center">Open Reviews</a>
+        <a href="/reviews/export.csv" class="btn ghost" style="padding:0.35rem 0.75rem;font-size:0.8rem;width:100%;text-align:center">Export CSV</a>
+      </div>
+    </div>
+
+  </div>
+</section>
+
+<!-- Marketplace Hub Links -->
+<section class="panel" style="margin-bottom:1.25rem">
+  <h2 style="margin:0 0 0.75rem;font-size:1.05rem">Flipkart Marketplace Hub</h2>
+  <div class="module-cards">
+    <a class="module-card" href="/offers/live">
+      <div class="eyebrow">Campaigns</div>
+      <h3>Offer Scraping</h3>
+      <p>Live Seller Hub scrape with OTP handling and job execution log.</p>
+    </a>
+    <a class="module-card" href="/offers">
+      <div class="eyebrow">Analytics</div>
+      <h3>Offer Reports</h3>
+      <p>Browse Opted-In Ongoing campaigns, discount % breakdowns and eligible SKUs.</p>
+    </a>
+    <a class="module-card" href="/prices/live">
+      <div class="eyebrow">Prices</div>
+      <h3>Price Scraping</h3>
+      <p>Live consumer selling-price scrape with auto-resume and queue management.</p>
+    </a>
+    <a class="module-card" href="/prices">
+      <div class="eyebrow">Auditing</div>
+      <h3>Price Reports</h3>
+      <p>Daily selling price history by listing ID, date ranges, and price variances.</p>
+    </a>
+  </div>
+</section>
+
+<!-- Operations & Infrastructure Links -->
+<section class="panel">
+  <h2 style="margin:0 0 0.75rem;font-size:1.05rem">System Operations &amp; Auditing</h2>
+  <div class="module-cards">
+    <a class="module-card" href="/monitor/activity">
+      <div class="eyebrow">Jobs</div>
+      <h3>Job History &amp; Logs</h3>
+      <p>System execution activity, scrape failures, exports, and worker logs.</p>
+    </a>
+    <a class="module-card" href="/listings">
+      <div class="eyebrow">Catalog</div>
+      <h3>Listings &amp; SKUs</h3>
+      <p>Offer listing rows, tracked SKUs, and newly discovered listing IDs.</p>
+    </a>
+    <a class="module-card" href="/analysis">
+      <div class="eyebrow">Intelligence</div>
+      <h3>Discount Analysis</h3>
+      <p>Offer discount tiers, commission impacts, and listing eligibility matrix.</p>
+    </a>
+  </div>
+</section>
+
+<!-- Hidden Modal Content for Dashboard Runtime Specs -->
+<div id="dashboard-info-content" style="display:none" data-info-title="System Runtime &amp; Automation Architecture">
+  <div style="display:grid;gap:1rem">
+    <div style="display:flex;align-items:center;gap:0.75rem;padding:0.85rem;background:var(--bg);border-radius:10px;border:1px solid var(--border)">
+      <div style="width:40px;height:40px;border-radius:10px;background:rgba(15,118,110,0.12);color:var(--brand);display:flex;align-items:center;justify-content:center;flex-shrink:0">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="16" x2="12" y2="12"></line><line x1="12" y1="8" x2="12.01" y2="8"></line></svg>
+      </div>
+      <div>
+        <div style="font-weight:700;font-size:0.95rem">Connected Flipkart Seller Account</div>
+        <div class="mono" style="font-size:0.85rem;color:var(--muted);margin-top:0.15rem"><%= flipkartEmail || 'Managed in Admin Settings' %></div>
+      </div>
+    </div>
+
+    <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(190px, 1fr));gap:0.75rem">
+      <div style="padding:0.75rem;background:var(--bg);border-radius:8px;border:1px solid var(--border)">
+        <div style="font-size:0.72rem;color:var(--muted);text-transform:uppercase;font-weight:700">Offers Cron</div>
+        <div style="font-weight:700;margin-top:0.25rem">9:00 AM IST Daily</div>
+        <div style="font-size:0.75rem;color:var(--muted);margin-top:0.2rem">Automated Seller Hub crawl for opted-in ongoing campaigns</div>
+      </div>
+      <div style="padding:0.75rem;background:var(--bg);border-radius:8px;border:1px solid var(--border)">
+        <div style="font-size:0.72rem;color:var(--muted);text-transform:uppercase;font-weight:700">Prices Cron</div>
+        <div style="font-weight:700;margin-top:0.25rem">11:00 AM IST Daily</div>
+        <div style="font-size:0.75rem;color:var(--muted);margin-top:0.2rem">4 concurrent Chromium workers scraping live customer prices</div>
+      </div>
+      <div style="padding:0.75rem;background:var(--bg);border-radius:8px;border:1px solid var(--border)">
+        <div style="font-size:0.72rem;color:var(--muted);text-transform:uppercase;font-weight:700">Recall Files Cron</div>
+        <div style="font-weight:700;margin-top:0.25rem">11:00 PM IST Daily</div>
+        <div style="font-size:0.75rem;color:var(--muted);margin-top:0.2rem">Flipkart return and recall manifest synchronization</div>
+      </div>
+    </div>
+
+    <div style="font-size:0.85rem;color:var(--muted);line-height:1.5">
+      <strong>Hostinger VPS Environment:</strong> Linux Node.js 20 runtime managed by systemd (<code>flipkart-scraper.service</code>). PostgreSQL database cluster on port 5433 with automated daily backups and zero unhandled stack-trace leakages.
+    </div>
+  </div>
+</div>
+
+<!-- Embedded Chart Data Safe JSON -->
+<script id="dashboard-chart-data" type="application/json">
+  <%- JSON.stringify(cd) %>
+</script>
+
+<!-- Load Chart.js CDN with failover resilience -->
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+
+<script>
+(function() {
+  function initCharts() {
+    if (typeof Chart === 'undefined') {
+      setTimeout(initCharts, 100);
+      return;
+    }
+
+    var dataElem = document.getElementById('dashboard-chart-data');
+    if (!dataElem) return;
+    var rawData = {};
+    try {
+      rawData = JSON.parse(dataElem.textContent || '{}');
+    } catch (e) {
+      console.warn('Could not parse chart data', e);
+      return;
+    }
+
+    var isDark = document.documentElement.getAttribute('data-theme') === 'dark';
+    var gridColor = isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(15, 23, 42, 0.06)';
+    var textColor = isDark ? '#94A3B8' : '#64748B';
+
+    // 1. Render Offer Status Donut Chart
+    var donutCanvas = document.getElementById('offerStatusChart');
+    var donutChart = null;
+    if (donutCanvas) {
+      var statusList = rawData.offerStatus || [];
+      var labels = statusList.map(function(s) {
+        return s.status.charAt(0).toUpperCase() + s.status.slice(1);
+      });
+      var counts = statusList.map(function(s) { return s.count; });
+      
+      // Default palette: Teal, Blue, Amber, Rose, Purple, Slate
+      var bgColors = [
+        '#0d9488', // ongoing (teal)
+        '#3b82f6', // blue
+        '#f59e0b', // amber
+        '#ef4444', // rose
+        '#8b5cf6', // purple
+        '#64748b'  // slate
+      ];
+
+      if (counts.length === 0 || counts.every(function(c) { return c === 0; })) {
+        labels = ['No Data'];
+        counts = [1];
+        bgColors = ['#94a3b8'];
+      }
+
+      donutChart = new Chart(donutCanvas, {
+        type: 'doughnut',
+        data: {
+          labels: labels,
+          datasets: [{
+            data: counts,
+            backgroundColor: bgColors.slice(0, labels.length),
+            borderColor: isDark ? '#1E293B' : '#FFFFFF',
+            borderWidth: 2,
+            hoverOffset: 6
+          }]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          cutout: '68%',
+          plugins: {
+            legend: {
+              position: 'bottom',
+              labels: {
+                color: textColor,
+                boxWidth: 12,
+                boxHeight: 12,
+                font: { family: 'inherit', size: 11, weight: 600 },
+                padding: 12
+              }
+            },
+            tooltip: {
+              callbacks: {
+                label: function(ctx) {
+                  var val = ctx.raw || 0;
+                  return ' ' + ctx.label + ': ' + Number(val).toLocaleString('en-IN') + ' offers';
+                }
+              }
+            }
+          }
+        }
+      });
+    }
+
+    // 2. Render 7-Day Velocity Area/Line Chart
+    var velocityCanvas = document.getElementById('scrapeVelocityChart');
+    var velocityChart = null;
+    if (velocityCanvas) {
+      var history = rawData.sevenDayHistory || [];
+      var vLabels = history.map(function(h) { return h.label; });
+      var listingData = history.map(function(h) { return h.listings; });
+      var priceData = history.map(function(h) { return h.prices; });
+
+      var ctx = velocityCanvas.getContext('2d');
+      var tealGrad = ctx.createLinearGradient(0, 0, 0, 200);
+      tealGrad.addColorStop(0, 'rgba(13, 148, 136, 0.3)');
+      tealGrad.addColorStop(1, 'rgba(13, 148, 136, 0.01)');
+
+      var indigoGrad = ctx.createLinearGradient(0, 0, 0, 200);
+      indigoGrad.addColorStop(0, 'rgba(99, 102, 241, 0.3)');
+      indigoGrad.addColorStop(1, 'rgba(99, 102, 241, 0.01)');
+
+      velocityChart = new Chart(velocityCanvas, {
+        type: 'line',
+        data: {
+          labels: vLabels,
+          datasets: [
+            {
+              label: 'Listings Tracked',
+              data: listingData,
+              borderColor: '#0d9488',
+              backgroundColor: tealGrad,
+              fill: true,
+              tension: 0.35,
+              borderWidth: 2.5,
+              pointRadius: 4,
+              pointBackgroundColor: '#0d9488',
+              pointHoverRadius: 6
+            },
+            {
+              label: 'Prices Scraped',
+              data: priceData,
+              borderColor: '#6366f1',
+              backgroundColor: indigoGrad,
+              fill: true,
+              tension: 0.35,
+              borderWidth: 2.5,
+              pointRadius: 4,
+              pointBackgroundColor: '#6366f1',
+              pointHoverRadius: 6
+            }
+          ]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          interaction: {
+            mode: 'index',
+            intersect: false
+          },
+          plugins: {
+            legend: {
+              display: false // Shown in custom header
+            },
+            tooltip: {
+              callbacks: {
+                label: function(ctx) {
+                  return ' ' + ctx.dataset.label + ': ' + Number(ctx.raw || 0).toLocaleString('en-IN');
+                }
+              }
+            }
+          },
+          scales: {
+            x: {
+              grid: { color: gridColor },
+              ticks: { color: textColor, font: { family: 'inherit', size: 11 } }
+            },
+            y: {
+              beginAtZero: true,
+              grid: { color: gridColor },
+              ticks: {
+                color: textColor,
+                font: { family: 'inherit', size: 11 },
+                precision: 0
+              }
+            }
+          }
+        }
+      });
+    }
+
+    // Theme sync listener: re-color charts on theme toggle
+    var themeBtn = document.getElementById('btn-theme-toggle');
+    if (themeBtn) {
+      themeBtn.addEventListener('click', function() {
+        setTimeout(function() {
+          var dark = document.documentElement.getAttribute('data-theme') === 'dark';
+          var gCol = dark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(15, 23, 42, 0.06)';
+          var tCol = dark ? '#94A3B8' : '#64748B';
+
+          if (donutChart) {
+            donutChart.options.plugins.legend.labels.color = tCol;
+            donutChart.data.datasets[0].borderColor = dark ? '#1E293B' : '#FFFFFF';
+            donutChart.update();
+          }
+
+          if (velocityChart) {
+            velocityChart.options.scales.x.grid.color = gCol;
+            velocityChart.options.scales.x.ticks.color = tCol;
+            velocityChart.options.scales.y.grid.color = gCol;
+            velocityChart.options.scales.y.ticks.color = tCol;
+            velocityChart.update();
+          }
+        }, 50);
+      });
+    }
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', initCharts);
+  } else {
+    initCharts();
+  }
+})();
+</script>
+
+<%- include('partials/footer') %>

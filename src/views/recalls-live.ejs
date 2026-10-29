@@ -1,0 +1,396 @@
+<%- include('partials/header') %>
+
+<style>
+  .recall-hero {
+    display: grid;
+    grid-template-columns: minmax(0, 1.4fr) minmax(260px, 0.8fr);
+    gap: 1rem;
+    align-items: stretch;
+  }
+  .recall-title-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 1rem;
+    flex-wrap: wrap;
+  }
+  .recall-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.45rem;
+    margin-top: 0.8rem;
+  }
+  .recall-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    border: 1px solid var(--border);
+    background: #fff;
+    border-radius: 999px;
+    padding: 0.28rem 0.55rem;
+    font-size: 0.76rem;
+    font-weight: 700;
+    color: #475569;
+  }
+  .recall-chip.ok { background: #ECFDF5; border-color: #A7F3D0; color: #047857; }
+  .recall-chip.warn { background: #FFF7ED; border-color: #FED7AA; color: #C2410C; }
+  .recall-flow {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 0.7rem;
+    margin-top: 1rem;
+  }
+  .recall-step {
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 0.8rem;
+    background: #F8FAFC;
+  }
+  .recall-step strong { display: block; font-size: 0.9rem; }
+  .recall-step span { display: block; color: var(--muted); font-size: 0.78rem; margin-top: 0.25rem; line-height: 1.35; }
+  .recall-table-wrap { overflow-x: auto; }
+  .recall-table-wrap table { min-width: 980px; }
+  .recall-grid {
+    display: grid;
+    grid-template-columns: minmax(280px, 1fr) minmax(320px, 1fr);
+    gap: 1rem;
+    align-items: stretch;
+  }
+  @media (max-width: 900px) {
+    .recall-hero, .recall-grid, .recall-flow { grid-template-columns: 1fr; }
+    .recall-title-row { display: block; }
+    .recall-title-row .toolbar { margin-top: 0.8rem !important; }
+  }
+</style>
+
+<section class="panel">
+  <%- include('partials/tabs-flipkart', { activeTab: 'recalls' }) %>
+  <% if (typeof sellerSession !== 'undefined' && sellerSession && sellerSession.isExpired) { %>
+    <div class="flash err" style="margin:1rem 0;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.75rem">
+      <div style="font-size:0.9rem">
+        <strong>⚠️ Seller Hub Session Expired:</strong> Recall file downloads require an authenticated Seller Hub session.
+      </div>
+      <a href="/settings#tab-seller" class="btn" style="background:#fff;color:#dc2626;border:1px solid #f87171;padding:0.35rem 0.75rem;font-size:0.82rem;font-weight:600">Refresh Session in Settings &rarr;</a>
+    </div>
+  <% } %>
+  <div class="recall-title-row">
+    <div>
+      <h1>Flipkart recall files</h1>
+      <p class="lead" style="margin-bottom:0">
+        Bulk recall CSV -> eligible recall IDs -> per-recall detail files -> Google Sheet
+        <span class="mono"><%= sheet.sheetName %></span>.
+      </p>
+      <div class="recall-meta">
+        <span class="recall-chip">Schedule <span class="mono"><%= sheet.cronExpr %></span> <%= sheet.tz %></span>
+        <span class="recall-chip">Statuses <span class="mono"><%= sheet.statuses.join(', ') %></span></span>
+        <span class="recall-chip <%= sheet.enabled ? 'ok' : 'warn' %>">
+          Google Sheet <%= sheet.enabled ? 'configured' : 'needs credentials' %>
+        </span>
+      </div>
+    </div>
+    <div class="toolbar" style="margin:0">
+      <% if (isAdmin) { %>
+        <button class="btn" id="btn-recall-start" <%= activeRecallJob ? 'disabled' : '' %>>Start recall scrape</button>
+        <button class="btn ghost" id="btn-recall-force" <%= activeRecallJob ? 'disabled' : '' %>>Force start</button>
+        <button class="btn danger" id="btn-recall-stop" <%= activeRecallJob ? '' : 'disabled' %>>Stop</button>
+      <% } else { %>
+        <span class="muted" style="font-size:0.9rem">View-only. Recall scrape runs automatically.</span>
+      <% } %>
+      <a class="btn ghost" href="/monitor/logs?kind=recalls">Logs</a>
+    </div>
+  </div>
+
+  <div class="stats" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:0.75rem;margin-top:1rem">
+    <div class="stat"><div class="n"><%= stats.total_candidates || 0 %></div><div class="l">Recall IDs stored</div></div>
+    <div class="stat"><div class="n"><%= stats.appended_recalls || 0 %></div><div class="l">Recalls appended</div></div>
+    <div class="stat"><div class="n"><%= stats.detail_rows || 0 %></div><div class="l">Detail rows in app</div></div>
+    <div class="stat"><div class="n"><%= stats.seen_today || 0 %></div><div class="l">Seen today</div></div>
+  </div>
+
+  <div class="recall-flow">
+    <div class="recall-step"><strong>1. Bulk file</strong><span>Downloads Bulk Recall File from the completed recall page.</span></div>
+    <div class="recall-step"><strong>2. Filter</strong><span>Keeps PL_DISPATCHED, READY_FOR_PICK_UP, and COMPLETED recall IDs.</span></div>
+    <div class="recall-step"><strong>3. Append</strong><span>Checks existing Sheet recall IDs, then appends A:V rows only for new recalls.</span></div>
+  </div>
+
+  <% if (!sheet.enabled) { %>
+    <p class="flash err" style="margin-top:1rem;margin-bottom:0">
+      Google Sheets write is not ready.
+      <% if (sheet.credentialIssue) { %>
+        <%= sheet.credentialIssue %>
+      <% } else { %>
+        Add <span class="mono">GOOGLE_SERVICE_ACCOUNT_JSON='{"type":"service_account",...}'</span> in env,
+        then share the Sheet with <span class="mono"><%= sheet.clientEmail || 'the JSON client_email' %></span>.
+      <% } %>
+    </p>
+  <% } %>
+  <p class="muted" id="recall-status" style="margin:0.9rem 0 0">
+    <%= activeRecallJob ? ('Job #' + activeRecallJob.id + ' - ' + activeRecallJob.status) : 'Idle' %>
+  </p>
+</section>
+
+<section class="panel" id="recall-otp-panel" style="<%= (activeRecallJob && activeRecallJob.status === 'awaiting_otp') ? '' : 'display:none' %>;border:2px solid var(--brand);background:#F0FDFA">
+  <h2 style="margin:0 0 0.5rem;font-size:1.05rem;color:var(--brand)">Seller Hub OTP required</h2>
+  <p class="muted" style="margin:0 0 0.75rem">Paste the OTP Flipkart sent for the seller dashboard login.</p>
+  <div style="display:flex;gap:0.6rem;flex-wrap:wrap;align-items:center">
+    <input id="recall-otp-code" type="text" inputmode="numeric" autocomplete="one-time-code" placeholder="Enter OTP" maxlength="8" style="flex:1;min-width:180px;font-size:1.1rem;letter-spacing:0.12em" />
+    <button class="btn" type="button" id="recall-otp-submit">OK</button>
+    <span class="muted" id="recall-otp-msg"></span>
+  </div>
+</section>
+
+<section class="panel">
+  <div class="recall-grid">
+    <div>
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.5rem">
+        <strong>Job log</strong>
+        <% if (activeRecallJob) { %>
+          <span class="mono muted" id="recall-progress-line"><%= activeRecallJob.processed || 0 %>/<%= activeRecallJob.total_recalls != null ? activeRecallJob.total_recalls : '?' %> - <%= activeRecallJob.status %></span>
+        <% } else { %>
+          <span class="mono muted" id="recall-progress-line">Idle</span>
+        <% } %>
+      </div>
+      <div class="logbox" id="recall-log" style="min-height:280px"><%= activeRecallJob ? 'Loading...' : 'Start a recall scrape to see progress.' %></div>
+    </div>
+    <div>
+      <strong style="display:block;margin-bottom:0.5rem">Live preview</strong>
+      <div id="recall-preview-box" style="background:#0b1220;border-radius:10px;border:1px solid var(--border);min-height:280px;display:flex;align-items:center;justify-content:center;overflow:hidden">
+        <img id="recall-preview-img" alt="Recall scrape preview" style="max-width:100%;display:none" />
+        <span id="recall-preview-empty" class="muted" style="color:#9aa4b2;padding:1rem;text-align:center;font-size:0.9rem">
+          The Seller Hub page appears here while the job runs.
+        </span>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="panel">
+  <h2 style="margin:0 0 0.75rem;font-size:1.05rem">Recent recall candidates</h2>
+  <div class="recall-table-wrap">
+    <table>
+      <thead>
+        <tr><th>Recall ID</th><th>Warehouse</th><th>Status</th><th>Action Date</th><th>Detail</th><th>Sheet</th><th>State</th></tr>
+      </thead>
+      <tbody>
+        <% if (!candidates.length) { %>
+          <tr><td colspan="7" class="muted">No recall candidates stored yet</td></tr>
+        <% } %>
+        <% candidates.forEach(function(r) { %>
+          <tr>
+            <td class="mono"><%= r.recall_id %></td>
+            <td class="mono"><%= r.warehouse_id %></td>
+            <td><span class="badge <%= r.error_message ? 'failed' : r.sheet_appended_at ? 'success' : r.skip_reason ? 'cancelled' : 'running' %>"><%= r.current_status %></span></td>
+            <td class="mono"><%= fmtDate(r.action_date) %></td>
+            <td class="mono"><%= r.detail_rows || 0 %></td>
+            <td class="mono"><%= r.appended_rows || 0 %></td>
+            <td class="muted"><%= r.error_message || r.skip_reason || (r.sheet_appended_at ? 'appended' : 'pending') %></td>
+          </tr>
+        <% }) %>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section class="panel">
+  <h2 style="margin:0 0 0.75rem;font-size:1.05rem">Recent detail rows stored in app</h2>
+  <div class="recall-table-wrap">
+    <table>
+      <thead>
+        <tr><th>Recall ID</th><th>Warehouse</th><th>Product</th><th>FSN</th><th>SKU</th><th>Qty</th><th>Order</th><th>Return</th><th>Appended</th></tr>
+      </thead>
+      <tbody>
+        <% if (!details.length) { %>
+          <tr><td colspan="9" class="muted">No recall detail rows stored yet</td></tr>
+        <% } %>
+        <% details.forEach(function(r) { %>
+          <tr>
+            <td class="mono"><%= r.recall_id %></td>
+            <td class="mono"><%= r.warehouse_id %></td>
+            <td><%= r.product_name || '--' %></td>
+            <td class="mono"><%= r.fsn || '--' %></td>
+            <td class="mono"><%= r.sku_id || '--' %></td>
+            <td class="mono"><%= r.requested_quantity || 0 %>/<%= r.dispatched_quantity || 0 %>/<%= r.delivered_quantity || 0 %></td>
+            <td class="mono"><%= r.order_id || '--' %></td>
+            <td class="mono"><%= r.return_id || '--' %></td>
+            <td class="mono"><%= r.appended_at ? fmtDate(r.appended_at) : '--' %></td>
+          </tr>
+        <% }) %>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section class="panel">
+  <h2 style="margin:0 0 0.75rem;font-size:1.05rem">Recent recall jobs</h2>
+  <table>
+    <thead><tr><th>ID</th><th>Status</th><th>Progress</th><th>Skipped</th><th>Sheet Rows</th><th>Triggered</th><th>Started</th></tr></thead>
+    <tbody>
+      <% if (!jobs.length) { %>
+        <tr><td colspan="7" class="muted">No recall jobs yet</td></tr>
+      <% } %>
+      <% jobs.forEach(function(j) { %>
+        <tr>
+          <td class="mono">#<%= j.id %></td>
+          <td><span class="badge <%= j.status %>"><%= j.status %></span></td>
+          <td class="mono"><%= j.processed || 0 %>/<%= j.total_recalls != null ? j.total_recalls : '?' %></td>
+          <td class="mono"><%= j.skipped || 0 %></td>
+          <td class="mono"><%= j.appended_rows || 0 %></td>
+          <td class="muted"><%= j.triggered_by || '--' %></td>
+          <td class="mono"><%= fmtDate(j.started_at) %></td>
+        </tr>
+      <% }) %>
+    </tbody>
+  </table>
+</section>
+
+<script>
+(function () {
+  let jobId = <%= activeRecallJob ? activeRecallJob.id : 'null' %>;
+  let afterLog = 0;
+  const statusEl = document.getElementById('recall-status');
+  const progressEl = document.getElementById('recall-progress-line');
+  const logEl = document.getElementById('recall-log');
+  const btnStart = document.getElementById('btn-recall-start');
+  const btnForce = document.getElementById('btn-recall-force');
+  const btnStop = document.getElementById('btn-recall-stop');
+  const otpPanel = document.getElementById('recall-otp-panel');
+  const otpInput = document.getElementById('recall-otp-code');
+  const otpMsg = document.getElementById('recall-otp-msg');
+  const previewImg = document.getElementById('recall-preview-img');
+  const previewEmpty = document.getElementById('recall-preview-empty');
+
+  function showOtp(show) {
+    if (!otpPanel) return;
+    otpPanel.style.display = show ? '' : 'none';
+    if (show) setTimeout(() => otpInput && otpInput.focus(), 100);
+  }
+
+  function setButtons(running) {
+    if (btnStart) btnStart.disabled = running;
+    if (btnForce) btnForce.disabled = running;
+    if (btnStop) btnStop.disabled = !running;
+  }
+
+  async function refreshPreview() {
+    if (!jobId) return;
+    try {
+      const res = await fetch('/api/recall-jobs/' + jobId + '/preview', { credentials: 'same-origin' });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data.image) {
+        previewImg.src = 'data:image/jpeg;base64,' + data.image;
+        previewImg.style.display = 'block';
+        previewEmpty.style.display = 'none';
+      }
+    } catch (_) {}
+  }
+
+  function previewTick() {
+    if (!jobId) return;
+    refreshPreview().finally(() => setTimeout(previewTick, 2500));
+  }
+
+  function appendLogs(logs) {
+    if (!logs || !logs.length) return;
+    if (logEl.textContent === 'Loading...' || logEl.textContent.indexOf('Start a recall') === 0) {
+      logEl.textContent = '';
+    }
+    for (const row of logs) {
+      afterLog = Math.max(afterLog, row.id);
+      const line = document.createElement('div');
+      line.textContent = '[' + (row.level || 'info') + '] ' + row.message;
+      logEl.appendChild(line);
+      if (/otp required/i.test(row.message || '')) showOtp(true);
+    }
+    logEl.scrollTop = logEl.scrollHeight;
+  }
+
+  async function poll() {
+    if (!jobId) return;
+    try {
+      const res = await fetch('/api/recall-jobs/' + jobId + '?after=' + afterLog, { credentials: 'same-origin' });
+      if (!res.ok) {
+        setTimeout(poll, 3000);
+        return;
+      }
+      const data = await res.json();
+      const done = ['success','partial','failed','cancelled'].indexOf(data.status) >= 0;
+      statusEl.textContent = 'Job #' + data.id + ' - ' + data.status + ' - sheet rows=' + (data.appended_rows || 0);
+      progressEl.textContent =
+        (data.processed || 0) + '/' + (data.total_recalls != null ? data.total_recalls : '?') +
+        ' - skipped=' + (data.skipped || 0);
+      appendLogs(data.logs || []);
+      showOtp(data.status === 'awaiting_otp');
+      setButtons(!done);
+      if (!done) setTimeout(poll, 2500);
+      else setTimeout(() => location.reload(), 1500);
+    } catch (_) {
+      setTimeout(poll, 3000);
+    }
+  }
+
+  async function startRecall(force) {
+    if (force && !confirm('Force start a new recall scrape?')) return;
+    setButtons(true);
+    statusEl.textContent = 'Starting...';
+    const url = force ? '/api/recall-scrape?force=1' : '/api/recall-scrape';
+    const res = await fetch(url, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ triggeredBy: 'recalls-live' }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      statusEl.textContent = data.error || 'Failed to start';
+      setButtons(false);
+      return;
+    }
+    jobId = data.jobId;
+    afterLog = 0;
+    logEl.textContent = '';
+    poll();
+    previewTick();
+  }
+
+  async function stopRecall() {
+    if (!jobId || !confirm('Stop recall scrape?')) return;
+    btnStop.disabled = true;
+    statusEl.textContent = 'Stopping...';
+    await fetch('/api/recall-scrape/stop', { method: 'POST', credentials: 'same-origin' });
+  }
+
+  async function submitOtp() {
+    const code = (otpInput.value || '').trim();
+    if (!jobId || !code) {
+      otpMsg.textContent = 'Enter OTP first';
+      return;
+    }
+    otpMsg.textContent = 'Sending...';
+    const res = await fetch('/api/recall-otp', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jobId: jobId, code: code }),
+    });
+    const data = await res.json().catch(() => ({}));
+    otpMsg.textContent = res.ok ? 'OTP submitted' : (data.error || 'Failed');
+    if (res.ok) otpInput.value = '';
+  }
+
+  btnStart?.addEventListener('click', () => startRecall(false));
+  btnForce?.addEventListener('click', () => startRecall(true));
+  btnStop?.addEventListener('click', stopRecall);
+  document.getElementById('recall-otp-submit')?.addEventListener('click', submitOtp);
+  otpInput?.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') submitOtp();
+  });
+
+  if (jobId) {
+    poll();
+    previewTick();
+  }
+})();
+</script>
+
+<%- include('partials/footer') %>

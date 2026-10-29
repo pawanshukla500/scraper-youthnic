@@ -1,0 +1,242 @@
+<%- include('partials/header') %>
+<%
+  function tone(status) {
+    const value = String(status || '').toLowerCase();
+    if (['success','completed','ok','neon','local','healthy'].includes(value)) return 'ok';
+    if (['running','queued','awaiting_otp'].includes(value)) return 'info';
+    if (['failed','down','critical'].includes(value)) return 'bad';
+    if (['partial','attention'].includes(value)) return 'warn';
+    return 'muted';
+  }
+  function label(status) {
+    return String(status || 'not run').replace(/_/g, ' ');
+  }
+  function percent(done, total) {
+    if (!Number(total)) return 0;
+    return Math.max(0, Math.min(100, Math.round((Number(done || 0) / Number(total)) * 100)));
+  }
+  function uptime(seconds) {
+    const n = Number(seconds || 0);
+    const days = Math.floor(n / 86400);
+    const hours = Math.floor((n % 86400) / 3600);
+    const mins = Math.floor((n % 3600) / 60);
+    return days ? days + 'd ' + hours + 'h' : hours ? hours + 'h ' + mins + 'm' : mins + 'm';
+  }
+  const offer = health.today.offer;
+  const price = health.today.price;
+  const recall = health.today.recall;
+  const myntra = health.today.myntra;
+  const emailProvider = health.email.provider || {};
+  const emailActive = Boolean(emailProvider.configured && ['resend','mailersend'].includes(emailProvider.effective));
+  const offerProgress = offer ? percent(offer.processed, offer.total_offers) : 0;
+  const priceProgress = price ? percent(price.processed, price.total) : 0;
+  const recallProgress = recall ? percent(recall.processed, recall.total_recalls) : 0;
+  const myntraProgress = myntra ? percent(myntra.processed, myntra.total) : 0;
+  const overall = health.overallStatus || (health.warnings.length ? 'attention' : 'healthy');
+%>
+
+<style>
+  .health-page { display:grid; gap:1rem; min-width:0; }
+  .health-hero { position:relative; overflow:hidden; border-radius:18px; padding:1.35rem 1.45rem; color:#fff; box-shadow:0 14px 35px rgba(15,118,110,.16); }
+  .health-hero.healthy { background:linear-gradient(135deg,#0F766E,#0D9488); }
+  .health-hero.attention { background:linear-gradient(135deg,#9A5800,#D97706); }
+  .health-hero.critical { background:linear-gradient(135deg,#991B1B,#DC2626); }
+  .health-hero::before,.health-hero::after { content:""; position:absolute; border-radius:50%; background:rgba(255,255,255,.09); }
+  .health-hero::before { width:220px; height:220px; right:-70px; top:-120px; }
+  .health-hero::after { width:100px; height:100px; right:130px; bottom:-70px; }
+  .health-hero-row { position:relative; z-index:1; display:flex; justify-content:space-between; align-items:center; gap:1rem; }
+  .health-kicker { font-size:.67rem; text-transform:uppercase; letter-spacing:.09em; font-weight:800; opacity:.82; }
+  .health-hero h1 { color:#fff; margin:.2rem 0 .3rem; font-size:1.65rem; }
+  .health-hero p { margin:0; opacity:.87; font-size:.88rem; }
+  .health-overall { display:flex; align-items:center; gap:.65rem; padding:.55rem .75rem; background:rgba(255,255,255,.14); border:1px solid rgba(255,255,255,.22); border-radius:12px; backdrop-filter:blur(4px); min-width:185px; }
+  .health-pulse { width:12px; height:12px; border-radius:50%; background:#fff; box-shadow:0 0 0 6px rgba(255,255,255,.16); flex:none; }
+  .health-overall strong { display:block; font-size:.86rem; text-transform:capitalize; }
+  .health-overall span { display:block; font-size:.68rem; opacity:.78; margin-top:.1rem; }
+  .health-kpis { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:.75rem; }
+  .health-kpi { border:1px solid var(--border); border-radius:15px; background:#fff; padding:.9rem 1rem; box-shadow:var(--shadow); min-width:0; }
+  .health-kpi-top { display:flex; justify-content:space-between; align-items:center; gap:.5rem; color:#64748B; font-size:.69rem; font-weight:750; text-transform:uppercase; letter-spacing:.04em; }
+  .health-kpi-icon { width:26px; height:26px; display:grid; place-items:center; border-radius:8px; background:#F0FDFA; color:#0F766E; font-size:.65rem; }
+  .health-kpi-value { font-family:var(--mono); font-size:1.28rem; font-weight:800; letter-spacing:-.04em; margin-top:.55rem; color:#172033; }
+  .health-kpi-sub { color:#64748B; font-size:.69rem; margin-top:.22rem; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .health-grid { display:grid; grid-template-columns:minmax(0,1.55fr) minmax(300px,.8fr); gap:1rem; align-items:start; min-width:0; }
+  .health-stack { display:grid; gap:1rem; min-width:0; }
+  .health-card { border:1px solid var(--border); border-radius:16px; background:#fff; box-shadow:var(--shadow); overflow:hidden; }
+  .health-card-head { display:flex; justify-content:space-between; align-items:center; gap:.8rem; padding:.9rem 1rem; border-bottom:1px solid #EDF2F7; }
+  .health-card-head h2 { margin:0; font-size:1rem; }
+  .health-card-head p { margin:.15rem 0 0; color:#64748B; font-size:.73rem; }
+  .health-card-body { padding:1rem; }
+  .job-list { display:grid; gap:.75rem; }
+  .job-row { border:1px solid #E7EDF3; border-radius:13px; padding:.85rem; background:#FBFDFE; }
+  .job-row-head { display:flex; align-items:flex-start; justify-content:space-between; gap:.8rem; }
+  .job-name { display:flex; gap:.7rem; align-items:center; }
+  .job-icon { width:36px; height:36px; display:grid; place-items:center; border-radius:10px; background:#E6FFFA; color:#0F766E; font-weight:800; font-size:.72rem; }
+  .job-name strong { display:block; font-size:.87rem; }
+  .job-name small { display:block; color:#64748B; margin-top:.13rem; font-size:.69rem; }
+  .health-status { display:inline-flex; align-items:center; gap:.33rem; border-radius:999px; padding:.22rem .52rem; font-size:.67rem; font-weight:800; text-transform:capitalize; white-space:nowrap; }
+  .health-status::before { content:""; width:6px; height:6px; border-radius:50%; background:currentColor; }
+  .health-status.ok { color:#15803D; background:#DCFCE7; }
+  .health-status.info { color:#0369A1; background:#E0F2FE; }
+  .health-status.bad { color:#B91C1C; background:#FEE2E2; }
+  .health-status.warn { color:#B45309; background:#FEF3C7; }
+  .health-status.muted { color:#475569; background:#F1F5F9; }
+  .job-meta { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:.65rem; margin-top:.8rem; }
+  .job-meta div { color:#64748B; font-size:.66rem; }
+  .job-meta strong { display:block; color:#334155; margin-top:.15rem; font-size:.76rem; font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .progress-track { height:6px; background:#E8EEF3; border-radius:999px; overflow:hidden; margin-top:.75rem; }
+  .progress-track span { display:block; height:100%; border-radius:inherit; background:linear-gradient(90deg,#0F766E,#2DD4BF); }
+  .db-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:.55rem; }
+  .db-item { display:flex; align-items:center; justify-content:space-between; gap:.65rem; padding:.7rem .75rem; border:1px solid #E7EDF3; border-radius:11px; }
+  .db-item strong { display:block; font-size:.78rem; }
+  .db-item small { color:#64748B; font-size:.66rem; }
+  .resource-list { display:grid; gap:.85rem; }
+  .resource-head { display:flex; justify-content:space-between; font-size:.75rem; color:#475569; }
+  .resource-head strong { color:#172033; }
+  .resource-bar { height:7px; margin-top:.35rem; border-radius:999px; background:#E8EEF3; overflow:hidden; }
+  .resource-bar span { display:block; height:100%; border-radius:inherit; background:#0D9488; }
+  .resource-bar span.warn { background:#D97706; }
+  .warning-list { display:grid; gap:.5rem; }
+  .warning-item { display:flex; gap:.6rem; align-items:flex-start; padding:.68rem .72rem; border:1px solid #FDE68A; background:#FFFBEB; color:#92400E; border-radius:10px; font-size:.75rem; line-height:1.4; }
+  .warning-item .mark { flex:none; width:20px; height:20px; display:grid; place-items:center; border-radius:6px; background:#FEF3C7; color:#B45309; font-weight:900; }
+  .all-clear { display:flex; gap:.65rem; align-items:center; color:#166534; background:#F0FDF4; border:1px solid #BBF7D0; border-radius:11px; padding:.8rem; font-size:.78rem; }
+  .alert-list { display:grid; }
+  .alert-row { display:grid; grid-template-columns:auto 1fr; gap:.65rem; padding:.7rem 0; border-bottom:1px solid #F1F5F9; }
+  .alert-row:last-child { border-bottom:0; padding-bottom:0; }
+  .alert-dot { width:9px; height:9px; border-radius:50%; background:#F59E0B; margin-top:.25rem; box-shadow:0 0 0 4px #FEF3C7; }
+  .alert-kind { font-size:.66rem; font-family:var(--mono); text-transform:uppercase; color:#0F766E; font-weight:700; }
+  .alert-message { font-size:.75rem; color:#334155; margin-top:.2rem; line-height:1.38; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
+  .alert-time { color:#94A3B8; font-size:.65rem; margin-top:.22rem; }
+  .mail-health { display:flex; align-items:center; justify-content:space-between; gap:.75rem; padding:.75rem; border:1px solid #E7EDF3; border-radius:11px; }
+  .mail-health strong { display:block; text-transform:capitalize; font-size:.8rem; }
+  .mail-health small { color:#64748B; font-size:.68rem; }
+  @media(max-width:1100px) { .health-kpis { grid-template-columns:repeat(3,minmax(0,1fr)); } }
+  @media(max-width:900px) { .health-grid { grid-template-columns:1fr; } }
+  @media(max-width:620px) {
+    .health-hero-row { align-items:flex-start; flex-direction:column; }
+    .health-hero-row > div:first-child { width:100%; min-width:0; }
+    .health-hero p { overflow-wrap:anywhere; }
+    .health-overall { width:100%; }
+    .health-kpis { grid-template-columns:repeat(2,minmax(0,1fr)); }
+    .health-kpi:last-child { grid-column:1/-1; }
+    .db-grid { grid-template-columns:1fr; }
+    .job-meta { grid-template-columns:1fr 1fr; }
+    .health-card-head { align-items:flex-start; flex-wrap:wrap; }
+    .health-card-head > .btn { width:100%; }
+    .job-row-head { align-items:flex-start; flex-direction:column; }
+    .job-name { min-width:0; }
+    .job-name small { overflow-wrap:anywhere; }
+  }
+</style>
+
+<div class="health-page">
+  <section class="health-hero <%= overall %>">
+    <div class="health-hero-row">
+      <div>
+        <div class="health-kicker">Hostinger operations</div>
+        <h1>System health</h1>
+        <p>Live checks for the application, databases, scheduled scrapes, email, RAM, and disk.</p>
+      </div>
+      <div class="health-overall">
+        <span class="health-pulse"></span>
+        <div><strong><%= overall === 'healthy' ? 'All systems healthy' : overall === 'attention' ? 'Needs attention' : 'Critical issue' %></strong><span><%= health.warnings.length %> active warning<%= health.warnings.length === 1 ? '' : 's' %></span></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="health-kpis">
+    <div class="health-kpi"><div class="health-kpi-top">Free memory <span class="health-kpi-icon">RAM</span></div><div class="health-kpi-value"><%= health.resources.availableMb.toLocaleString('en-IN') %> MB</div><div class="health-kpi-sub"><%= health.server.ramUsedPercent %>% currently in use</div></div>
+    <div class="health-kpi"><div class="health-kpi-top">Disk available <span class="health-kpi-icon">DSK</span></div><div class="health-kpi-value"><%= health.resources.diskFreeMb != null ? (health.resources.diskFreeMb / 1024).toFixed(1) + ' GB' : 'Unknown' %></div><div class="health-kpi-sub">Minimum guard: 4 GB</div></div>
+    <div class="health-kpi"><div class="health-kpi-top">App uptime <span class="health-kpi-icon">UP</span></div><div class="health-kpi-value"><%= uptime(health.server.uptimeSeconds) %></div><div class="health-kpi-sub"><%= health.server.nodeVersion %> · <%= health.server.environment %></div></div>
+    <div class="health-kpi"><div class="health-kpi-top">Unique listings <span class="health-kpi-icon">SKU</span></div><div class="health-kpi-value"><%= Number(health.today.uniqueListings || 0).toLocaleString('en-IN') %></div><div class="health-kpi-sub">Current Flipkart catalogue</div></div>
+    <div class="health-kpi"><div class="health-kpi-top">Priced today <span class="health-kpi-icon">₹</span></div><div class="health-kpi-value"><%= Number(health.today.pricedToday || 0).toLocaleString('en-IN') %></div><div class="health-kpi-sub"><%= health.today.problemJobs || 0 %> problem job<%= health.today.problemJobs === 1 ? '' : 's' %> today</div></div>
+  </section>
+
+  <div class="health-grid">
+    <div class="health-stack">
+      <section class="health-card">
+        <div class="health-card-head"><div><h2>Today’s automation</h2><p>Scheduled in <%= health.schedules.tz %></p></div><a class="btn ghost" href="/monitor/activity">View all jobs</a></div>
+        <div class="health-card-body job-list">
+          <div class="job-row">
+            <div class="job-row-head">
+              <div class="job-name"><span class="job-icon">OF</span><div><strong>Flipkart offer scrape</strong><small>Schedule: <%= health.schedules.offers %></small></div></div>
+              <span class="health-status <%= tone(offer && offer.status) %>"><%= label(offer && offer.status) %></span>
+            </div>
+            <div class="job-meta"><div>Progress<strong><%= offer ? (offer.processed || 0) + ' / ' + (offer.total_offers || '—') : 'Not started' %></strong></div><div>Started<strong><%= offer ? fmtDate(offer.started_at) : '—' %></strong></div><div>Finished<strong><%= offer && offer.finished_at ? fmtDate(offer.finished_at) : '—' %></strong></div></div>
+            <div class="progress-track"><span style="width:<%= offerProgress %>%"></span></div>
+          </div>
+          <div class="job-row">
+            <div class="job-row-head">
+              <div class="job-name"><span class="job-icon">PR</span><div><strong>Flipkart price scrape</strong><small>Schedule: <%= health.schedules.prices %> · <%= health.schedules.priceWorkers %> workers</small></div></div>
+              <span class="health-status <%= tone(price && price.status) %>"><%= label(price && price.status) %></span>
+            </div>
+            <div class="job-meta"><div>Progress<strong><%= price ? (price.processed || 0) + ' / ' + (price.total || '—') : 'Not started' %></strong></div><div>Successful<strong><%= price ? (price.ok_count || 0).toLocaleString('en-IN') : '—' %></strong></div><div>Failed<strong><%= price ? (price.fail_count || 0).toLocaleString('en-IN') : '—' %></strong></div></div>
+            <div class="progress-track"><span style="width:<%= priceProgress %>%"></span></div>
+          </div>
+          <div class="job-row">
+            <div class="job-row-head">
+              <div class="job-name"><span class="job-icon">RF</span><div><strong>Flipkart recall files</strong><small>Schedule: <%= health.schedules.recalls %></small></div></div>
+              <span class="health-status <%= tone(recall && recall.status) %>"><%= label(recall && recall.status) %></span>
+            </div>
+            <div class="job-meta"><div>Progress<strong><%= recall ? (recall.processed || 0) + ' / ' + (recall.total_recalls || '--') : 'Not started' %></strong></div><div>Skipped<strong><%= recall ? (recall.skipped || 0).toLocaleString('en-IN') : '--' %></strong></div><div>Sheet rows<strong><%= recall ? (recall.appended_rows || 0).toLocaleString('en-IN') : '--' %></strong></div></div>
+            <div class="progress-track"><span style="width:<%= recallProgress %>%"></span></div>
+          </div>
+          <div class="job-row">
+            <div class="job-row-head">
+              <div class="job-name"><span class="job-icon">MY</span><div><strong>Myntra category scrape</strong><small>Schedule: <%= health.schedules.myntra || '30 7 * * *' %> · weekly email Monday</small></div></div>
+              <span class="health-status <%= tone(myntra && myntra.status) %>"><%= label(myntra && myntra.status) %></span>
+            </div>
+            <div class="job-meta"><div>Progress<strong><%= myntra ? (myntra.processed || 0) + ' / ' + (myntra.total || '--') : 'Not started' %></strong></div><div>Successful<strong><%= myntra ? (myntra.ok_count || 0).toLocaleString('en-IN') : '--' %></strong></div><div>Failed<strong><%= myntra ? (myntra.fail_count || 0).toLocaleString('en-IN') : '--' %></strong></div></div>
+            <div class="progress-track"><span style="width:<%= myntraProgress %>%"></span></div>
+          </div>
+        </div>
+      </section>
+
+      <section class="health-card">
+        <div class="health-card-head"><div><h2>Data services</h2><p>Credentials and connection strings are intentionally hidden</p></div></div>
+        <div class="health-card-body db-grid">
+          <div class="db-item"><div><strong>Primary app database</strong><small>Users, settings and alerts</small></div><span class="health-status <%= tone(health.databases.app) %>"><%= label(health.databases.app) %></span></div>
+          <div class="db-item"><div><strong>Offer database</strong><small>Jobs and offer reports</small></div><span class="health-status <%= tone(health.databases.offerDb) %>"><%= label(health.databases.offerDb) %></span></div>
+          <div class="db-item"><div><strong>Price database</strong><small>Listings and daily prices</small></div><span class="health-status <%= tone(health.databases.priceDb) %>"><%= label(health.databases.priceDb) %></span></div>
+          <div class="db-item"><div><strong>Optional office sync</strong><small>Secondary sync destination</small></div><span class="health-status <%= tone(health.databases.office) %>"><%= label(health.databases.office) %></span></div>
+        </div>
+      </section>
+    </div>
+
+    <aside class="health-stack">
+      <section class="health-card">
+        <div class="health-card-head"><div><h2>Capacity</h2><p>Current server resources</p></div></div>
+        <div class="health-card-body resource-list">
+          <div><div class="resource-head"><span>Memory used</span><strong><%= health.resources.usedMb.toLocaleString('en-IN') %> / <%= health.resources.totalMb.toLocaleString('en-IN') %> MB</strong></div><div class="resource-bar"><span class="<%= health.server.ramUsedPercent > 85 ? 'warn' : '' %>" style="width:<%= health.server.ramUsedPercent %>%"></span></div></div>
+          <div><div class="resource-head"><span>One-minute load</span><strong><%= Number((health.resources.loadAvg || [0])[0] || 0).toFixed(2) %></strong></div><div class="resource-bar"><span style="width:<%= Math.min(100, Number((health.resources.loadAvg || [0])[0] || 0) * 50) %>%"></span></div></div>
+        </div>
+      </section>
+
+      <section class="health-card">
+        <div class="health-card-head"><div><h2>Email provider</h2><p>Last 24 hours</p></div><% if (currentUser && currentUser.role === 'admin') { %><a href="/admin/email-activity" style="font-size:.75rem;font-weight:700">Open activity</a><% } %></div>
+        <div class="health-card-body">
+          <div class="mail-health"><div><strong><%= emailProvider.effective %></strong><small><%= emailProvider.effective === 'mailgun' ? 'Temporary fallback active' : emailProvider.effective === 'none' ? 'Not configured' : emailProvider.configured ? 'Production provider' : 'Missing API key' %></small></div><span class="health-status <%= emailActive ? 'ok' : 'warn' %>"><%= emailActive ? 'active' : (emailProvider.effective === 'mailgun' ? 'fallback' : 'check env') %></span></div>
+          <div class="stats" style="margin-top:.65rem;gap:.5rem"><div class="stat" style="padding:.65rem"><div class="n" style="font-size:1.05rem"><%= health.email.stats.total_24h || 0 %></div><div class="l">Created</div></div><div class="stat" style="padding:.65rem"><div class="n" style="font-size:1.05rem;color:#15803D"><%= health.email.stats.delivered_24h || 0 %></div><div class="l">Delivered</div></div><div class="stat" style="padding:.65rem"><div class="n" style="font-size:1.05rem;color:#B91C1C"><%= health.email.stats.failed_24h || 0 %></div><div class="l">Failed</div></div></div>
+        </div>
+      </section>
+
+      <section class="health-card">
+        <div class="health-card-head"><div><h2>Warnings</h2><p>Items that may need action</p></div><span class="health-status <%= health.warnings.length ? 'warn' : 'ok' %>"><%= health.warnings.length %></span></div>
+        <div class="health-card-body">
+          <% if (!health.warnings.length) { %><div class="all-clear"><span>✓</span><span>No active system warnings.</span></div><% } else { %>
+            <div class="warning-list"><% health.warnings.forEach(function(warning) { %><div class="warning-item"><span class="mark">!</span><span><%= warning %></span></div><% }) %></div>
+          <% } %>
+        </div>
+      </section>
+
+      <section class="health-card">
+        <div class="health-card-head"><div><h2>Recent alerts</h2><p>Latest application events</p></div></div>
+        <div class="health-card-body">
+          <% if (!health.recentAlerts.length) { %><div class="empty-state" style="padding:1.1rem">No alerts recorded</div><% } else { %>
+            <div class="alert-list"><% health.recentAlerts.slice(0, 3).forEach(function(alert) { %><div class="alert-row"><span class="alert-dot"></span><div><div class="alert-kind"><%= alert.kind %></div><div class="alert-message"><%= alert.message %></div><div class="alert-time"><%= fmtDate(alert.created_at) %></div></div></div><% }) %></div>
+          <% } %>
+        </div>
+      </section>
+    </aside>
+  </div>
+</div>
+
+<%- include('partials/footer') %>

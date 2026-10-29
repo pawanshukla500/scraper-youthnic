@@ -1,0 +1,260 @@
+<%- include('partials/header') %>
+
+<section class="panel">
+  <%- include('partials/tabs-myntra', { activeTab: 'scrape' }) %>
+  <h1>Myntra selected-category scrape</h1>
+  <p class="lead">
+    Select Myntra categories, scrape up to 10 listing pages per category, then open each product page and store
+    product code, description, brand, images, product link, price, ratings, seller, sizes and specifications in Hostinger PostgreSQL.
+    A minimum <strong>1 second</strong> delay is used between requests.
+  </p>
+
+  <div class="stats" style="margin-bottom:1rem">
+    <div class="stat"><div class="n"><%= categories.filter(function(c){ return c.enabled; }).length %></div><div class="l">Enabled categories</div></div>
+    <div class="stat"><div class="n"><%= retentionDays %></div><div class="l">Days retained</div></div>
+    <div class="stat"><div class="n" style="font-size:1rem"><%= cronExpr %></div><div class="l">Daily cron</div></div>
+    <div class="stat"><div class="n" style="font-size:1rem">Monday</div><div class="l">Weekly email</div></div>
+  </div>
+
+  <div style="display:flex;gap:0.65rem;flex-wrap:wrap;align-items:center;margin-bottom:0.8rem">
+    <button class="btn" id="btn-my-start" <%= activeJob ? 'disabled' : '' %>>Start selected</button>
+    <button class="btn ghost" id="btn-my-all" <%= activeJob ? 'disabled' : '' %>>Select all enabled</button>
+    <label style="display:flex;gap:0.35rem;align-items:center">
+      <input type="checkbox" id="my-weekly-email" />
+      Send weekly report if today is Monday
+    </label>
+    <a class="btn ghost" href="/myntra/settings">Category URLs</a>
+    <a class="btn ghost" href="/myntra/reports">Reports + download</a>
+  </div>
+  <p class="muted" id="my-status">
+    <%= activeJob ? ('Job #' + activeJob.id + ' · ' + activeJob.status) : 'Idle' %>
+  </p>
+  <p class="muted" style="margin:0">
+    Weekly report To: <span class="mono"><%= weeklyTo %></span>
+    · CC: <span class="mono"><%= weeklyCc %></span>
+  </p>
+</section>
+
+<section class="panel">
+  <h2 style="margin:0 0 0.75rem;font-size:1.05rem">Select Myntra categories</h2>
+  <table>
+    <thead>
+      <tr>
+        <th>Run</th>
+        <th>Category</th>
+        <th>Pages</th>
+        <th>Max products</th>
+        <th>Delay</th>
+        <th>Listing URL</th>
+      </tr>
+    </thead>
+    <tbody>
+      <% if (!categories.length) { %>
+        <tr><td colspan="6" class="muted">No Myntra categories configured yet. Add one from Category URLs.</td></tr>
+      <% } %>
+      <% categories.forEach(function(c) { %>
+        <tr>
+          <td>
+            <input type="checkbox" name="categoryIds" value="<%= c.id %>" <%= c.enabled ? 'checked' : '' %> <%= c.enabled ? '' : 'disabled' %> />
+          </td>
+          <td>
+            <strong><%= c.label %></strong>
+            <div class="muted mono" style="font-size:0.75rem"><%= c.id %> <%= c.enabled ? '' : '· disabled' %></div>
+          </td>
+          <td><%= c.max_pages %></td>
+          <td><%= c.max_products %></td>
+          <td><%= c.delay_ms %> ms</td>
+          <td style="max-width:520px;word-break:break-all;font-size:0.85rem">
+            <a href="<%= c.listing_url %>" target="_blank" rel="noopener"><%= c.listing_url %></a>
+          </td>
+        </tr>
+      <% }) %>
+    </tbody>
+  </table>
+</section>
+
+<section class="panel">
+  <h2 style="margin:0 0 0.5rem;font-size:1.05rem">Advanced: one-time manual URL</h2>
+  <p class="muted" style="margin-top:0">Use this only for testing a new Myntra URL before saving it as a category.</p>
+  <div style="display:grid;grid-template-columns:minmax(280px,1fr) repeat(3,120px) auto;gap:0.65rem;align-items:end">
+    <label>
+      Listing URL
+      <input id="my-manual-url" type="url" placeholder="https://www.myntra.com/kurta-set-for-woman?sort=popularity" style="width:100%;padding:0.55rem;margin-top:0.25rem" />
+    </label>
+    <label>
+      Pages
+      <input id="my-pages" type="number" min="1" max="10" value="1" style="width:100%;padding:0.55rem;margin-top:0.25rem" />
+    </label>
+    <label>
+      Max products
+      <input id="my-max-products" type="number" min="1" max="500" value="10" style="width:100%;padding:0.55rem;margin-top:0.25rem" />
+    </label>
+    <label>
+      Delay ms
+      <input id="my-delay" type="number" min="1000" step="100" value="1000" style="width:100%;padding:0.55rem;margin-top:0.25rem" />
+    </label>
+    <button class="btn ghost" id="btn-my-manual" <%= activeJob ? 'disabled' : '' %>>Run URL</button>
+  </div>
+</section>
+
+<section class="panel">
+  <h2 style="margin:0 0 0.5rem;font-size:1.05rem">Job log</h2>
+  <div class="logbox" id="my-log" style="min-height:230px"><%= activeJob ? 'Loading…' : 'Start a scrape to see progress.' %></div>
+</section>
+
+<section class="panel">
+  <h2 style="margin:0 0 0.5rem;font-size:1.05rem">Latest saved Myntra products</h2>
+  <table>
+    <thead>
+      <tr>
+        <th>Code</th><th>Category</th><th>Brand</th><th>Product</th><th>Price</th><th>Rating</th><th>Seller</th><th>Status</th><th>Scraped</th>
+      </tr>
+    </thead>
+    <tbody>
+      <% if (!products.length) { %>
+        <tr><td colspan="9" class="muted">No Myntra products saved yet.</td></tr>
+      <% } %>
+      <% products.forEach(function(p) { %>
+        <tr>
+          <td class="mono"><a href="<%= p.product_url %>" target="_blank" rel="noopener"><%= p.product_id %></a></td>
+          <td><%= p.category_label || p.category_id || '—' %><% if (p.rank) { %><div class="muted">#<%= p.rank %></div><% } %></td>
+          <td><%= p.brand || '—' %></td>
+          <td style="max-width:340px"><%= (p.product_name || '—').slice(0, 110) %></td>
+          <td><%= p.price != null ? ('Rs ' + p.price) : '—' %><% if (p.mrp != null) { %><span class="muted"> / <%= p.mrp %></span><% } %></td>
+          <td><%= p.rating != null ? Number(p.rating).toFixed(1) : '—' %><% if (p.rating_count) { %><span class="muted"> (<%= p.rating_count %>)</span><% } %></td>
+          <td><%= p.seller_name || '—' %></td>
+          <td><span class="badge <%= p.scrape_status %>"><%= p.scrape_status || '—' %></span></td>
+          <td><%= fmtDate(p.last_scraped_at) %></td>
+        </tr>
+      <% }) %>
+    </tbody>
+  </table>
+</section>
+
+<section class="panel">
+  <h2 style="margin:0 0 0.5rem;font-size:1.05rem">Recent Myntra jobs</h2>
+  <table>
+    <thead><tr><th>ID</th><th>Status</th><th>Categories</th><th>Progress</th><th>OK / Fail</th><th>Mode</th><th>Started</th></tr></thead>
+    <tbody>
+      <% if (!jobs.length) { %>
+        <tr><td colspan="7" class="muted">No Myntra jobs yet.</td></tr>
+      <% } %>
+      <% jobs.forEach(function(j) {
+        var catIds = Array.isArray(j.category_ids) ? j.category_ids.join(', ') : (j.category_id || 'manual');
+      %>
+        <tr>
+          <td>#<%= j.id %></td>
+          <td><span class="badge <%= j.status %>"><%= j.status %></span></td>
+          <td class="mono" style="font-size:0.78rem"><%= catIds || '—' %></td>
+          <td><%= j.processed || 0 %>/<%= j.total || 0 %></td>
+          <td><%= j.ok_count || 0 %> / <%= j.fail_count || 0 %></td>
+          <td><%= j.mode || '—' %></td>
+          <td><%= fmtDate(j.started_at) %></td>
+        </tr>
+      <% }) %>
+    </tbody>
+  </table>
+</section>
+
+<script>
+(function () {
+  let jobId = <%= activeJob ? activeJob.id : 'null' %>;
+  let afterLog = 0;
+  const logEl = document.getElementById('my-log');
+  const statusEl = document.getElementById('my-status');
+  const btnStart = document.getElementById('btn-my-start');
+  const btnAll = document.getElementById('btn-my-all');
+  const btnManual = document.getElementById('btn-my-manual');
+
+  function setBusy(value) {
+    [btnStart, btnAll, btnManual].forEach(function (btn) {
+      if (btn) btn.disabled = value;
+    });
+  }
+
+  function selectedCategories() {
+    return Array.from(document.querySelectorAll('input[name="categoryIds"]:checked')).map(function (el) {
+      return el.value;
+    });
+  }
+
+  async function start(payload) {
+    setBusy(true);
+    afterLog = 0;
+    if (logEl) logEl.textContent = 'Starting…';
+    const res = await fetch('/api/myntra/scrape', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      setBusy(false);
+      alert(data.error || 'Failed to start Myntra scrape');
+      return;
+    }
+    jobId = data.jobId;
+    statusEl.textContent = 'Job #' + jobId + ' · queued';
+    poll();
+  }
+
+  async function poll() {
+    if (!jobId) return;
+    try {
+      const res = await fetch('/api/myntra/jobs/' + jobId + '?after=' + afterLog);
+      const data = await res.json();
+      if (data.logs && data.logs.length) {
+        const lines = data.logs.map(function (l) {
+          afterLog = Math.max(afterLog, l.id);
+          return '[' + l.level + '] ' + l.message;
+        });
+        logEl.textContent = (logEl.textContent === 'Loading…' || logEl.textContent === 'Starting…' ? '' : logEl.textContent + '\n') + lines.join('\n');
+        logEl.scrollTop = logEl.scrollHeight;
+      }
+      statusEl.textContent = 'Job #' + data.id + ' · ' + data.status + ' · ' + (data.processed || 0) + '/' + (data.total || 0);
+      if (data.status === 'queued' || data.status === 'running') {
+        setTimeout(poll, 2500);
+      } else {
+        setBusy(false);
+        setTimeout(function () { location.reload(); }, 1500);
+      }
+    } catch (_) {
+      setTimeout(poll, 4000);
+    }
+  }
+
+  if (btnStart) btnStart.addEventListener('click', function () {
+    const categoryIds = selectedCategories();
+    if (!categoryIds.length) {
+      alert('Select at least one enabled category.');
+      return;
+    }
+    start({
+      categoryIds,
+      sendWeeklyReport: document.getElementById('my-weekly-email').checked,
+    });
+  });
+  if (btnAll) btnAll.addEventListener('click', function () {
+    document.querySelectorAll('input[name="categoryIds"]:not(:disabled)').forEach(function (el) { el.checked = true; });
+  });
+  if (btnManual) btnManual.addEventListener('click', function () {
+    const startUrl = document.getElementById('my-manual-url').value.trim();
+    if (!startUrl) {
+      alert('Paste a Myntra listing URL first.');
+      return;
+    }
+    start({
+      startUrl,
+      maxPages: Number(document.getElementById('my-pages').value || 1),
+      maxProducts: Number(document.getElementById('my-max-products').value || 10),
+      delayMs: Number(document.getElementById('my-delay').value || 1000),
+    });
+  });
+  if (jobId) {
+    setBusy(true);
+    poll();
+  }
+})();
+</script>
+
+<%- include('partials/footer') %>

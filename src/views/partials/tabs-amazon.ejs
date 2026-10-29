@@ -1,0 +1,62 @@
+<%
+  const _tab = typeof activeTab !== 'undefined' ? activeTab : '';
+%>
+<nav class="tab-bar" aria-label="Amazon Intelligence navigation">
+  <a href="/amazon/asin-scraper" class="tab-item <%= _tab === 'asin-scraper' ? 'active' : '' %>" <%= _tab === 'asin-scraper' ? 'aria-current="page"' : '' %>>
+    <span class="tab-icon">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+        <polyline points="17 8 12 3 7 8"></polyline>
+        <line x1="12" y1="3" x2="12" y2="15"></line>
+      </svg>
+    </span>
+    <span>ASIN Scraper</span>
+  </a>
+  <a href="/amazon/reports" class="tab-item <%= _tab === 'reports' ? 'active' : '' %>" <%= _tab === 'reports' ? 'aria-current="page"' : '' %>>
+    <span class="tab-icon">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <line x1="18" y1="20" x2="18" y2="10"></line>
+        <line x1="12" y1="20" x2="12" y2="4"></line>
+        <line x1="6" y1="20" x2="6" y2="14"></line>
+      </svg>
+    </span>
+    <span>Daily Reports</span>
+  </a>
+  <a href="/amazon/top50" class="tab-item <%= _tab === 'top50' ? 'active' : '' %>" <%= _tab === 'top50' ? 'aria-current="page"' : '' %>>
+    <span class="tab-icon">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6"></path>
+        <path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18"></path>
+        <path d="M4 22h16"></path>
+        <path d="M10 14.66V17c0 .55-.45 1-1 1H8c-.55 0-1 .45-1 1v1c0 .55.45 1 1 1h8c.55 0 1-.45 1-1v-1c0-.55-.45-1-1-1h-1c-.55 0-1-.45-1-1v-2.34c3-.57 5-3.08 5-6.66V4H6v4c0 3.58 2 6.09 5 6.66z"></path>
+      </svg>
+    </span>
+    <span>Top 50 Verticals</span>
+  </a>
+  <a href="/amazon/bsr-report" class="tab-item <%= _tab === 'bsr' ? 'active' : '' %>" <%= _tab === 'bsr' ? 'aria-current="page"' : '' %>>
+    <span class="tab-icon">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon>
+      </svg>
+    </span>
+    <span>BSR Momentum</span>
+  </a>
+  <a href="/amazon/dotd" class="tab-item <%= _tab === 'dotd' ? 'active' : '' %>" <%= _tab === 'dotd' ? 'aria-current="page"' : '' %>>
+    <span class="tab-icon">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"></path>
+        <line x1="7" y1="7" x2="7.01" y2="7"></line>
+      </svg>
+    </span>
+    <span>DOTD Scraping</span>
+  </a>
+  <a href="/amazon/settings" class="tab-item <%= _tab === 'settings' ? 'active' : '' %>" <%= _tab === 'settings' ? 'aria-current="page"' : '' %>>
+    <span class="tab-icon">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="12" cy="12" r="3"></circle>
+        <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+      </svg>
+    </span>
+    <span>Category URLs</span>
+  </a>
+</nav>

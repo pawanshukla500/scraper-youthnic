@@ -1,0 +1,221 @@
+<%- include('partials/header') %>
+<%
+  function statusTone(status) {
+    const value = String(status || 'unknown').toLowerCase();
+    if (['delivered', 'accepted', 'sent', 'opened', 'opened_unique', 'clicked', 'clicked_unique'].includes(value)) return 'success';
+    if (['queued', 'processing'].includes(value)) return 'info';
+    if (['failed', 'hard_bounced', 'soft_bounced', 'suppressed', 'spam_complaints'].includes(value)) return 'danger';
+    if (value === 'partial' || value === 'deferred') return 'warning';
+    return 'neutral';
+  }
+  function statusLabel(status) {
+    return String(status || 'unknown').replace(/_/g, ' ');
+  }
+  function shortId(id) {
+    const value = String(id || '');
+    if (!value) return 'Not provided';
+    return value.length > 24 ? value.slice(0, 11) + '…' + value.slice(-8) : value;
+  }
+  function queryFor(page) {
+    const parts = ['page=' + page];
+    if (filters.provider) parts.push('provider=' + encodeURIComponent(filters.provider));
+    if (filters.status) parts.push('status=' + encodeURIComponent(filters.status));
+    if (filters.search) parts.push('search=' + encodeURIComponent(filters.search));
+    return '/admin/email-activity?' + parts.join('&');
+  }
+%>
+
+<style>
+  .mail-page { display:grid; gap:1rem; }
+  .mail-hero {
+    position:relative; overflow:hidden; padding:1.4rem 1.5rem;
+    border:1px solid #BFE8E1; border-radius:18px;
+    background:linear-gradient(135deg,#ECFDF9 0%,#F8FAFC 58%,#EFF6FF 100%);
+    box-shadow:var(--shadow);
+  }
+  .mail-hero::after {
+    content:""; position:absolute; width:230px; height:230px; border-radius:50%;
+    right:-90px; top:-130px; background:rgba(13,148,136,.09);
+  }
+  .mail-hero-row { position:relative; z-index:1; display:flex; justify-content:space-between; gap:1rem; align-items:flex-start; }
+  .mail-eyebrow { color:#0F766E; text-transform:uppercase; letter-spacing:.08em; font-size:.68rem; font-weight:800; }
+  .mail-hero h1 { font-size:1.65rem; margin:.25rem 0 .3rem; }
+  .mail-hero p { color:#526176; margin:0; max-width:720px; line-height:1.5; }
+  .provider-chip { display:inline-flex; align-items:center; gap:.45rem; padding:.45rem .7rem; border-radius:999px; background:#fff; border:1px solid #DDE7EF; font-size:.76rem; font-weight:750; white-space:nowrap; }
+  .provider-chip .dot { width:8px; height:8px; border-radius:50%; background:#16A34A; box-shadow:0 0 0 4px #DCFCE7; }
+  .provider-chip.fallback .dot { background:#D97706; box-shadow:0 0 0 4px #FEF3C7; }
+  .mail-actions { display:flex; flex-wrap:wrap; gap:.55rem; align-items:center; justify-content:flex-end; }
+  .mail-actions form { margin:0; }
+  .mail-sync-note { display:block; margin-top:.45rem; color:#64748B; font-size:.72rem; text-align:right; }
+  .mail-kpis { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:.8rem; }
+  .mail-kpi { border:1px solid var(--border); border-radius:15px; background:#fff; padding:1rem 1.05rem; box-shadow:var(--shadow); }
+  .mail-kpi .label { display:flex; align-items:center; gap:.45rem; color:#64748B; font-size:.72rem; font-weight:750; text-transform:uppercase; letter-spacing:.045em; }
+  .mail-kpi .icon { display:grid; place-items:center; width:26px; height:26px; border-radius:8px; background:#F0FDFA; color:#0F766E; font-size:.68rem; }
+  .mail-kpi .value { margin-top:.55rem; font-family:var(--mono); font-weight:800; font-size:1.55rem; letter-spacing:-.04em; }
+  .mail-kpi.success .value { color:#15803D; }
+  .mail-kpi.danger .value { color:#B91C1C; }
+  .mail-kpi.info .value { color:#0369A1; }
+  .mail-provider-note { display:flex; gap:.7rem; align-items:flex-start; padding:.85rem 1rem; border:1px solid #FDE68A; border-radius:12px; background:#FFFBEB; color:#92400E; font-size:.84rem; line-height:1.45; }
+  .mail-provider-note strong { color:#78350F; }
+  .mail-flash { margin:0; }
+  .mail-panel { background:#fff; border:1px solid var(--border); border-radius:16px; box-shadow:var(--shadow); overflow:hidden; }
+  .mail-panel-head { padding:1rem 1.1rem; display:flex; justify-content:space-between; gap:1rem; align-items:center; border-bottom:1px solid #EDF2F7; }
+  .mail-panel-head h2 { font-size:1.02rem; margin:0; }
+  .mail-panel-head p { margin:.15rem 0 0; color:#64748B; font-size:.78rem; }
+  .mail-filters { display:grid; grid-template-columns:minmax(220px,1fr) 160px 170px auto; gap:.55rem; padding:.8rem 1.1rem; background:#F8FAFC; border-bottom:1px solid #EDF2F7; align-items:end; }
+  .mail-filters label { display:grid; gap:.25rem; color:#64748B; font-size:.7rem; font-weight:750; }
+  .mail-filters input, .mail-filters select { width:100%; min-width:0; }
+  .mail-table-wrap { overflow:auto; }
+  .mail-table { min-width:920px; }
+  .mail-table th { padding:.65rem .85rem; }
+  .mail-table td { padding:.85rem; vertical-align:middle; }
+  .mail-subject { font-weight:700; color:#172033; max-width:360px; }
+  .mail-kind { display:block; margin-top:.25rem; color:#64748B; font-family:var(--mono); font-size:.67rem; text-transform:uppercase; letter-spacing:.03em; }
+  .mail-recipient { max-width:260px; }
+  .mail-recipient-main { font-size:.8rem; color:#334155; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .mail-recipient-more { color:#64748B; font-size:.7rem; margin-top:.2rem; }
+  .delivery-status { display:inline-flex; align-items:center; gap:.35rem; border-radius:999px; padding:.25rem .55rem; font-size:.69rem; font-weight:800; text-transform:capitalize; white-space:nowrap; }
+  .delivery-status::before { content:""; width:6px; height:6px; border-radius:50%; background:currentColor; }
+  .delivery-status.success { color:#15803D; background:#DCFCE7; }
+  .delivery-status.info { color:#0369A1; background:#E0F2FE; }
+  .delivery-status.danger { color:#B91C1C; background:#FEE2E2; }
+  .delivery-status.warning { color:#B45309; background:#FEF3C7; }
+  .delivery-status.neutral { color:#475569; background:#F1F5F9; }
+  .mail-provider { font-weight:750; text-transform:capitalize; }
+  .mail-message-id { display:block; max-width:160px; overflow:hidden; text-overflow:ellipsis; color:#64748B; margin-top:.2rem; font-family:var(--mono); font-size:.66rem; }
+  .mail-error { max-width:250px; color:#B91C1C; font-size:.72rem; line-height:1.35; margin-top:.35rem; }
+  .mail-pagination { display:flex; align-items:center; justify-content:space-between; padding:.85rem 1.1rem; border-top:1px solid #EDF2F7; color:#64748B; font-size:.78rem; }
+  .mail-pagination-links { display:flex; gap:.45rem; }
+  .mail-empty { padding:2.8rem 1rem; text-align:center; }
+  .mail-empty-icon { width:52px; height:52px; display:grid; place-items:center; margin:0 auto .8rem; border-radius:16px; background:#F0FDFA; color:#0F766E; font-weight:800; }
+  .mail-empty h3 { margin:0; font-size:1rem; }
+  .mail-empty p { color:#64748B; margin:.35rem auto 0; max-width:520px; font-size:.84rem; line-height:1.45; }
+  @media(max-width:900px) {
+    .mail-kpis { grid-template-columns:repeat(2,minmax(0,1fr)); }
+    .mail-filters { grid-template-columns:1fr 1fr; }
+    .mail-hero-row { flex-direction:column; }
+    .mail-actions { justify-content:flex-start; }
+    .mail-sync-note { text-align:left; }
+  }
+  @media(max-width:560px) {
+    .mail-hero { padding:1.1rem; }
+    .mail-kpis { grid-template-columns:1fr 1fr; gap:.55rem; }
+    .mail-kpi { padding:.8rem; }
+    .mail-kpi .value { font-size:1.3rem; }
+    .mail-filters { grid-template-columns:1fr; }
+    .mail-panel-head { align-items:flex-start; }
+  }
+</style>
+
+<div class="mail-page">
+  <section class="mail-hero">
+    <div class="mail-hero-row">
+      <div>
+        <div class="mail-eyebrow">Delivery centre</div>
+        <h1>Email activity</h1>
+        <p>Track every email created by Scraper without exposing message bodies or credentials.</p>
+      </div>
+      <div>
+        <div class="mail-actions">
+          <span class="provider-chip <%= !provider.configured || provider.effective === 'mailgun' || provider.effective === 'none' ? 'fallback' : '' %>">
+            <span class="dot"></span>
+            <%= provider.effective === 'resend' ? (provider.configured ? 'Resend active' : 'Resend missing API key') : provider.effective === 'mailgun' ? 'Mailgun fallback active' : provider.effective === 'mailersend' ? (provider.configured ? 'MailerSend active' : 'MailerSend missing token') : 'Email provider not configured' %>
+          </span>
+          <form method="post" action="/admin/email-activity/sync">
+            <button class="btn" type="submit" <%= !provider.mailerSendConfigured || !report.schemaReady ? 'disabled' : '' %>>Refresh MailerSend legacy</button>
+          </form>
+        </div>
+        <span class="mail-sync-note">Last provider refresh: <%= report.lastSyncAt ? fmtDate(report.lastSyncAt) : 'Not yet' %></span>
+      </div>
+    </div>
+  </section>
+
+  <% if (notice) { %><div class="flash mail-flash" style="background:#ECFDF5;color:#047857;border:1px solid #A7F3D0"><%= notice %></div><% } %>
+  <% if (error) { %><div class="flash err mail-flash"><%= error %></div><% } %>
+
+  <% if (provider.effective === 'mailgun' || (!provider.configured && provider.effective !== 'none') || provider.note) { %>
+    <div class="mail-provider-note">
+      <span aria-hidden="true">!</span>
+      <div><strong>Email provider needs attention.</strong> <%= provider.note || (provider.configured ? 'The temporary Mailgun fallback remains active.' : 'The selected provider is missing its API key/token in the server .env.') %></div>
+    </div>
+  <% } %>
+
+  <section class="mail-kpis" aria-label="Email totals for the last 24 hours">
+    <div class="mail-kpi"><div class="label"><span class="icon">24</span>Total created</div><div class="value"><%= report.stats.total_24h || 0 %></div></div>
+    <div class="mail-kpi info"><div class="label"><span class="icon">Q</span>Queued / sent</div><div class="value"><%= report.stats.in_progress_24h || 0 %></div></div>
+    <div class="mail-kpi success"><div class="label"><span class="icon">OK</span>Delivered</div><div class="value"><%= report.stats.delivered_24h || 0 %></div></div>
+    <div class="mail-kpi danger"><div class="label"><span class="icon">!</span>Failed / bounced</div><div class="value"><%= report.stats.failed_24h || 0 %></div></div>
+  </section>
+
+  <section class="mail-panel">
+    <div class="mail-panel-head">
+      <div><h2>Delivery history</h2><p><%= report.total %> stored message<%= report.total === 1 ? '' : 's' %></p></div>
+      <span class="muted" style="font-size:.75rem">Sender: <%= provider.from %></span>
+    </div>
+    <form class="mail-filters" method="get" action="/admin/email-activity">
+      <label>Search
+        <input type="search" name="search" value="<%= filters.search %>" placeholder="Subject, recipient or message ID" />
+      </label>
+      <label>Provider
+        <select name="provider">
+          <option value="">All providers</option>
+          <option value="resend" <%= filters.provider === 'resend' ? 'selected' : '' %>>Resend</option>
+          <option value="mailersend" <%= filters.provider === 'mailersend' ? 'selected' : '' %>>MailerSend</option>
+          <option value="mailgun" <%= filters.provider === 'mailgun' ? 'selected' : '' %>>Mailgun</option>
+        </select>
+      </label>
+      <label>Status
+        <select name="status">
+          <option value="">All statuses</option>
+          <% ['queued','accepted','sent','delivered','opened','clicked','partial','failed','hard_bounced','soft_bounced','suppressed'].forEach(function(value) { %>
+            <option value="<%= value %>" <%= filters.status === value ? 'selected' : '' %>><%= statusLabel(value) %></option>
+          <% }) %>
+        </select>
+      </label>
+      <div style="display:flex;gap:.45rem"><button class="btn" type="submit">Filter</button><a class="btn ghost" href="/admin/email-activity">Clear</a></div>
+    </form>
+
+    <% if (!report.items.length) { %>
+      <div class="mail-empty">
+        <div class="mail-empty-icon">EM</div>
+        <h3>No email activity yet</h3>
+        <p>New application emails will appear here automatically. MailerSend refresh is only needed for older MailerSend messages.</p>
+      </div>
+    <% } else { %>
+      <div class="mail-table-wrap">
+        <table class="mail-table">
+          <thead><tr><th>Message</th><th>Recipients</th><th>Provider</th><th>Status</th><th>Created</th></tr></thead>
+          <tbody>
+            <% report.items.forEach(function(item) {
+              const recipients = Array.isArray(item.recipients) ? item.recipients : [];
+              const attachments = Array.isArray(item.attachment_names) ? item.attachment_names : [];
+            %>
+              <tr>
+                <td>
+                  <div class="mail-subject"><%= item.subject %></div>
+                  <span class="mail-kind"><%= item.kind || 'Provider import' %><%= attachments.length ? ' · ' + attachments.length + ' attachment' + (attachments.length === 1 ? '' : 's') : '' %></span>
+                </td>
+                <td class="mail-recipient">
+                  <div class="mail-recipient-main" title="<%= recipients.join(', ') %>"><%= recipients[0] || 'Not available' %></div>
+                  <% if (recipients.length > 1) { %><div class="mail-recipient-more">+<%= recipients.length - 1 %> more recipient<%= recipients.length === 2 ? '' : 's' %></div><% } %>
+                </td>
+                <td><span class="mail-provider"><%= item.provider %></span><span class="mail-message-id" title="<%= item.message_id || '' %>"><%= shortId(item.message_id) %></span></td>
+                <td><span class="delivery-status <%= statusTone(item.status) %>"><%= statusLabel(item.status) %></span><% if (item.error_message) { %><div class="mail-error" title="<%= item.error_message %>"><%= item.error_message %></div><% } %></td>
+                <td style="white-space:nowrap"><%= fmtDate(item.provider_created_at || item.created_at) %></td>
+              </tr>
+            <% }) %>
+          </tbody>
+        </table>
+      </div>
+      <div class="mail-pagination">
+        <span>Page <%= report.page %> of <%= report.pages %></span>
+        <div class="mail-pagination-links">
+          <% if (report.page > 1) { %><a class="btn ghost" href="<%= queryFor(report.page - 1) %>">Previous</a><% } %>
+          <% if (report.page < report.pages) { %><a class="btn ghost" href="<%= queryFor(report.page + 1) %>">Next</a><% } %>
+        </div>
+      </div>
+    <% } %>
+  </section>
+</div>
+
+<%- include('partials/footer') %>

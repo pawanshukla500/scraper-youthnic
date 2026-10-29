@@ -1,0 +1,522 @@
+<%- include('partials/header') %>
+
+<section class="panel">
+  <%- include('partials/tabs-flipkart', { activeTab: 'prices-live' }) %>
+  <h1>Live price scrape</h1>
+  <p class="lead">
+    Unique catalog from Opted-In offer CSVs → Flipkart.com customer price daily at
+    <strong>4 PM IST</strong>. Excel adds a new date column each run.
+  </p>
+
+  <div style="display:flex;gap:0.6rem;flex-wrap:wrap;align-items:center;margin-bottom:1rem">
+    <button class="btn" id="btn-price-start" <%= activePriceJob ? 'disabled' : '' %>>Start / Resume</button>
+    <button class="btn ghost" id="btn-price-force" <%= activePriceJob ? 'disabled' : '' %>>Force all today</button>
+    <button class="btn danger" id="btn-price-stop" <%= activePriceJob ? '' : 'disabled' %>>Stop</button>
+    <button class="btn ghost" id="btn-sync" type="button">Sync unique listings</button>
+    <span class="muted" id="price-status">
+      <%= activePriceJob ? ('Job #' + activePriceJob.id + ' · ' + activePriceJob.status) : 'Idle' %>
+    </span>
+  </div>
+  <p class="muted" style="margin-top:0">
+    <strong>Start / Resume</strong> only fills missing or failed rows.
+    <strong>Force all today</strong> re-scrapes every listing (slow).
+  </p>
+
+  <div class="stats" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:0.75rem;margin-bottom:1rem">
+    <div class="stat"><div class="n"><%= stats.unique %></div><div class="l">Unique listings</div></div>
+    <div class="stat"><div class="n"><%= stats.priced_today %></div><div class="l">Priced today</div></div>
+    <div class="stat"><div class="n"><%= stats.pending_today %></div><div class="l">Pending today</div></div>
+    <div class="stat"><div class="n"><%= stats.price_days %></div><div class="l">Days with prices</div></div>
+  </div>
+</section>
+
+<section class="panel" style="border: 2px solid #0f766e; background: #f0fdfa; border-radius: 12px; margin-bottom: 1.25rem;">
+  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.75rem;margin-bottom:0.75rem">
+    <div style="display:flex;align-items:center;gap:0.6rem">
+      <span style="font-size:1.4rem;line-height:1">📊</span>
+      <div>
+        <h2 style="margin:0;font-size:1.2rem;color:#0f766e;font-weight:700">
+          BBD Day Wise Pricing (Google Sheet)
+        </h2>
+        <div class="muted" style="font-size:0.8rem;margin-top:2px">
+          Sheet: <a href="https://docs.google.com/spreadsheets/d/1DM25wA9pp4AcxwjuHWkn2LPLzTdToW3DImWb-rBxu7g/edit#gid=1537719826" target="_blank" rel="noopener noreferrer" style="color:#0f766e;font-weight:600;text-decoration:underline">BBD -26 Day Wise Pricing (Flipkart Settlement Check) ↗</a>
+        </div>
+      </div>
+    </div>
+    <span class="badge" id="bbd-status-badge" style="background:#0f766e;color:#fff;font-size:0.85rem;padding:0.3rem 0.8rem;border-radius:20px;font-weight:600">
+      Ready
+    </span>
+  </div>
+
+  <p class="muted" style="margin:0 0 1rem;font-size:0.88rem;color:#334155">
+    Reads FSN (Column F) &amp; Listing ID (Column G), runs guest Flipkart scraping (without login, 3 workers, 2s pause), and updates today's prices live into <strong>Column M onwards</strong> until completed.
+  </p>
+
+  <div class="stats" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:0.75rem;margin-bottom:1rem">
+    <div class="stat" style="background:#ffffff;border:1px solid #ccfbf1;border-radius:8px">
+      <div class="n" id="bbd-stat-total" style="color:#0f766e">—</div>
+      <div class="l">Total Products</div>
+    </div>
+    <div class="stat" style="background:#ffffff;border:1px solid #ccfbf1;border-radius:8px">
+      <div class="n" id="bbd-stat-col" style="font-size:1.15rem;color:#0f766e">—</div>
+      <div class="l">Target Date Col</div>
+    </div>
+    <div class="stat" style="background:#ffffff;border:1px solid #ccfbf1;border-radius:8px">
+      <div class="n" id="bbd-stat-priced" style="color:#16a34a">—</div>
+      <div class="l">Priced Today</div>
+    </div>
+    <div class="stat" style="background:#ffffff;border:1px solid #ccfbf1;border-radius:8px">
+      <div class="n" id="bbd-stat-pending" style="color:#d97706">—</div>
+      <div class="l">Pending Today</div>
+    </div>
+  </div>
+
+  <div style="display:flex;gap:0.6rem;flex-wrap:wrap;align-items:center;margin-bottom:0.75rem">
+    <button class="btn" id="btn-bbd-start" type="button" style="background:#0f766e;color:#fff;font-weight:700">
+      ▶ Start BBD Price Scrape
+    </button>
+    <button class="btn ghost" id="btn-bbd-force" type="button" style="border-color:#0f766e;color:#0f766e">
+      Force Overwrite All
+    </button>
+    <button class="btn danger" id="btn-bbd-stop" type="button" disabled>
+      ⏹ Stop
+    </button>
+    <button class="btn ghost" id="btn-bbd-refresh" type="button" style="background:#fff">
+      🔄 Refresh Sheet Stats
+    </button>
+    <a class="btn ghost" href="https://docs.google.com/spreadsheets/d/1DM25wA9pp4AcxwjuHWkn2LPLzTdToW3DImWb-rBxu7g/edit#gid=1537719826" target="_blank" rel="noopener noreferrer" style="background:#fff;border-color:#cbd5e1">
+      🔗 Open Google Sheet ↗
+    </a>
+    <span class="muted" id="bbd-status-text" style="font-size:0.88rem;font-weight:600">Loading stats…</span>
+  </div>
+
+  <!-- Live Progress Bar -->
+  <div id="bbd-progress-wrap" style="display:none;background:#e2e8f0;border-radius:8px;height:10px;overflow:hidden;margin-bottom:0.75rem">
+    <div id="bbd-progress-bar" style="background:linear-gradient(90deg,#0f766e,#14b8a6);height:100%;width:0%;transition:width 0.3s ease"></div>
+  </div>
+
+  <!-- BBD Sheet Live Log -->
+  <div id="bbd-log-panel" style="display:none;margin-top:0.75rem">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.35rem">
+      <span style="font-size:0.8rem;font-weight:700;text-transform:uppercase;color:#0f766e">Google Sheet Execution Terminal</span>
+      <span class="muted" id="bbd-counter-label" style="font-size:0.8rem">0/0</span>
+    </div>
+    <div id="bbd-log" style="background:#0b1220;color:#cbd5e1;font-family:monospace;font-size:0.78rem;padding:0.75rem;border-radius:8px;max-height:160px;overflow-y:auto;line-height:1.5">
+      Waiting for scrape…
+    </div>
+  </div>
+</section>
+
+<section class="panel" id="otp-panel" style="<%= (activePriceJob && activePriceJob.status === 'awaiting_otp') ? '' : 'display:none' %>;border:2px solid #2874f0;background:#f0f7ff">
+  <h2 style="margin:0 0 0.5rem;font-size:1.1rem;color:#2874f0">Flipkart.com OTP required (Optional)</h2>
+  <p class="muted" style="margin:0 0 0.75rem">
+    SMS OTP sent to <strong class="mono"><%= typeof priceLoginPhone !== 'undefined' ? priceLoginPhone : '—' %></strong>. Enter OTP below, or click <strong>Proceed without login</strong> to scrape prices publicly.
+  </p>
+  <div style="display:flex;gap:0.6rem;flex-wrap:wrap;align-items:center">
+    <input id="otp-code" type="text" inputmode="numeric" autocomplete="one-time-code" placeholder="Enter 6-digit OTP" maxlength="8" style="flex:1;min-width:180px;font-size:1.15rem;letter-spacing:0.15em;padding:0.65rem 0.8rem" />
+    <button class="btn" type="button" id="otp-submit" style="min-width:100px">Submit OTP</button>
+    <button class="btn ghost" type="button" id="otp-skip" style="min-width:170px;background:#fff;border-color:#cbd5e1">Proceed without login</button>
+    <span class="muted" id="otp-msg"></span>
+  </div>
+</section>
+
+<section class="panel">
+  <h2 style="margin:0 0 0.5rem;font-size:1.05rem">Live preview</h2>
+  <p class="muted" style="margin:0 0 0.5rem">Same as offer scrape — shows Flipkart.com login / OTP page from headless Chrome.</p>
+  <div id="preview-box" style="background:#0b1220;border-radius:10px;border:1px solid var(--border);min-height:280px;display:flex;align-items:center;justify-content:center;overflow:hidden">
+    <img id="preview-img" alt="Price scrape preview" style="max-width:100%;display:none" />
+    <span id="preview-empty" class="muted" style="color:#9aa4b2;padding:1rem;text-align:center;font-size:0.9rem">
+      Start a price scrape to see the Flipkart login page here.
+    </span>
+  </div>
+</section>
+
+<section class="panel">
+  <h2 style="margin:0 0 0.75rem;font-size:1.05rem">Download Excel</h2>
+  <form method="get" action="/api/export/selling-prices.xlsx" style="display:flex;gap:0.75rem;flex-wrap:wrap;align-items:end">
+    <label>From<br /><input type="date" name="from" value="<%= fromDefault %>" /></label>
+    <label>To<br /><input type="date" name="to" value="<%= toDefault %>" /></label>
+    <button class="btn" type="submit">Download range</button>
+  </form>
+  <p class="muted" style="margin-top:0.75rem">
+    Columns: Listing ID · FSN · SKU · one column per date (e.g. <%= sampleHeader %>)
+  </p>
+</section>
+
+<section class="panel">
+  <h2 style="margin:0 0 0.5rem;font-size:1.05rem">Job log</h2>
+  <div class="logbox" id="price-log" style="min-height:220px"><%= activePriceJob ? 'Loading…' : 'Start a price scrape to see progress.' %></div>
+</section>
+
+<section class="panel">
+  <h2 style="margin:0 0 0.5rem;font-size:1.05rem">Recent price jobs</h2>
+  <table>
+    <thead><tr><th>ID</th><th>Status</th><th>Progress</th><th>OK / Fail</th><th>Started</th></tr></thead>
+    <tbody>
+      <% if (!jobs.length) { %>
+        <tr><td colspan="5" class="muted">No price jobs yet</td></tr>
+      <% } %>
+      <% jobs.forEach(function(j) { %>
+        <tr>
+          <td>#<%= j.id %></td>
+          <td><span class="badge <%= j.status %>"><%= j.status %></span></td>
+          <td><%= j.processed || 0 %>/<%= j.total || 0 %></td>
+          <td><%= j.ok_count || 0 %> / <%= j.fail_count || 0 %></td>
+          <td><%= fmtDate(j.started_at) %></td>
+        </tr>
+      <% }) %>
+    </tbody>
+  </table>
+</section>
+
+<script>
+(function () {
+  let jobId = <%= activePriceJob ? activePriceJob.id : 'null' %>;
+  let afterLog = 0;
+  const logEl = document.getElementById('price-log');
+  const statusEl = document.getElementById('price-status');
+  const btnStart = document.getElementById('btn-price-start');
+  const btnForce = document.getElementById('btn-price-force');
+  const btnStop = document.getElementById('btn-price-stop');
+  const otpPanel = document.getElementById('otp-panel');
+  const otpInput = document.getElementById('otp-code');
+  const otpMsg = document.getElementById('otp-msg');
+  const previewImg = document.getElementById('preview-img');
+  const previewEmpty = document.getElementById('preview-empty');
+
+  function showOtp(show) {
+    if (!otpPanel) return;
+    otpPanel.style.display = show ? '' : 'none';
+    if (show) {
+      setTimeout(() => otpInput && otpInput.focus(), 100);
+    }
+  }
+
+  async function refreshPreview() {
+    if (!jobId) return;
+    try {
+      const res = await fetch('/api/price-jobs/' + jobId + '/preview', { credentials: 'same-origin' });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data.image) {
+        previewImg.src = 'data:image/jpeg;base64,' + data.image;
+        previewImg.style.display = 'block';
+        previewEmpty.style.display = 'none';
+      }
+    } catch (_) {}
+  }
+
+  function previewTick() {
+    if (!jobId) return;
+    refreshPreview().finally(() => setTimeout(previewTick, 2000));
+  }
+
+  function appendLogs(logs) {
+    if (!logs || !logs.length) return;
+    if (logEl.textContent === 'Loading…' || logEl.textContent.indexOf('Start a price') === 0) {
+      logEl.textContent = '';
+    }
+    for (const row of logs) {
+      afterLog = Math.max(afterLog, row.id);
+      const line = document.createElement('div');
+      line.textContent = '[' + (row.level || 'info') + '] ' + row.message;
+      logEl.appendChild(line);
+      if (/awaiting otp/i.test(row.message || '')) showOtp(true);
+    }
+    logEl.scrollTop = logEl.scrollHeight;
+  }
+
+  // BBD Google Sheet Price Scrape Controller
+  let bbdJobId = null;
+  let bbdAfterLog = 0;
+  let bbdPollTimer = null;
+
+  const bbdStatTotal = document.getElementById('bbd-stat-total');
+  const bbdStatCol = document.getElementById('bbd-stat-col');
+  const bbdStatPriced = document.getElementById('bbd-stat-priced');
+  const bbdStatPending = document.getElementById('bbd-stat-pending');
+  const bbdStatusBadge = document.getElementById('bbd-status-badge');
+  const bbdStatusText = document.getElementById('bbd-status-text');
+  const btnBbdStart = document.getElementById('btn-bbd-start');
+  const btnBbdForce = document.getElementById('btn-bbd-force');
+  const btnBbdStop = document.getElementById('btn-bbd-stop');
+  const btnBbdRefresh = document.getElementById('btn-bbd-refresh');
+  const bbdProgressWrap = document.getElementById('bbd-progress-wrap');
+  const bbdProgressBar = document.getElementById('bbd-progress-bar');
+  const bbdLogPanel = document.getElementById('bbd-log-panel');
+  const bbdLog = document.getElementById('bbd-log');
+  const bbdCounterLabel = document.getElementById('bbd-counter-label');
+
+  async function loadBbdStats() {
+    if (bbdStatusText) bbdStatusText.textContent = 'Refreshing Google Sheet data…';
+    try {
+      const res = await fetch('/api/bbd-sheet/stats', { credentials: 'same-origin' });
+      if (!res.ok) throw new Error('Failed to load sheet stats');
+      const data = await res.json();
+      const st = data.stats || {};
+      if (bbdStatTotal) bbdStatTotal.textContent = st.total != null ? st.total.toLocaleString() : '—';
+      if (bbdStatCol) bbdStatCol.textContent = (st.colLetter || 'M') + ' (' + (st.headerLabel || 'Today') + ')';
+      if (bbdStatPriced) bbdStatPriced.textContent = st.priced != null ? st.priced.toLocaleString() : '—';
+      if (bbdStatPending) bbdStatPending.textContent = st.pending != null ? st.pending.toLocaleString() : '—';
+      if (bbdStatusText) {
+        bbdStatusText.textContent = 'Sheet synced: ' + st.pending + ' items pending today';
+        bbdStatusText.style.color = '#0f766e';
+      }
+    } catch (err) {
+      if (bbdStatusText) {
+        bbdStatusText.textContent = 'Could not load stats: ' + err.message;
+        bbdStatusText.style.color = '#dc2626';
+      }
+    }
+  }
+
+  function appendBbdLogs(logs) {
+    if (!logs || !logs.length || !bbdLog) return;
+    if (bbdLog.textContent.indexOf('Waiting') === 0) bbdLog.textContent = '';
+    for (const row of logs) {
+      bbdAfterLog = Math.max(bbdAfterLog, Number(row.id));
+      const line = document.createElement('div');
+      line.style.color = row.level === 'warn' ? '#f59e0b' : row.level === 'error' ? '#ef4444' : '#10b981';
+      line.textContent = '[' + (row.level || 'info').toUpperCase() + '] ' + row.message;
+      bbdLog.appendChild(line);
+    }
+    bbdLog.scrollTop = bbdLog.scrollHeight;
+  }
+
+  async function pollBbdJob() {
+    if (!bbdJobId) return;
+    try {
+      const res = await fetch('/api/bbd-sheet/jobs/' + bbdJobId + '?after=' + bbdAfterLog, { credentials: 'same-origin' });
+      if (!res.ok) {
+        bbdPollTimer = setTimeout(pollBbdJob, 2500);
+        return;
+      }
+      const data = await res.json();
+      const status = data.status || 'running';
+      const processed = data.processed || 0;
+      const total = data.total || 0;
+      const ok = data.ok_count || 0;
+      const fail = data.fail_count || 0;
+
+      if (bbdStatusBadge) {
+        bbdStatusBadge.textContent = status.toUpperCase();
+        bbdStatusBadge.className = 'badge ' + status;
+      }
+      if (bbdStatusText) {
+        bbdStatusText.textContent = 'Scraping BBD Sheet: ' + processed + '/' + total + ' (ok=' + ok + ' fail=' + fail + ')';
+      }
+      if (bbdCounterLabel) {
+        bbdCounterLabel.textContent = processed + ' / ' + total + ' (' + ok + ' ok · ' + fail + ' fail)';
+      }
+
+      const pct = total > 0 ? Math.min(100, Math.round((processed / total) * 100)) : 0;
+      if (bbdProgressBar) bbdProgressBar.style.width = pct + '%';
+      appendBbdLogs(data.logs || []);
+
+      const isDone = ['success', 'partial', 'failed', 'cancelled'].indexOf(status) >= 0;
+      if (btnBbdStart) btnBbdStart.disabled = !isDone;
+      if (btnBbdForce) btnBbdForce.disabled = !isDone;
+      if (btnBbdStop) btnBbdStop.disabled = isDone;
+
+      if (!isDone) {
+        bbdPollTimer = setTimeout(pollBbdJob, 2000);
+      } else {
+        if (bbdStatusText) {
+          bbdStatusText.textContent = 'Finished (' + status + '): ' + ok + ' updated in Google Sheet';
+        }
+        loadBbdStats();
+      }
+    } catch (_) {
+      bbdPollTimer = setTimeout(pollBbdJob, 3000);
+    }
+  }
+
+  async function startBbdScrape(force) {
+    if (force && !confirm('Force re-scrape ALL products in BBD sheet for today?')) return;
+    if (btnBbdStart) btnBbdStart.disabled = true;
+    if (btnBbdForce) btnBbdForce.disabled = true;
+    if (btnBbdStop) btnBbdStop.disabled = false;
+    if (bbdStatusText) bbdStatusText.textContent = 'Starting BBD Sheet scraper (3 workers, 2s pause)…';
+    if (bbdProgressWrap) bbdProgressWrap.style.display = 'block';
+    if (bbdLogPanel) bbdLogPanel.style.display = 'block';
+    if (bbdLog) bbdLog.textContent = 'Connecting to Google Sheet…';
+    if (bbdProgressBar) bbdProgressBar.style.width = '0%';
+    bbdAfterLog = 0;
+
+    try {
+      const res = await fetch('/api/bbd-sheet/scrape', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({ force, workers: 3 }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        alert(data.error || 'Failed to start BBD scrape');
+        if (btnBbdStart) btnBbdStart.disabled = false;
+        if (btnBbdForce) btnBbdForce.disabled = false;
+        if (btnBbdStop) btnBbdStop.disabled = true;
+        if (bbdStatusText) bbdStatusText.textContent = data.error || 'Failed';
+        return;
+      }
+      bbdJobId = data.jobId;
+      if (bbdStatusBadge) {
+        bbdStatusBadge.textContent = 'RUNNING';
+        bbdStatusBadge.className = 'badge running';
+      }
+      pollBbdJob();
+    } catch (err) {
+      alert('Error: ' + err.message);
+      if (btnBbdStart) btnBbdStart.disabled = false;
+      if (btnBbdForce) btnBbdForce.disabled = false;
+      if (btnBbdStop) btnBbdStop.disabled = true;
+    }
+  }
+
+  btnBbdStart?.addEventListener('click', () => startBbdScrape(false));
+  btnBbdForce?.addEventListener('click', () => startBbdScrape(true));
+  btnBbdRefresh?.addEventListener('click', loadBbdStats);
+  btnBbdStop?.addEventListener('click', async () => {
+    if (!confirm('Stop BBD sheet price scraper?')) return;
+    await fetch('/api/bbd-sheet/stop', { method: 'POST', credentials: 'same-origin' });
+    if (bbdStatusText) bbdStatusText.textContent = 'Stopping job…';
+  });
+
+  // Check initial active BBD job if any
+  fetch('/api/bbd-sheet/status', { credentials: 'same-origin' })
+    .then((r) => r.json())
+    .then((d) => {
+      if (d.activeJob) {
+        bbdJobId = d.activeJob.id;
+        if (bbdProgressWrap) bbdProgressWrap.style.display = 'block';
+        if (bbdLogPanel) bbdLogPanel.style.display = 'block';
+        if (btnBbdStart) btnBbdStart.disabled = true;
+        if (btnBbdForce) btnBbdForce.disabled = true;
+        if (btnBbdStop) btnBbdStop.disabled = false;
+        pollBbdJob();
+      }
+    })
+    .catch(() => {});
+
+  loadBbdStats();
+
+  async function poll() {
+    if (!jobId) return;
+    try {
+      const res = await fetch('/api/price-jobs/' + jobId + '?after=' + afterLog, { credentials: 'same-origin' });
+      if (!res.ok) {
+        setTimeout(poll, 3000);
+        return;
+      }
+      const data = await res.json();
+      statusEl.textContent = 'Job #' + data.id + ' · ' + data.status + ' · ' + (data.processed || 0) + '/' + (data.total || 0)
+        + ' (ok=' + (data.ok_count || 0) + ' fail=' + (data.fail_count || 0) + ')';
+      appendLogs(data.logs || []);
+      if (data.status === 'awaiting_otp') {
+        showOtp(true);
+      } else if (data.status === 'running' || data.status === 'queued') {
+        /* keep panel if we just submitted; hide after login confirmed in logs */
+        if (/Logged in|verifying Flipkart/i.test(logEl.textContent) && data.status === 'running') {
+          showOtp(false);
+        }
+      } else {
+        showOtp(false);
+      }
+      const done = ['success','partial','failed','cancelled'].indexOf(data.status) >= 0;
+      btnStart.disabled = !done;
+      if (btnForce) btnForce.disabled = !done;
+      btnStop.disabled = done;
+      if (!done) setTimeout(poll, 2000);
+      else setTimeout(() => location.reload(), 1500);
+    } catch (_) {
+      setTimeout(poll, 3000);
+    }
+  }
+
+  async function startPrice(force) {
+    if (force && !confirm('Force re-scrape ALL listings for today? This is slow.')) return;
+    btnStart.disabled = true;
+    if (btnForce) btnForce.disabled = true;
+    const url = force ? '/api/price-scrape?force=1' : '/api/price-scrape';
+    const res = await fetch(url, { method: 'POST', credentials: 'same-origin' });
+    const data = await res.json();
+    if (!res.ok) {
+      alert(data.error || 'Failed');
+      btnStart.disabled = false;
+      if (btnForce) btnForce.disabled = false;
+      return;
+    }
+    jobId = data.jobId;
+    afterLog = 0;
+    logEl.textContent = '';
+    btnStop.disabled = false;
+    showOtp(false);
+    poll();
+    previewTick();
+  }
+
+  async function submitOtp() {
+    const code = (otpInput.value || '').trim();
+    if (!jobId || !code) {
+      otpMsg.textContent = 'Enter OTP first';
+      return;
+    }
+    otpMsg.textContent = 'Sending…';
+    const res = await fetch('/api/otp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      body: JSON.stringify({ jobId: jobId, code: code }),
+    });
+    const data = await res.json().catch(() => ({}));
+    otpMsg.textContent = res.ok ? 'OTP submitted — waiting for login…' : (data.error || 'Failed');
+    if (res.ok) otpInput.value = '';
+  }
+
+  btnStart.addEventListener('click', () => startPrice(false));
+  btnForce?.addEventListener('click', () => startPrice(true));
+
+  btnStop.addEventListener('click', async () => {
+    if (!confirm('Stop price scrape?')) return;
+    await fetch('/api/price-scrape/stop', { method: 'POST', credentials: 'same-origin' });
+  });
+
+  document.getElementById('btn-sync').addEventListener('click', async () => {
+    const res = await fetch('/api/unique-listings/sync', { method: 'POST', credentials: 'same-origin' });
+    const data = await res.json();
+    if (!res.ok) alert(data.error || 'Sync failed');
+    else { alert('Unique listings: ' + data.unique); location.reload(); }
+  });
+
+  document.getElementById('otp-submit').addEventListener('click', submitOtp);
+  const btnOtpSkip = document.getElementById('otp-skip');
+  if (btnOtpSkip) {
+    btnOtpSkip.addEventListener('click', async () => {
+      if (!jobId) return;
+      otpMsg.textContent = 'Skipping login…';
+      try {
+        await fetch('/api/price-scrape/skip-login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'same-origin',
+          body: JSON.stringify({ jobId: jobId }),
+        });
+        showOtp(false);
+      } catch (_) {}
+    });
+  }
+  otpInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') submitOtp();
+  });
+
+  if (jobId) {
+    poll();
+    previewTick();
+  }
+  <% if (activePriceJob && activePriceJob.status === 'awaiting_otp') { %>
+  showOtp(true);
+  <% } %>
+})();
+</script>
+
+<%- include('partials/footer') %>

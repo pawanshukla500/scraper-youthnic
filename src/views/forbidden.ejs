@@ -1,0 +1,9 @@
+<%- include('partials/header') %>
+
+<section class="panel">
+  <h1>Access denied</h1>
+  <p class="lead"><%= typeof message !== 'undefined' ? message : 'You do not have permission to view this page.' %></p>
+  <p><a class="btn" href="/">Back to dashboard</a></p>
+</section>
+
+<%- include('partials/footer') %>

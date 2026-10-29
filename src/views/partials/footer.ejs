@@ -1,0 +1,420 @@
+</div>
+
+<!-- Global Toast Container -->
+<div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+<!-- Global Operational Info Modal -->
+<div id="global-info-modal" class="modal-backdrop" aria-hidden="true">
+  <div class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="global-info-title">
+    <div class="modal-header">
+      <div style="display:flex;align-items:center;gap:0.65rem">
+        <span class="modal-info-badge">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="10"></circle>
+            <line x1="12" y1="16" x2="12" y2="12"></line>
+            <line x1="12" y1="8" x2="12.01" y2="8"></line>
+          </svg>
+        </span>
+        <div>
+          <h3 id="global-info-title" style="margin:0;font-size:1.1rem;font-weight:700">Operational Guidelines</h3>
+          <span id="global-info-subtitle" style="font-size:0.75rem;color:var(--muted)">System specifications & runbook</span>
+        </div>
+      </div>
+      <button type="button" class="btn ghost" id="btn-close-global-info" aria-label="Close dialog" style="padding:0.35rem 0.55rem;font-size:1.1rem;border-radius:8px">✕</button>
+    </div>
+    <div class="modal-body" id="global-info-body">
+      <!-- Injected by trigger -->
+    </div>
+    <div class="modal-footer">
+      <button type="button" class="btn" id="btn-dismiss-global-info">Got it</button>
+    </div>
+  </div>
+</div>
+
+<script>
+(function () {
+  /* =========================================================================
+     1. Password Visibility Toggle (Works on Login, Register, Reset forms)
+     ========================================================================= */
+  document.querySelectorAll('.btn-password-toggle').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var wrap = btn.closest('.form-input-box') || btn.closest('.form-input-wrap');
+      if (!wrap) return;
+      var input = wrap.querySelector('input');
+      if (!input) return;
+
+      var isPassword = input.type === 'password';
+      input.type = isPassword ? 'text' : 'password';
+
+      var eyeOpen = btn.querySelector('.eye-open');
+      var eyeClosed = btn.querySelector('.eye-closed');
+
+      if (eyeOpen && eyeClosed) {
+        eyeOpen.style.display = isPassword ? 'none' : 'inline';
+        eyeClosed.style.display = isPassword ? 'inline' : 'none';
+      }
+
+      btn.setAttribute('aria-label', isPassword ? 'Hide password' : 'Show password');
+    });
+  });
+
+  /* =========================================================================
+     2. Auth Form Submit Feedback (Loading spinner & double-submit guard)
+     ========================================================================= */
+  var authForms = ['#login-form', '#register-form', '#forgot-form', '#reset-form'];
+  authForms.forEach(function (selector) {
+    var form = document.querySelector(selector);
+    if (!form) return;
+
+    form.addEventListener('submit', function () {
+      var btn = form.querySelector('.btn-auth-submit');
+      if (!btn || btn.disabled) return;
+
+      var txt = btn.querySelector('.btn-text');
+      var arrow = btn.querySelector('.btn-arrow');
+      var spinner = btn.querySelector('.btn-spinner');
+
+      if (txt) {
+        if (selector === '#login-form') txt.textContent = 'Verifying credentials…';
+        else if (selector === '#register-form') txt.textContent = 'Creating account…';
+        else if (selector === '#forgot-form') txt.textContent = 'Sending reset email…';
+        else txt.textContent = 'Updating password…';
+      }
+      if (arrow) arrow.style.display = 'none';
+      if (spinner) spinner.style.display = 'inline-block';
+
+      btn.disabled = true;
+      btn.style.opacity = '0.85';
+      btn.style.cursor = 'wait';
+
+      // Re-enable after 15 seconds in case of slow network timeout
+      setTimeout(function () {
+        btn.disabled = false;
+        btn.style.opacity = '1';
+        btn.style.cursor = 'pointer';
+        if (arrow) arrow.style.display = 'inline';
+        if (spinner) spinner.style.display = 'none';
+        if (txt) txt.textContent = 'Retry Submit';
+      }, 15000);
+    });
+  });
+
+  /* =========================================================================
+     3. Global Toast Notifications
+     ========================================================================= */
+  window.showToast = function (message, type) {
+    var container = document.getElementById('toast-container');
+    if (!container) return;
+
+    var toast = document.createElement('div');
+    toast.className = 'toast ' + (type || 'info');
+    toast.setAttribute('role', 'status');
+    toast.innerHTML = '<span>' + message + '</span>';
+
+    container.appendChild(toast);
+
+    setTimeout(function () {
+      toast.classList.add('fade-out');
+      setTimeout(function () {
+        if (toast.parentNode) toast.parentNode.removeChild(toast);
+      }, 300);
+    }, 4000);
+  };
+
+  /* =========================================================================
+     4. Theme Toggle & Sync
+     ========================================================================= */
+  var themeToggleBtn = document.getElementById('btn-theme-toggle');
+  if (themeToggleBtn) {
+    function updateThemeIcon() {
+      var isDark = document.documentElement.getAttribute('data-theme') === 'dark';
+      var sun = themeToggleBtn.querySelector('.ico-sun');
+      var moon = themeToggleBtn.querySelector('.ico-moon');
+      if (sun) sun.style.display = isDark ? 'inline-block' : 'none';
+      if (moon) moon.style.display = isDark ? 'none' : 'inline-block';
+    }
+    updateThemeIcon();
+
+    themeToggleBtn.addEventListener('click', function () {
+      var current = document.documentElement.getAttribute('data-theme');
+      var nxt = current === 'dark' ? 'light' : 'dark';
+      if (nxt === 'dark') {
+        document.documentElement.setAttribute('data-theme', 'dark');
+      } else {
+        document.documentElement.removeAttribute('data-theme');
+      }
+      try { localStorage.setItem('theme', nxt); } catch (e) {}
+      updateThemeIcon();
+    });
+  }
+
+  /* =========================================================================
+     5. Authenticated App Layout (Sidebar collapse & Accordion persistence)
+     ========================================================================= */
+  var btnSidebar = document.getElementById('btn-sidebar');
+  var backdrop = document.getElementById('sidebar-backdrop');
+  var body = document.body;
+  var COLLAPSE_KEY = 'scraper_sidebar_collapsed';
+  var OPEN_KEY = 'scraper_nav_open';
+
+  function isMobile() { return window.matchMedia('(max-width: 900px)').matches; }
+
+  function readOpenMap() {
+    try { return JSON.parse(localStorage.getItem(OPEN_KEY) || '{}') || {}; }
+    catch (e) { return {}; }
+  }
+
+  function writeOpenMap(map) {
+    try { localStorage.setItem(OPEN_KEY, JSON.stringify(map)); }
+    catch (e) {}
+  }
+
+  try {
+    if (localStorage.getItem(COLLAPSE_KEY) === '1' && !isMobile()) {
+      body.classList.add('sidebar-collapsed');
+    }
+  } catch (e) {}
+
+  var openMap = readOpenMap();
+  document.querySelectorAll('[data-nav-group]').forEach(function (group) {
+    var id = group.getAttribute('data-nav-group');
+    if (group.classList.contains('disabled')) return;
+    if (group.classList.contains('open')) return;
+    if (openMap[id]) {
+      group.classList.add('open');
+      var toggle = group.querySelector('[data-nav-toggle]');
+      if (toggle) toggle.classList.add('open');
+    }
+  });
+
+  document.querySelectorAll('[data-nav-toggle]').forEach(function (toggle) {
+    toggle.addEventListener('click', function () {
+      if (toggle.disabled) return;
+      var group = toggle.closest('[data-nav-group]');
+      if (!group || group.classList.contains('disabled')) return;
+      var willOpen = !group.classList.contains('open');
+      group.classList.toggle('open', willOpen);
+      toggle.classList.toggle('open', willOpen);
+      var id = group.getAttribute('data-nav-group');
+      var map = readOpenMap();
+      if (willOpen) map[id] = 1;
+      else delete map[id];
+      writeOpenMap(map);
+    });
+  });
+
+  if (btnSidebar) {
+    btnSidebar.addEventListener('click', function () {
+      if (isMobile()) {
+        body.classList.toggle('sidebar-open');
+        return;
+      }
+      body.classList.toggle('sidebar-collapsed');
+      try {
+        localStorage.setItem(COLLAPSE_KEY, body.classList.contains('sidebar-collapsed') ? '1' : '0');
+      } catch (e) {}
+    });
+  }
+
+  if (backdrop) {
+    backdrop.addEventListener('click', function () {
+      body.classList.remove('sidebar-open');
+    });
+  }
+
+  /* =========================================================================
+     6. Global Top Loading Bar (Trickle, Completion & Interceptors)
+     ========================================================================= */
+  var loadingBarContainer = document.getElementById('global-loading-bar');
+  var loadingBarProgress = document.getElementById('global-loading-progress');
+  var loadingTimer = null;
+  var currentProgress = 0;
+  var activeAjaxCount = 0;
+
+  var LoadingBar = {
+    start: function () {
+      if (!loadingBarContainer || !loadingBarProgress) return;
+      loadingBarContainer.classList.add('active');
+      if (currentProgress === 0) {
+        currentProgress = 16;
+        loadingBarProgress.style.width = currentProgress + '%';
+        loadingBarContainer.setAttribute('aria-valuenow', currentProgress);
+      }
+      clearInterval(loadingTimer);
+      loadingTimer = setInterval(function () {
+        if (currentProgress < 85) {
+          var step = Math.max(1, (88 - currentProgress) * 0.12);
+          currentProgress = Math.min(88, currentProgress + step);
+          loadingBarProgress.style.width = currentProgress + '%';
+          loadingBarContainer.setAttribute('aria-valuenow', Math.round(currentProgress));
+        }
+      }, 220);
+    },
+    set: function (pct) {
+      if (!loadingBarContainer || !loadingBarProgress) return;
+      loadingBarContainer.classList.add('active');
+      currentProgress = Math.max(0, Math.min(100, pct));
+      loadingBarProgress.style.width = currentProgress + '%';
+      loadingBarContainer.setAttribute('aria-valuenow', Math.round(currentProgress));
+    },
+    done: function () {
+      if (!loadingBarContainer || !loadingBarProgress) return;
+      clearInterval(loadingTimer);
+      currentProgress = 100;
+      loadingBarProgress.style.width = '100%';
+      loadingBarContainer.setAttribute('aria-valuenow', 100);
+      setTimeout(function () {
+        loadingBarContainer.classList.remove('active');
+        setTimeout(function () {
+          currentProgress = 0;
+          loadingBarProgress.style.width = '0%';
+          loadingBarContainer.setAttribute('aria-valuenow', 0);
+        }, 250);
+      }, 200);
+    }
+  };
+  window.LoadingBar = LoadingBar;
+  window.startLoading = LoadingBar.start;
+  window.stopLoading = LoadingBar.done;
+  window.setLoadingProgress = LoadingBar.set;
+
+  // Intercept all internal navigation link clicks
+  document.addEventListener('click', function (e) {
+    var link = e.target.closest('a');
+    if (!link) return;
+    var href = link.getAttribute('href');
+    if (!href || href.startsWith('#') || href.startsWith('javascript:') || link.target === '_blank' || link.hasAttribute('download')) {
+      return;
+    }
+    // Skip if modified click (Ctrl/Cmd/Shift/Alt)
+    if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+
+    try {
+      var url = new URL(href, window.location.origin);
+      if (url.origin === window.location.origin && url.pathname !== window.location.pathname) {
+        LoadingBar.start();
+      }
+    } catch (_) {}
+  }, true);
+
+  // Intercept all form submissions
+  document.addEventListener('submit', function (e) {
+    var form = e.target;
+    if (form && !form.target) {
+      LoadingBar.start();
+    }
+  }, true);
+
+  // Intercept window.fetch for live AJAX operations
+  if (window.fetch) {
+    var origFetch = window.fetch;
+    window.fetch = function () {
+      activeAjaxCount++;
+      LoadingBar.start();
+      return origFetch.apply(this, arguments)
+        .then(function (res) {
+          activeAjaxCount = Math.max(0, activeAjaxCount - 1);
+          if (activeAjaxCount === 0) LoadingBar.done();
+          return res;
+        })
+        .catch(function (err) {
+          activeAjaxCount = Math.max(0, activeAjaxCount - 1);
+          if (activeAjaxCount === 0) LoadingBar.done();
+          throw err;
+        });
+    };
+  }
+
+  window.addEventListener('beforeunload', function () {
+    LoadingBar.start();
+  });
+
+  /* =========================================================================
+     6.5. Global Info Modal Engine (Interactive popover for runbooks & specs)
+     ========================================================================= */
+  var infoModal = document.getElementById('global-info-modal');
+  var infoTitle = document.getElementById('global-info-title');
+  var infoSub = document.getElementById('global-info-subtitle');
+  var infoBody = document.getElementById('global-info-body');
+  var btnCloseModal = document.getElementById('btn-close-global-info');
+  var btnDismissModal = document.getElementById('btn-dismiss-global-info');
+
+  function openInfoModal(title, subtitle, contentHtml) {
+    if (!infoModal) return;
+    if (infoTitle) infoTitle.textContent = title || 'Operational Guidelines';
+    if (infoSub) infoSub.textContent = subtitle || 'System specifications & runbook';
+    if (infoBody) infoBody.innerHTML = contentHtml || '';
+    infoModal.classList.add('open');
+    infoModal.setAttribute('aria-hidden', 'false');
+    document.body.style.overflow = 'hidden';
+  }
+
+  function closeInfoModal() {
+    if (!infoModal) return;
+    infoModal.classList.remove('open');
+    infoModal.setAttribute('aria-hidden', 'true');
+    document.body.style.overflow = '';
+  }
+
+  window.openInfoModal = openInfoModal;
+  window.closeInfoModal = closeInfoModal;
+
+  if (btnCloseModal) btnCloseModal.addEventListener('click', closeInfoModal);
+  if (btnDismissModal) btnDismissModal.addEventListener('click', closeInfoModal);
+  if (infoModal) {
+    infoModal.addEventListener('click', function (e) {
+      if (e.target === infoModal) closeInfoModal();
+    });
+  }
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && infoModal && infoModal.classList.contains('open')) {
+      closeInfoModal();
+    }
+  });
+
+  document.addEventListener('click', function (e) {
+    var trigger = e.target.closest('.btn-info-trigger');
+    if (!trigger) return;
+    e.preventDefault();
+    var targetId = trigger.getAttribute('data-info-target');
+    var targetEl = targetId ? document.querySelector(targetId) : null;
+    var title = trigger.getAttribute('data-info-title') || (targetEl && targetEl.getAttribute('data-title')) || 'Information';
+    var subtitle = trigger.getAttribute('data-info-sub') || (targetEl && targetEl.getAttribute('data-sub')) || '';
+    var contentHtml = targetEl ? targetEl.innerHTML : (trigger.getAttribute('data-info-content') || '');
+    openInfoModal(title, subtitle, contentHtml);
+  });
+
+  /* =========================================================================
+     7. Tactile Material Ripple Effect for All Buttons, Tabs & Interactive Items
+     ========================================================================= */
+  var RIPPLE_SELECTORS = '.btn, .btn-auth-submit, .tab-item, .nav-link, .nav-toggle, .access-chip, .theme-toggle, .hamburger, .module-card, .btn-password-toggle';
+  document.addEventListener('pointerdown', function (e) {
+    if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    
+    var el = e.target.closest(RIPPLE_SELECTORS);
+    if (!el || el.disabled || el.classList.contains('disabled')) return;
+
+    var rect = el.getBoundingClientRect();
+    var size = Math.max(rect.width, rect.height) * 1.5;
+    var x = e.clientX - rect.left - size / 2;
+    var y = e.clientY - rect.top - size / 2;
+
+    el.classList.add('ripple-target');
+
+    var wave = document.createElement('span');
+    wave.className = 'ripple-wave';
+    wave.style.width = size + 'px';
+    wave.style.height = size + 'px';
+    wave.style.left = x + 'px';
+    wave.style.top = y + 'px';
+
+    el.appendChild(wave);
+
+    setTimeout(function () {
+      if (wave.parentNode) wave.parentNode.removeChild(wave);
+    }, 550);
+  }, { passive: true });
+})();
+</script>
+</body>
+</html>

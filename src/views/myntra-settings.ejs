@@ -1,0 +1,116 @@
+<%- include('partials/header') %>
+
+<section class="panel">
+  <%- include('partials/tabs-myntra', { activeTab: 'settings' }) %>
+  <h1>Myntra category URLs</h1>
+  <p class="lead">
+    Add or edit Myntra listing URLs here. The scraper will use enabled categories for daily auto scraping,
+    and you can select any subset from the scrape page.
+  </p>
+
+  <% if (notice) { %><p style="color:var(--ok);font-weight:600"><%= notice %></p><% } %>
+  <% if (error) { %><p style="color:var(--err);font-weight:600"><%= error %></p><% } %>
+
+  <div class="stats" style="margin-bottom:1rem">
+    <div class="stat"><div class="n"><%= categories.length %></div><div class="l">Configured</div></div>
+    <div class="stat"><div class="n"><%= categories.filter(function(c){ return c.enabled; }).length %></div><div class="l">Enabled</div></div>
+    <div class="stat"><div class="n" style="font-size:1rem"><%= cronExpr %></div><div class="l">Daily cron</div></div>
+    <div class="stat"><div class="n"><%= retentionDays %></div><div class="l">Retention days</div></div>
+  </div>
+
+  <p class="muted">
+    Weekly report To: <span class="mono"><%= weeklyTo %></span>
+    · CC: <span class="mono"><%= weeklyCc %></span>.
+    Change recipients in VPS <code>.env</code> with <code>MYNTRA_WEEKLY_REPORT_TO</code> and <code>MYNTRA_WEEKLY_REPORT_CC</code>.
+  </p>
+</section>
+
+<section class="panel">
+  <h2 style="margin:0 0 0.75rem;font-size:1.05rem">Existing categories</h2>
+  <form method="post" action="/myntra/settings" style="display:grid;gap:1rem">
+    <% categories.forEach(function(c) { %>
+      <div style="border:1px solid var(--border);border-radius:10px;padding:1rem;display:grid;gap:0.65rem">
+        <div style="display:flex;gap:1rem;flex-wrap:wrap;align-items:center;justify-content:space-between">
+          <strong class="mono"><%= c.id %></strong>
+          <label style="display:flex;gap:0.4rem;align-items:center;font-weight:500">
+            <input type="checkbox" name="enabled_<%= c.id %>" value="1" <%= c.enabled ? 'checked' : '' %> />
+            Enabled
+          </label>
+        </div>
+        <div style="display:grid;grid-template-columns:minmax(180px,1fr) 100px 130px 120px 100px;gap:0.65rem">
+          <label>
+            Label
+            <input type="text" name="label_<%= c.id %>" value="<%= c.label %>" required style="width:100%;padding:0.5rem;margin-top:0.25rem" />
+          </label>
+          <label>
+            Pages
+            <input type="number" name="max_pages_<%= c.id %>" min="1" max="10" value="<%= c.max_pages %>" required style="width:100%;padding:0.5rem;margin-top:0.25rem" />
+          </label>
+          <label>
+            Max products
+            <input type="number" name="max_products_<%= c.id %>" min="1" max="500" value="<%= c.max_products %>" required style="width:100%;padding:0.5rem;margin-top:0.25rem" />
+          </label>
+          <label>
+            Delay ms
+            <input type="number" name="delay_ms_<%= c.id %>" min="1000" step="100" value="<%= c.delay_ms %>" required style="width:100%;padding:0.5rem;margin-top:0.25rem" />
+          </label>
+          <label>
+            Sort
+            <input type="number" name="sort_order_<%= c.id %>" value="<%= c.sort_order %>" style="width:100%;padding:0.5rem;margin-top:0.25rem" />
+          </label>
+        </div>
+        <label>
+          Myntra listing URL
+          <input type="url" name="url_<%= c.id %>" required value="<%= c.listing_url %>"
+                 style="width:100%;padding:0.5rem;margin-top:0.25rem;font-family:var(--mono);font-size:0.85rem" />
+        </label>
+        <p class="muted" style="margin:0;font-size:0.8rem">
+          <a href="<%= c.listing_url %>" target="_blank" rel="noopener">Open current link</a>
+          · Last updated: <%= fmtDate ? fmtDate(c.updated_at) : c.updated_at %>
+        </p>
+      </div>
+    <% }) %>
+    <button class="btn" type="submit" style="max-width:220px">Save Myntra categories</button>
+  </form>
+</section>
+
+<section class="panel">
+  <h2 style="margin:0 0 0.75rem;font-size:1.05rem">Add new Myntra category</h2>
+  <p class="muted" style="margin-top:0">
+    Example: paste a future Myntra listing/search URL, give it a clear name, and it becomes selectable immediately.
+  </p>
+  <form method="post" action="/myntra/settings/add" style="display:grid;gap:0.75rem;max-width:760px">
+    <label>
+      ID (optional slug)
+      <input type="text" name="id" pattern="[a-z0-9\\-]{2,72}" placeholder="ethnic-dresses"
+        style="width:100%;padding:0.5rem;margin-top:0.25rem;font-family:var(--mono)" />
+    </label>
+    <label>
+      Label
+      <input type="text" name="label" required placeholder="Ethnic Dresses"
+        style="width:100%;padding:0.5rem;margin-top:0.25rem" />
+    </label>
+    <label>
+      Myntra listing URL
+      <input type="url" name="listing_url" required placeholder="https://www.myntra.com/kurtas-for-woman?sort=popularity"
+        style="width:100%;padding:0.5rem;margin-top:0.25rem;font-family:var(--mono);font-size:0.85rem" />
+    </label>
+    <div style="display:grid;grid-template-columns:repeat(3,140px);gap:0.65rem">
+      <label>
+        Pages
+        <input type="number" name="max_pages" min="1" max="10" value="10" style="width:100%;padding:0.5rem;margin-top:0.25rem" />
+      </label>
+      <label>
+        Max products
+        <input type="number" name="max_products" min="1" max="500" value="500" style="width:100%;padding:0.5rem;margin-top:0.25rem" />
+      </label>
+      <label>
+        Delay ms
+        <input type="number" name="delay_ms" min="1000" step="100" value="1000" style="width:100%;padding:0.5rem;margin-top:0.25rem" />
+      </label>
+    </div>
+    <button class="btn" type="submit" style="max-width:220px">Add category</button>
+  </form>
+</section>
+
+<%- include('partials/footer') %>

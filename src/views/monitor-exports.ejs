@@ -1,0 +1,28 @@
+<%- include('partials/header') %>
+
+<section class="panel">
+  <h1>Data export</h1>
+  <p class="lead">Download Excel reports from existing scrape data.</p>
+</section>
+
+<%- include('partials/tabs-monitor', { activeTab: 'exports' }) %>
+
+<section class="panel">
+  <h2 style="margin:0 0 0.75rem;font-size:1.05rem">Offers &amp; listings</h2>
+  <div class="toolbar" style="margin-top:0">
+    <a class="btn" href="/api/export/listings.xlsx">Today's listings XLSX</a>
+    <a class="btn ghost" href="/api/export/listings.xlsx?new=1">New listings only XLSX</a>
+  </div>
+</section>
+
+<section class="panel">
+  <h2 style="margin:0 0 0.75rem;font-size:1.05rem">Selling prices</h2>
+  <form method="get" action="/api/export/selling-prices.xlsx" style="display:flex;gap:0.75rem;flex-wrap:wrap;align-items:end">
+    <label>From<br /><input type="date" name="from" value="<%= fromDefault %>" /></label>
+    <label>To<br /><input type="date" name="to" value="<%= toDefault %>" /></label>
+    <button class="btn" type="submit">Download price range</button>
+  </form>
+  <p class="muted" style="margin-top:0.75rem">One column per date · Listing ID · FSN · SKU</p>
+</section>
+
+<%- include('partials/footer') %>

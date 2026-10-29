@@ -1,0 +1,198 @@
+<%- include('partials/header') %>
+
+<section class="panel">
+  <%- include('partials/tabs-myntra', { activeTab: 'reports' }) %>
+  <h1>Myntra product movement reports</h1>
+  <p class="lead">
+    Daily Myntra PDP data from Hostinger PostgreSQL, with product-code movement analysis:
+    rank improved/reduced, price changes, ratings, new products, missing products, images and complete product details.
+  </p>
+
+  <div class="stats" style="margin-bottom:1rem">
+    <div class="stat"><div class="n"><%= summary.currentProducts || 0 %></div><div class="l">Products today</div></div>
+    <div class="stat"><div class="n"><%= summary.rankImproved || 0 %></div><div class="l">Rank improved</div></div>
+    <div class="stat"><div class="n"><%= summary.rankReduced || 0 %></div><div class="l">Rank reduced</div></div>
+    <div class="stat"><div class="n"><%= summary.newProducts || 0 %></div><div class="l">New products</div></div>
+    <div class="stat"><div class="n"><%= summary.priceReduced || 0 %></div><div class="l">Price reduced</div></div>
+    <div class="stat"><div class="n"><%= summary.priceIncreased || 0 %></div><div class="l">Price increased</div></div>
+  </div>
+
+  <form method="get" action="/myntra/reports" style="display:flex;gap:0.6rem;flex-wrap:wrap;align-items:end">
+    <label>
+      Date<br />
+      <input type="date" name="date" value="<%= date %>" />
+    </label>
+    <label>
+      Category<br />
+      <select name="category">
+        <option value="">All categories</option>
+        <% categories.forEach(function(c) { %>
+          <option value="<%= c.id %>" <%= categoryId === c.id ? 'selected' : '' %>><%= c.label %></option>
+        <% }) %>
+      </select>
+    </label>
+    <label style="min-width:260px;flex:1">
+      Search brand, product, code, seller
+      <input type="search" name="search" value="<%= search %>" placeholder="Sangria, K V S FAB, 39187946…" style="width:100%;padding:0.55rem;margin-top:0.25rem" />
+    </label>
+    <button class="btn" type="submit">Apply</button>
+    <a class="btn ghost" href="/myntra/reports">Clear</a>
+    <a class="btn ghost"
+       href="/api/export/myntra-report.xlsx?date=<%= encodeURIComponent(date) %><%= categoryId ? ('&category=' + encodeURIComponent(categoryId)) : '' %>">
+      Download Excel
+    </a>
+    <a class="btn ghost" href="/myntra/scrape">Run scrape</a>
+  </form>
+  <p class="muted" style="margin-bottom:0">
+    Showing <strong><%= date %></strong>
+    <% if (summary.previousDate) { %> compared with <strong><%= summary.previousDate %></strong><% } else { %> (previous scrape not available yet)<% } %>.
+  </p>
+</section>
+
+<section class="panel">
+  <h2 style="margin:0 0 0.75rem;font-size:1.05rem">Movement summary</h2>
+  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:0.8rem">
+    <div>
+      <h3 style="font-size:0.95rem;margin:0 0 0.4rem">Top rank improved</h3>
+      <% (analysis.rankImproved || []).slice(0, 8).forEach(function(r) { %>
+        <div style="border-bottom:1px solid var(--border);padding:0.35rem 0">
+          <span class="mono"><%= r.product_code %></span> · <%= r.brand || '—' %>
+          <div class="muted">#<%= r.rank_previous %> → #<%= r.rank_today %> (+<%= r.rank_delta %>)</div>
+        </div>
+      <% }) %>
+      <% if (!(analysis.rankImproved || []).length) { %><p class="muted">No improved ranks.</p><% } %>
+    </div>
+    <div>
+      <h3 style="font-size:0.95rem;margin:0 0 0.4rem">Top rank reduced</h3>
+      <% (analysis.rankReduced || []).slice(0, 8).forEach(function(r) { %>
+        <div style="border-bottom:1px solid var(--border);padding:0.35rem 0">
+          <span class="mono"><%= r.product_code %></span> · <%= r.brand || '—' %>
+          <div class="muted">#<%= r.rank_previous %> → #<%= r.rank_today %> (<%= r.rank_delta %>)</div>
+        </div>
+      <% }) %>
+      <% if (!(analysis.rankReduced || []).length) { %><p class="muted">No reduced ranks.</p><% } %>
+    </div>
+    <div>
+      <h3 style="font-size:0.95rem;margin:0 0 0.4rem">Price changes</h3>
+      <% (analysis.priceReduced || []).slice(0, 4).forEach(function(r) { %>
+        <div style="border-bottom:1px solid var(--border);padding:0.35rem 0;color:var(--ok)">
+          <span class="mono"><%= r.product_code %></span> Rs <%= r.price_previous %> → Rs <%= r.price_today %>
+        </div>
+      <% }) %>
+      <% (analysis.priceIncreased || []).slice(0, 4).forEach(function(r) { %>
+        <div style="border-bottom:1px solid var(--border);padding:0.35rem 0;color:var(--err)">
+          <span class="mono"><%= r.product_code %></span> Rs <%= r.price_previous %> → Rs <%= r.price_today %>
+        </div>
+      <% }) %>
+      <% if (!(analysis.priceReduced || []).length && !(analysis.priceIncreased || []).length) { %><p class="muted">No price movement.</p><% } %>
+    </div>
+  </div>
+</section>
+
+<section class="panel">
+  <h2 style="margin:0 0 0.5rem;font-size:1.05rem">Current products</h2>
+  <table>
+    <thead>
+      <tr>
+        <th>Image</th>
+        <th>Category / rank</th>
+        <th>Code / product</th>
+        <th>Brand / seller</th>
+        <th>Price</th>
+        <th>Rating</th>
+        <th>Useful specs</th>
+        <th>Status</th>
+      </tr>
+    </thead>
+    <tbody>
+      <% if (!rows.length) { %>
+        <tr><td colspan="8" class="muted">No Myntra products found for this filter/date.</td></tr>
+      <% } %>
+      <% rows.forEach(function(row) {
+        const images = Array.isArray(row.images) ? row.images : [];
+        const specs = row.specifications && typeof row.specifications === 'object' ? row.specifications : {};
+        const specBits = [
+          specs['Top Fabric'] || specs['Fabric'] || specs['Bottom Fabric'],
+          specs['Top Type'] || specs['Bottom Type'] || row.article_type,
+          specs['Neck'],
+          specs['Top Pattern'] || specs['Pattern'],
+          specs['Occasion'] || specs['Occasions'],
+          row.primary_colour || row.base_colour,
+        ].filter(Boolean).slice(0, 5);
+      %>
+        <tr>
+          <td style="width:72px">
+            <% if (images[0] || row.image_url || row.search_image) { %>
+              <img src="<%= images[0] || row.image_url || row.search_image %>" alt="" style="width:58px;height:76px;object-fit:cover;border-radius:8px;border:1px solid var(--border)" />
+            <% } else { %>
+              <span class="muted">No image</span>
+            <% } %>
+          </td>
+          <td>
+            <strong><%= row.category_label || row.category_id || '—' %></strong>
+            <div class="muted"><%= row.rank != null ? ('#' + row.rank) : 'rank n/a' %></div>
+          </td>
+          <td style="max-width:360px">
+            <div class="mono"><a href="<%= row.product_url %>" target="_blank" rel="noopener"><%= row.product_code || row.product_id %></a></div>
+            <strong><%= row.product_name || '—' %></strong>
+            <% if (row.description) { %>
+              <div class="muted" style="margin-top:0.25rem;font-size:0.78rem;line-height:1.35"><%= row.description.slice(0, 160) %><%= row.description.length > 160 ? '…' : '' %></div>
+            <% } %>
+          </td>
+          <td>
+            <strong><%= row.brand || '—' %></strong>
+            <div class="muted" style="margin-top:0.25rem"><%= row.seller_name || 'Seller n/a' %></div>
+            <div class="muted" style="font-size:0.72rem"><%= row.country_of_origin || '' %></div>
+          </td>
+          <td>
+            <strong><%= row.price != null ? ('Rs ' + row.price) : '—' %></strong>
+            <% if (row.mrp != null) { %><div class="muted">MRP <%= row.mrp %></div><% } %>
+            <% if (row.discount_label) { %><div class="muted"><%= row.discount_label %></div><% } %>
+          </td>
+          <td>
+            <strong><%= row.rating != null ? Number(row.rating).toFixed(1) : '—' %></strong>
+            <% if (row.rating_count) { %><div class="muted"><%= row.rating_count %> ratings</div><% } %>
+            <% if (row.reviews_count) { %><div class="muted"><%= row.reviews_count %> reviews</div><% } %>
+          </td>
+          <td style="max-width:260px">
+            <% if (specBits.length) { %>
+              <%= specBits.join(' · ') %>
+            <% } else { %>
+              <span class="muted">—</span>
+            <% } %>
+            <div class="muted" style="font-size:0.72rem;margin-top:0.25rem"><%= row.gender || row.master_category || '' %> <%= row.sub_category || '' %></div>
+          </td>
+          <td>
+            <span class="badge <%= row.scrape_status %>"><%= row.scrape_status || '—' %></span>
+            <% if (row.scrape_error) { %><div style="color:var(--err);font-size:0.72rem;margin-top:0.25rem"><%= row.scrape_error.slice(0, 100) %></div><% } %>
+            <div class="muted" style="font-size:0.72rem;margin-top:0.25rem"><%= fmtDate(row.scraped_at || row.last_scraped_at) %></div>
+          </td>
+        </tr>
+      <% }) %>
+    </tbody>
+  </table>
+</section>
+
+<section class="panel">
+  <h2 style="margin:0 0 0.5rem;font-size:1.05rem">Recent emailed / generated reports</h2>
+  <table>
+    <thead><tr><th>ID</th><th>Type</th><th>Date</th><th>Period</th><th>Email status</th><th>Created</th></tr></thead>
+    <tbody>
+      <% if (!reportHistory.length) { %>
+        <tr><td colspan="6" class="muted">No stored Myntra reports yet.</td></tr>
+      <% } %>
+      <% reportHistory.forEach(function(r) { %>
+        <tr>
+          <td>#<%= r.id %></td>
+          <td><%= r.report_type %></td>
+          <td><%= r.report_date ? String(r.report_date).slice(0, 10) : '—' %></td>
+          <td><%= r.period_start ? String(r.period_start).slice(0, 10) : '—' %> → <%= r.period_end ? String(r.period_end).slice(0, 10) : '—' %></td>
+          <td><%= r.email_status || '—' %></td>
+          <td><%= fmtDate(r.created_at) %></td>
+        </tr>
+      <% }) %>
+    </tbody>
+  </table>
+</section>
+
+<%- include('partials/footer') %>

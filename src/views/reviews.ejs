@@ -1,0 +1,1059 @@
+<%- include('partials/header') %>
+
+<%
+  const st = typeof stats !== 'undefined' && stats ? stats : {
+    total_products: products.length,
+    amazon_products: products.filter(p => p.marketplace === 'amazon').length,
+    flipkart_products: products.filter(p => p.marketplace === 'flipkart').length,
+    healthy_products: products.filter(p => p.scrape_status === 'ok').length,
+    failing_products: products.filter(p => p.scrape_status !== 'ok').length,
+    total_ratings_tracked: 0,
+    total_reviews_tracked: 0,
+    overall_avg_rating: 0,
+    star_5_total: 0, star_4_total: 0, star_3_total: 0, star_2_total: 0, star_1_total: 0,
+    total_reviews_stored: 0,
+    reviews_last_7d: 0,
+    reviews_last_15d: 0,
+    reviews_last_20d: 0
+  };
+
+  const totalStarCount = Number(st.star_5_total || 0) + Number(st.star_4_total || 0) + Number(st.star_3_total || 0) + Number(st.star_2_total || 0) + Number(st.star_1_total || 0);
+  function starPct(cnt) {
+    return totalStarCount > 0 ? Math.round((Number(cnt || 0) / totalStarCount) * 100) : 0;
+  }
+
+  const positiveStars = Number(st.star_5_total || 0) + Number(st.star_4_total || 0);
+  const neutralStars = Number(st.star_3_total || 0);
+  const negativeStars = Number(st.star_2_total || 0) + Number(st.star_1_total || 0);
+  const posPct = totalStarCount > 0 ? Math.round((positiveStars / totalStarCount) * 100) : 0;
+  const neuPct = totalStarCount > 0 ? Math.round((neutralStars / totalStarCount) * 100) : 0;
+  const negPct = totalStarCount > 0 ? Math.round((negativeStars / totalStarCount) * 100) : 0;
+
+  const currentTab = marketplace === 'amazon' ? 'amazon' : (marketplace === 'flipkart' ? 'flipkart' : ((typeof req !== 'undefined' && req.query && req.query.tab === 'trends') ? 'trends' : 'all'));
+%>
+
+<!-- Hero Section -->
+<section class="panel" style="margin-bottom:1.25rem">
+  <div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:1rem">
+    <div>
+      <div style="display:flex;align-items:center;gap:0.75rem;flex-wrap:wrap">
+        <h1 style="margin:0;font-size:1.55rem;display:flex;align-items:center;gap:0.5rem">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color:var(--brand)">
+            <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon>
+          </svg>
+          Reviews &amp; Ratings Intelligence
+        </h1>
+        <span class="badge" style="background:var(--card-bg, #fff);border:1px solid var(--border);color:var(--text);font-size:0.75rem;padding:0.25rem 0.65rem;display:inline-flex;align-items:center;gap:0.35rem">
+          <span style="width:7px;height:7px;border-radius:50%;background:#10B981;display:inline-block"></span>
+          Public Scraping (No Login Required)
+        </span>
+        <button type="button" class="btn-info-pill btn-info-trigger" data-info-target="#reviews-info-content" aria-label="View reviews scraping architecture">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="16" x2="12" y2="12"></line><line x1="12" y1="8" x2="12.01" y2="8"></line></svg>
+          Scraping Specs
+        </button>
+      </div>
+      <p class="muted" style="margin:0.35rem 0 0;font-size:0.88rem;line-height:1.5">
+        Day-wise customer reviews, 5★-1★ breakdown velocity, sentiment analytics, and customer photo extraction for Amazon.in &amp; Flipkart.com.
+      </p>
+    </div>
+    
+    <div style="display:flex;gap:0.5rem;align-items:center;flex-wrap:wrap">
+      <a href="/reviews/export-reviews.xlsx<%= marketplace ? '?marketplace=' + encodeURIComponent(marketplace) : '' %>" class="btn" style="background:#4338CA;border-color:#4F46E5;font-weight:600" title="Download only customer written reviews (text, comments & photos) across catalog">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line><polyline points="10 9 9 9 8 9"></polyline></svg>
+        Download Written Reviews (.xlsx)
+      </a>
+      <a href="/reviews/export.xlsx<%= marketplace ? '?marketplace=' + encodeURIComponent(marketplace) : '' %>" class="btn" style="background:#0F766E;border-color:#0D9488" title="Download formatted multi-sheet Excel summary report">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+        Full Report (.xlsx)
+      </a>
+      <a href="/reviews/export-reviews.csv<%= marketplace ? '?marketplace=' + encodeURIComponent(marketplace) : '' %>" class="btn ghost" title="Export written reviews to CSV">
+        Reviews CSV
+      </a>
+      <a href="/reviews/export.csv<%= marketplace ? '?marketplace=' + encodeURIComponent(marketplace) : '' %>" class="btn ghost" title="Export products summary to CSV">
+        Summary CSV
+      </a>
+      <button type="button" class="btn danger" id="btn-open-purge-modal" title="Purge prior review database entries">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
+        Purge Data
+      </button>
+    </div>
+  </div>
+
+  <!-- KPI Metrics Cards -->
+  <div class="stats" style="margin-top:1.25rem;grid-template-columns:repeat(auto-fit, minmax(170px, 1fr));gap:0.75rem">
+    <div class="stat">
+      <div class="n"><%= Number(st.total_products || products.length).toLocaleString('en-IN') %></div>
+      <div class="l">Tracked Products</div>
+      <div style="font-size:0.72rem;color:var(--muted);margin-top:0.25rem">
+        <span style="color:#d97706;font-weight:600"><%= st.amazon_products || 0 %> Amazon</span> · 
+        <span style="color:#2563eb;font-weight:600"><%= st.flipkart_products || 0 %> Flipkart</span>
+      </div>
+    </div>
+
+    <div class="stat">
+      <div class="n"><%= Number(st.total_ratings_tracked || 0).toLocaleString('en-IN') %></div>
+      <div class="l">Total Ratings Tracked</div>
+      <div style="font-size:0.72rem;color:var(--muted);margin-top:0.25rem">Public catalog ratings</div>
+    </div>
+
+    <div class="stat">
+      <div class="n"><%= Number(st.total_reviews_tracked || 0).toLocaleString('en-IN') %></div>
+      <div class="l">Total Reviews Tracked</div>
+      <div style="font-size:0.72rem;color:var(--muted);margin-top:0.25rem"><%= Number(st.total_reviews_stored || 0).toLocaleString('en-IN') %> cards archived</div>
+    </div>
+
+    <div class="stat">
+      <div class="n" style="color:#EAB308"><%= st.overall_avg_rating ? (st.overall_avg_rating + ' ★') : '—' %></div>
+      <div class="l">Catalog Avg Rating</div>
+      <div style="font-size:0.72rem;color:var(--muted);margin-top:0.25rem">Weighted across catalog</div>
+    </div>
+
+    <div class="stat">
+      <div class="n" style="color:var(--ok)"><%= Number(st.reviews_last_20d || 0).toLocaleString('en-IN') %></div>
+      <div class="l">New Reviews (20d)</div>
+      <div style="font-size:0.72rem;color:var(--muted);margin-top:0.25rem">
+        <span><%= st.reviews_last_7d || 0 %> last 7d</span> · <span><%= st.reviews_last_15d || 0 %> last 15d</span>
+      </div>
+    </div>
+
+    <div class="stat">
+      <div class="n" style="font-size:1.15rem">
+        <span style="color:var(--ok)"><%= st.healthy_products || 0 %> OK</span>
+        <% if (Number(st.failing_products) > 0) { %>
+          / <span style="color:var(--err)"><%= st.failing_products %> Fail</span>
+        <% } %>
+      </div>
+      <div class="l">Scrape Status</div>
+      <div style="font-size:0.72rem;color:var(--muted);margin-top:0.25rem">
+        <%= activeJob ? ('Job #' + activeJob.id + ' (' + activeJob.status + ')') : 'Engine Idle' %>
+      </div>
+    </div>
+  </div>
+
+  <!-- Overall Catalog Sentiment & Star Distribution -->
+  <% if (totalStarCount > 0) { %>
+  <div style="margin-top:1.25rem;padding:0.9rem 1.1rem;background:var(--bg);border-radius:12px;border:1px solid var(--border)">
+    <div style="display:flex;justify-content:space-between;align-items:center;font-size:0.82rem;font-weight:650;margin-bottom:0.5rem;flex-wrap:wrap;gap:0.5rem">
+      <div style="display:flex;align-items:center;gap:0.6rem">
+        <span>Catalog Sentiment &amp; Rating Distribution</span>
+        <span class="badge" style="background:#DCFCE7;color:#15803D;font-size:0.7rem"><%= posPct %>% Positive</span>
+        <span class="badge" style="background:#FEF9C3;color:#CA8A04;font-size:0.7rem"><%= neuPct %>% Neutral</span>
+        <span class="badge" style="background:#FEE2E2;color:#B91C1C;font-size:0.7rem"><%= negPct %>% Negative</span>
+      </div>
+      <span class="muted" style="font-size:0.75rem"><%= totalStarCount.toLocaleString('en-IN') %> cumulative ratings</span>
+    </div>
+    
+    <div style="display:flex;height:12px;border-radius:6px;overflow:hidden;gap:2px">
+      <div style="background:#15803D;width:<%= starPct(st.star_5_total) %>%" title="5★: <%= Number(st.star_5_total).toLocaleString('en-IN') %> (<%= starPct(st.star_5_total) %>%)"></div>
+      <div style="background:#65A30D;width:<%= starPct(st.star_4_total) %>%" title="4★: <%= Number(st.star_4_total).toLocaleString('en-IN') %> (<%= starPct(st.star_4_total) %>%)"></div>
+      <div style="background:#CA8A04;width:<%= starPct(st.star_3_total) %>%" title="3★: <%= Number(st.star_3_total).toLocaleString('en-IN') %> (<%= starPct(st.star_3_total) %>%)"></div>
+      <div style="background:#EA580C;width:<%= starPct(st.star_2_total) %>%" title="2★: <%= Number(st.star_2_total).toLocaleString('en-IN') %> (<%= starPct(st.star_2_total) %>%)"></div>
+      <div style="background:#B91C1C;width:<%= starPct(st.star_1_total) %>%" title="1★: <%= Number(st.star_1_total).toLocaleString('en-IN') %> (<%= starPct(st.star_1_total) %>%)"></div>
+    </div>
+    <div style="display:flex;gap:1.25rem;font-size:0.75rem;margin-top:0.45rem;flex-wrap:wrap">
+      <span style="color:#15803D"><strong>5★</strong> <%= starPct(st.star_5_total) %>% (<%= Number(st.star_5_total).toLocaleString('en-IN') %>)</span>
+      <span style="color:#65A30D"><strong>4★</strong> <%= starPct(st.star_4_total) %>% (<%= Number(st.star_4_total).toLocaleString('en-IN') %>)</span>
+      <span style="color:#CA8A04"><strong>3★</strong> <%= starPct(st.star_3_total) %>% (<%= Number(st.star_3_total).toLocaleString('en-IN') %>)</span>
+      <span style="color:#EA580C"><strong>2★</strong> <%= starPct(st.star_2_total) %>% (<%= Number(st.star_2_total).toLocaleString('en-IN') %>)</span>
+      <span style="color:#B91C1C"><strong>1★</strong> <%= starPct(st.star_1_total) %>% (<%= Number(st.star_1_total).toLocaleString('en-IN') %>)</span>
+    </div>
+  </div>
+  <% } %>
+</section>
+
+<!-- Segregated Navigation Tabs: Amazon / Flipkart / Trends -->
+<div class="tab-bar" style="margin-bottom:1.25rem;padding:0.4rem;background:#F8FAFC">
+  <button type="button" class="tab-item <%= currentTab === 'amazon' ? 'active' : '' %>" id="tab-btn-amazon">
+    <span style="color:#D97706;font-size:1.05rem;line-height:1">📦</span>
+    <span>Amazon.in (ASIN)</span>
+    <span class="tab-badge"><%= st.amazon_products || 0 %></span>
+  </button>
+  <button type="button" class="tab-item <%= currentTab === 'flipkart' ? 'active' : '' %>" id="tab-btn-flipkart">
+    <span style="color:#2563EB;font-size:1.05rem;line-height:1">⚡</span>
+    <span>Flipkart.com (FSN)</span>
+    <span class="tab-badge"><%= st.flipkart_products || 0 %></span>
+  </button>
+  <button type="button" class="tab-item <%= currentTab === 'trends' ? 'active' : '' %>" id="tab-btn-trends">
+    <span style="color:#0F766E;font-size:1.05rem;line-height:1">📈</span>
+    <span>Trends &amp; Sentiment</span>
+    <span class="tab-badge"><%= products.length %></span>
+  </button>
+  <button type="button" class="tab-item <%= currentTab === 'all' ? 'active' : '' %>" id="tab-btn-all">
+    <span style="font-size:1.05rem;line-height:1">🗂️</span>
+    <span>All Products</span>
+    <span class="tab-badge"><%= products.length %></span>
+  </button>
+</div>
+
+<!-- =========================================================================
+     ACTIVE SCRAPING LIVE PREVIEW CONSOLE & REAL-TIME STREAMING TERMINAL
+     ========================================================================= -->
+<section class="panel" id="live-scrape-console" style="margin-bottom:1.25rem;border-color:var(--brand);background:#F8FAFC;<%= activeJob ? '' : 'display:none;' %>">
+  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.75rem;margin-bottom:0.85rem">
+    <div style="display:flex;align-items:center;gap:0.65rem">
+      <span class="pulse-dot" style="background:#10B981;width:10px;height:10px"></span>
+      <h2 style="margin:0;font-size:1.15rem;color:var(--text)">Live Scraping Execution Console</h2>
+      <span class="badge running" id="live-console-badge" style="text-transform:uppercase">
+        <%= activeJob ? activeJob.status : 'RUNNING' %>
+      </span>
+    </div>
+
+    <div style="display:flex;align-items:center;gap:0.5rem">
+      <span class="muted" style="font-size:0.82rem" id="live-job-label">
+        <%= activeJob ? ('Job #' + activeJob.id + ' · ' + (activeJob.marketplace || '').toUpperCase()) : 'Active Job' %>
+      </span>
+      <button class="btn ghost danger" id="btn-live-stop" style="padding:0.35rem 0.75rem;font-size:0.8rem">
+        ⏹ Stop Scraper
+      </button>
+    </div>
+  </div>
+
+  <!-- Live Progress Bar -->
+  <div style="background:#E2E8F0;border-radius:8px;height:10px;overflow:hidden;margin-bottom:0.85rem;position:relative">
+    <div id="live-progress-bar" style="background:linear-gradient(90deg, #0F766E, #14B8A6);height:100%;width:0%;transition:width 0.4s ease;border-radius:8px"></div>
+  </div>
+
+  <!-- Live Active Product Preview Cards -->
+  <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(220px, 1fr));gap:0.75rem;margin-bottom:0.85rem">
+    <div style="background:#FFFFFF;padding:0.75rem 1rem;border-radius:10px;border:1px solid var(--border)">
+      <div style="font-size:0.72rem;color:var(--muted);text-transform:uppercase;font-weight:700">Active Product</div>
+      <div id="live-active-identifier" style="font-weight:700;font-family:var(--mono);font-size:0.95rem;margin-top:0.2rem">
+        Connecting…
+      </div>
+      <div id="live-active-title" class="muted" style="font-size:0.75rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">
+        Awaiting response…
+      </div>
+    </div>
+
+    <div style="background:#FFFFFF;padding:0.75rem 1rem;border-radius:10px;border:1px solid var(--border)">
+      <div style="font-size:0.72rem;color:var(--muted);text-transform:uppercase;font-weight:700">Progress Counter</div>
+      <div id="live-counter-label" style="font-weight:700;font-size:0.95rem;margin-top:0.2rem">
+        0 / 0 Products
+      </div>
+      <div id="live-rate-label" class="muted" style="font-size:0.75rem">
+        0 ok · 0 fail
+      </div>
+    </div>
+
+    <div style="background:#FFFFFF;padding:0.75rem 1rem;border-radius:10px;border:1px solid var(--border)">
+      <div style="font-size:0.72rem;color:var(--muted);text-transform:uppercase;font-weight:700">Reviews &amp; Photos</div>
+      <div id="live-reviews-captured" style="font-weight:700;font-size:0.95rem;margin-top:0.2rem;color:var(--brand)">
+        0 Reviews Archived
+      </div>
+      <div id="live-photos-captured" class="muted" style="font-size:0.75rem">
+        Firebase image sync ready
+      </div>
+    </div>
+  </div>
+
+  <!-- Real-Time Streaming Terminal Log Window -->
+  <div style="margin-top:0.5rem">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.35rem">
+      <div style="font-size:0.75rem;font-weight:700;text-transform:uppercase;letter-spacing:0.05em;color:var(--muted)">
+        Real-Time Execution Logs (Streaming)
+      </div>
+      <button type="button" id="btn-clear-terminal" style="background:transparent;border:none;color:var(--muted);font-size:0.72rem;cursor:pointer">
+        Clear Terminal
+      </button>
+    </div>
+    <div id="live-terminal" style="background:#0B0F19;border:1px solid #1E293B;border-radius:10px;padding:0.85rem 1rem;height:240px;overflow-y:auto;font-family:var(--mono, 'JetBrains Mono', monospace);font-size:0.78rem;line-height:1.6;color:#CBD5E1">
+      <div style="color:#64748B">[System] Live scraping terminal ready. Waiting for events…</div>
+    </div>
+  </div>
+</section>
+
+<!-- =========================================================================
+     SCRAPING CONTROLS & FILE UPLOADER (SEGREGATED BY MARKETPLACE)
+     ========================================================================= -->
+<section class="panel" style="margin-bottom:1.25rem">
+  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.75rem;margin-bottom:0.85rem">
+    <div>
+      <h2 style="margin:0;font-size:1.15rem">Launch Review &amp; Rating Scrape</h2>
+      <p class="muted" style="margin:0.2rem 0 0;font-size:0.82rem">
+        Paste product identifiers, upload an Excel/CSV file, and optionally purge previous records before scraping.
+      </p>
+    </div>
+
+    <!-- Active Scraper Selector -->
+    <div style="display:flex;gap:0.5rem;align-items:center">
+      <label style="font-size:0.82rem;font-weight:700;color:var(--muted)">Target Marketplace:</label>
+      <select id="rv-marketplace" style="padding:0.4rem 0.65rem;border-radius:8px;font-size:0.85rem;font-weight:600">
+        <option value="amazon" <%= (marketplace === 'amazon' || currentTab === 'amazon') ? 'selected' : '' %>>Amazon.in (ASIN)</option>
+        <option value="flipkart" <%= (marketplace === 'flipkart' || currentTab === 'flipkart') ? 'selected' : '' %>>Flipkart.com (FSN)</option>
+      </select>
+    </div>
+  </div>
+
+  <!-- Drag-and-Drop / Click-to-Upload File Zone -->
+  <div id="file-drop-zone" style="border:2px dashed var(--border);border-radius:12px;padding:1.1rem;text-align:center;background:var(--bg);margin-bottom:1rem;cursor:pointer;transition:border-color 0.2s, background 0.2s">
+    <input type="file" id="rv-file-input" accept=".xlsx,.csv,.txt" style="display:none" />
+    <div style="display:flex;flex-direction:column;align-items:center;gap:0.35rem">
+      <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color:var(--brand)">
+        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+        <polyline points="17 8 12 3 7 8"></polyline>
+        <line x1="12" y1="3" x2="12" y2="15"></line>
+      </svg>
+      <div style="font-size:0.88rem;font-weight:700">
+        Drop Excel (.xlsx), CSV, or Text file here, or <span style="color:var(--brand);text-decoration:underline">browse files</span>
+      </div>
+      <div class="muted" style="font-size:0.75rem">
+        Auto-extracts ASINs (10-char alphanumeric) or FSNs (8–24 chars) from any column or sheet.
+      </div>
+      <div id="file-parsed-badge" style="display:none;margin-top:0.3rem"></div>
+    </div>
+  </div>
+
+  <!-- Scraper Parameters & Text Input -->
+  <div style="display:flex;gap:0.75rem;flex-wrap:wrap;align-items:flex-end;margin-bottom:0.75rem">
+    <label style="font-size:0.82rem;font-weight:650">
+      Lookback Window<br />
+      <select id="rv-lookback" style="padding:0.45rem 0.65rem;margin-top:0.25rem;border-radius:8px;font-size:0.85rem">
+        <option value="7">Last 7 Days</option>
+        <option value="15">Last 15 Days</option>
+        <option value="20" selected>Last 20 Days (Recommended)</option>
+        <option value="30">Last 30 Days</option>
+        <option value="60">Last 60 Days</option>
+      </select>
+    </label>
+
+    <label style="font-size:0.82rem;font-weight:650">
+      Max Review Pages / Product<br />
+      <input id="rv-maxpages" type="number" min="1" max="50" value="10" style="width:110px;padding:0.45rem 0.65rem;margin-top:0.25rem;border-radius:8px;font-size:0.85rem" />
+    </label>
+
+    <!-- Purge Previous Data Checkbox -->
+    <label style="display:flex;align-items:center;gap:0.45rem;font-size:0.82rem;font-weight:600;padding-bottom:0.5rem;cursor:pointer">
+      <input type="checkbox" id="rv-purge-previous" style="width:16px;height:16px;accent-color:#B91C1C;cursor:pointer" />
+      <span>Purge existing review records before scraping</span>
+    </label>
+
+    <div style="display:flex;gap:0.5rem;align-items:center;margin-left:auto;padding-bottom:0.2rem">
+      <button class="btn" id="btn-rv-start" <%= activeJob ? 'disabled' : '' %> style="padding:0.55rem 1.25rem">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
+        Start Scraping
+      </button>
+      <button class="btn ghost" id="btn-rv-stop" <%= activeJob ? '' : 'disabled' %>>
+        ⏹ Stop
+      </button>
+    </div>
+  </div>
+
+  <div style="display:flex;justify-content:space-between;align-items:center;margin:0.75rem 0 0.35rem">
+    <label style="font-weight:650;font-size:0.88rem" id="rv-input-label">
+      Paste Amazon ASINs (one per line):
+    </label>
+    <div style="display:flex;gap:0.4rem;font-size:0.75rem;align-items:center">
+      <span class="muted">Quick Fill:</span>
+      <button type="button" class="btn ghost" style="padding:0.2rem 0.55rem;font-size:0.75rem" id="btn-fill-amz">Sample ASINs</button>
+      <button type="button" class="btn ghost" style="padding:0.2rem 0.55rem;font-size:0.75rem" id="btn-fill-fk">Sample FSNs</button>
+      <button type="button" class="btn ghost" style="padding:0.2rem 0.55rem;font-size:0.75rem" id="btn-clear-input">Clear</button>
+    </div>
+  </div>
+
+  <textarea
+    id="rv-identifiers"
+    rows="5"
+    placeholder="Paste one ASIN or FSN per line e.g.&#10;B0DVGS94JS&#10;ETHHEFFT3EHNHSUF"
+    style="width:100%;font-family:var(--mono);font-size:0.85rem;padding:0.7rem;border:1px solid var(--border);border-radius:10px;background:#FCFCFD"></textarea>
+  <p class="muted" id="rv-hint" style="margin:0.4rem 0 0;font-size:0.78rem">
+    Amazon ASINs: 10 alphanumeric characters. Flipkart FSNs: 8–24 alphanumeric characters. Duplicate or invalid entries are automatically filtered.
+  </p>
+</section>
+
+<!-- =========================================================================
+     PRODUCTS TABLES & TRENDS (RENDERED BY TAB)
+     ========================================================================= -->
+<section class="panel" style="margin-bottom:1.25rem">
+  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.75rem;margin-bottom:1rem">
+    <div>
+      <h2 style="margin:0;font-size:1.15rem" id="table-heading">
+        Tracked Products (<%= products.length %>)
+      </h2>
+      <p class="muted" style="margin:0.2rem 0 0;font-size:0.8rem">
+        Click any product to explore day-wise rating velocity, sentiment trends, and customer review photos.
+      </p>
+    </div>
+    
+    <div style="display:flex;gap:0.5rem;align-items:center;flex-wrap:wrap">
+      <form method="get" action="/reviews" style="display:flex;gap:0.4rem;align-items:center;margin:0">
+        <% if (marketplace) { %><input type="hidden" name="marketplace" value="<%= marketplace %>" /><% } %>
+        <input type="search" name="q" value="<%= q %>" placeholder="Search ASIN / FSN / Title" style="width:210px;padding:0.4rem 0.65rem;font-size:0.85rem" />
+        <button class="btn" type="submit" style="padding:0.4rem 0.75rem;font-size:0.85rem">Search</button>
+        <% if (q) { %>
+          <a class="btn ghost" href="/reviews<%= marketplace ? '?marketplace=' + encodeURIComponent(marketplace) : '' %>" style="padding:0.4rem 0.75rem;font-size:0.85rem">Clear</a>
+        <% } %>
+      </form>
+    </div>
+  </div>
+
+  <div style="overflow-x:auto">
+    <table style="width:100%;border-collapse:collapse">
+      <thead>
+        <tr>
+          <th>Marketplace</th>
+          <th>Identifier</th>
+          <th>Product Title &amp; Brand</th>
+          <th>Avg Rating</th>
+          <th style="min-width:210px">5★ to 1★ Breakdown</th>
+          <th>Ratings</th>
+          <th>Reviews</th>
+          <th>Last Scraped</th>
+          <th>Status</th>
+          <th>Actions</th>
+        </tr>
+      </thead>
+      <tbody id="products-table-body">
+        <% if (!products.length) { %>
+          <tr>
+            <td colspan="10" class="muted" style="text-align:center;padding:2.5rem">
+              No products found. Paste an ASIN or FSN above, or upload a file, and click <strong>Start Scraping</strong>.
+            </td>
+          </tr>
+        <% } %>
+        <% products.forEach(function(p) {
+             const total = (p.star_5_count || 0) + (p.star_4_count || 0) + (p.star_3_count || 0) + (p.star_2_count || 0) + (p.star_1_count || 0);
+             function pct(n) { return total ? Math.round(((n || 0) / total) * 100) : 0; }
+        %>
+          <tr data-marketplace="<%= p.marketplace %>">
+            <td>
+              <span class="tag <%= p.marketplace === 'amazon' ? 'warn' : 'info' %>" style="text-transform:uppercase;font-size:0.7rem;font-weight:700">
+                <%= p.marketplace %>
+              </span>
+            </td>
+            <td>
+              <a href="/reviews/<%= p.marketplace %>/<%= encodeURIComponent(p.identifier) %>" style="font-family:var(--mono);font-weight:700">
+                <%= p.identifier %>
+              </a>
+            </td>
+            <td style="max-width:300px">
+              <div style="font-weight:600;font-size:0.88rem;line-height:1.25;margin-bottom:0.15rem">
+                <%= p.title ? p.title.slice(0, 85) + (p.title.length > 85 ? '…' : '') : '—' %>
+              </div>
+              <% if (p.brand) { %>
+                <div class="muted" style="font-size:0.75rem"><%= p.brand %></div>
+              <% } %>
+            </td>
+            <td>
+              <div style="font-size:1rem;font-weight:700;display:flex;align-items:center;gap:3px">
+                <span style="color:#EAB308">★</span> <%= p.average_rating || '—' %>
+              </div>
+            </td>
+            <td>
+              <div style="display:flex;flex-direction:column;gap:2px;font-size:0.7rem">
+                <div style="display:flex;gap:4px;align-items:center">
+                  <span style="width:28px;color:#15803D">5★</span>
+                  <div style="background:#DCFCE7;border-radius:3px;flex:1;height:6px;overflow:hidden">
+                    <div style="background:#15803D;height:100%;width:<%= pct(p.star_5_count) %>%"></div>
+                  </div>
+                  <span style="width:30px;text-align:right" class="muted"><%= pct(p.star_5_count) %>%</span>
+                </div>
+                <div style="display:flex;gap:4px;align-items:center">
+                  <span style="width:28px;color:#65A30D">4★</span>
+                  <div style="background:#ECFCCB;border-radius:3px;flex:1;height:6px;overflow:hidden">
+                    <div style="background:#65A30D;height:100%;width:<%= pct(p.star_4_count) %>%"></div>
+                  </div>
+                  <span style="width:30px;text-align:right" class="muted"><%= pct(p.star_4_count) %>%</span>
+                </div>
+                <div style="display:flex;gap:4px;align-items:center">
+                  <span style="width:28px;color:#CA8A04">3★</span>
+                  <div style="background:#FEF9C3;border-radius:3px;flex:1;height:6px;overflow:hidden">
+                    <div style="background:#CA8A04;height:100%;width:<%= pct(p.star_3_count) %>%"></div>
+                  </div>
+                  <span style="width:30px;text-align:right" class="muted"><%= pct(p.star_3_count) %>%</span>
+                </div>
+                <div style="display:flex;gap:4px;align-items:center">
+                  <span style="width:28px;color:#EA580C">2★</span>
+                  <div style="background:#FFEDD5;border-radius:3px;flex:1;height:6px;overflow:hidden">
+                    <div style="background:#EA580C;height:100%;width:<%= pct(p.star_2_count) %>%"></div>
+                  </div>
+                  <span style="width:30px;text-align:right" class="muted"><%= pct(p.star_2_count) %>%</span>
+                </div>
+                <div style="display:flex;gap:4px;align-items:center">
+                  <span style="width:28px;color:#B91C1C">1★</span>
+                  <div style="background:#FEE2E2;border-radius:3px;flex:1;height:6px;overflow:hidden">
+                    <div style="background:#B91C1C;height:100%;width:<%= pct(p.star_1_count) %>%"></div>
+                  </div>
+                  <span style="width:30px;text-align:right" class="muted"><%= pct(p.star_1_count) %>%</span>
+                </div>
+              </div>
+            </td>
+            <td><strong><%= p.total_ratings != null ? p.total_ratings.toLocaleString('en-IN') : '—' %></strong></td>
+            <td><strong><%= p.total_reviews != null ? p.total_reviews.toLocaleString('en-IN') : '—' %></strong></td>
+            <td class="muted" style="font-size:0.8rem"><%= p.last_scraped_at ? fmtDate(p.last_scraped_at) : '—' %></td>
+            <td>
+              <% if (p.scrape_status === 'ok') { %>
+                <span class="tag ok">OK</span>
+              <% } else if (p.scrape_status === 'blocked') { %>
+                <span class="tag err" title="<%= p.scrape_error || '' %>">Blocked</span>
+              <% } else if (p.scrape_status === 'error') { %>
+                <span class="tag err" title="<%= p.scrape_error || '' %>">Error</span>
+              <% } else if (p.scrape_status === 'not_found') { %>
+                <span class="tag err">Not found</span>
+              <% } else if (p.scrape_status === 'empty') { %>
+                <span class="tag err">Empty</span>
+              <% } else { %>
+                <span class="tag muted">Pending</span>
+              <% } %>
+            </td>
+            <td>
+              <div style="display:flex;gap:0.35rem;align-items:center">
+                <a class="btn ghost" style="padding:0.25rem 0.55rem;font-size:0.78rem" href="/reviews/<%= p.marketplace %>/<%= encodeURIComponent(p.identifier) %>">
+                  Dashboard
+                </a>
+                <a class="btn ghost" style="padding:0.25rem 0.55rem;font-size:0.78rem;color:#4338CA;font-weight:600" href="/reviews/<%= p.marketplace %>/<%= encodeURIComponent(p.identifier) %>/export-reviews.xlsx" title="Download only customer written reviews (.xlsx)">
+                  Written Reviews
+                </a>
+                <a class="btn ghost" style="padding:0.25rem 0.55rem;font-size:0.78rem;color:#0F766E" href="/reviews/<%= p.marketplace %>/<%= encodeURIComponent(p.identifier) %>/export.xlsx" title="Download Excel report for this product">
+                  Excel
+                </a>
+                <a class="btn ghost" style="padding:0.25rem 0.55rem;font-size:0.78rem" href="/reviews/<%= p.marketplace %>/<%= encodeURIComponent(p.identifier) %>/export.csv" title="Export this product's reviews to CSV">
+                  CSV
+                </a>
+              </div>
+            </td>
+          </tr>
+        <% }) %>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<!-- =========================================================================
+     PURGE DATA CONFIRMATION MODAL
+     ========================================================================= -->
+<div id="purge-confirm-modal" class="modal-backdrop" aria-hidden="true">
+  <div class="modal-dialog" style="max-width:480px">
+    <div class="modal-header">
+      <div style="display:flex;align-items:center;gap:0.65rem">
+        <div class="modal-info-badge" style="background:#FEE2E2;border-color:#FECACA;color:#B91C1C">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
+        </div>
+        <div>
+          <h3 style="margin:0;font-size:1.1rem;color:#B91C1C">Purge Reviews &amp; Ratings Data</h3>
+          <div class="muted" style="font-size:0.78rem">Irreversible database cleanup</div>
+        </div>
+      </div>
+      <button type="button" class="modal-close-btn" id="btn-close-purge-modal" aria-label="Close modal">×</button>
+    </div>
+
+    <div class="modal-body" style="padding:1.25rem">
+      <p style="margin:0 0 1rem;font-size:0.88rem;color:var(--text);line-height:1.5">
+        Select which dataset you wish to remove. This purges archived review cards, daily rating velocity records, and product snapshots from PostgreSQL.
+      </p>
+
+      <div style="display:grid;gap:0.75rem;margin-bottom:1.25rem">
+        <label style="display:flex;align-items:center;gap:0.6rem;padding:0.65rem;border:1px solid var(--border);border-radius:8px;cursor:pointer;background:var(--bg)">
+          <input type="radio" name="purge-scope" value="marketplace" checked style="accent-color:#B91C1C" />
+          <div>
+            <div style="font-weight:700;font-size:0.85rem" id="purge-scope-current-label">
+              Purge <%= marketplace ? (marketplace.toUpperCase()) : 'Active Marketplace' %> Reviews Only
+            </div>
+            <div class="muted" style="font-size:0.75rem">Removes reviews and daily records for this marketplace</div>
+          </div>
+        </label>
+
+        <label style="display:flex;align-items:center;gap:0.6rem;padding:0.65rem;border:1px solid var(--border);border-radius:8px;cursor:pointer;background:var(--bg)">
+          <input type="radio" name="purge-scope" value="all" style="accent-color:#B91C1C" />
+          <div>
+            <div style="font-weight:700;font-size:0.85rem">Purge All Review Data (Both Amazon &amp; Flipkart)</div>
+            <div class="muted" style="font-size:0.75rem">Resets all review tables to an empty state</div>
+          </div>
+        </label>
+      </div>
+
+      <div style="display:flex;justify-content:flex-end;gap:0.5rem">
+        <button type="button" class="btn ghost" id="btn-cancel-purge">Cancel</button>
+        <button type="button" class="btn danger" id="btn-confirm-purge">
+          Yes, Purge Data Now
+        </button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Recent Scrape Jobs Panel -->
+<section class="panel">
+  <h2 style="margin:0 0 0.75rem;font-size:1.05rem">Recent Scrape Activity</h2>
+  <div style="overflow-x:auto">
+    <table style="width:100%">
+      <thead>
+        <tr>
+          <th>Job ID</th><th>Marketplace</th><th>Status</th><th>Total</th><th>OK</th><th>Fail</th>
+          <th>Lookback</th><th>Max pages</th><th>Triggered By</th><th>Started</th><th>Finished</th>
+        </tr>
+      </thead>
+      <tbody>
+        <% if (!jobs.length) { %>
+          <tr><td colspan="11" class="muted" style="text-align:center;padding:1.5rem">No recent review scrape jobs.</td></tr>
+        <% } %>
+        <% jobs.forEach(function(j) { %>
+          <tr>
+            <td><strong>#<%= j.id %></strong></td>
+            <td><span class="tag <%= j.marketplace === 'amazon' ? 'warn' : 'info' %>" style="font-size:0.7rem;text-transform:uppercase"><%= j.marketplace %></span></td>
+            <td><span class="tag <%= j.status === 'completed' ? 'ok' : (j.status === 'failed' || j.status === 'cancelled' ? 'err' : '') %>"><%= j.status %></span></td>
+            <td><%= j.total || 0 %></td>
+            <td><strong style="color:var(--ok)"><%= j.ok_count || 0 %></strong></td>
+            <td><strong style="color:<%= (j.fail_count > 0 ? 'var(--err)' : 'inherit') %>"><%= j.fail_count || 0 %></strong></td>
+            <td><%= j.lookback_days %>d</td>
+            <td><%= j.max_pages %></td>
+            <td class="muted" style="font-size:0.78rem"><%= j.triggered_by || '—' %></td>
+            <td class="muted" style="font-size:0.8rem"><%= j.started_at ? fmtDate(j.started_at) : '—' %></td>
+            <td class="muted" style="font-size:0.8rem"><%= j.finished_at ? fmtDate(j.finished_at) : '—' %></td>
+          </tr>
+        <% }) %>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<!-- Specifications Info Modal Content -->
+<div id="reviews-info-content" style="display:none" data-info-title="Product Reviews &amp; Ratings Specifications">
+  <div style="display:grid;gap:1rem">
+    <div style="padding:0.85rem;background:var(--bg);border-radius:10px;border:1px solid var(--border)">
+      <div style="font-weight:700;margin-bottom:0.25rem">Public Headless Engine (Zero Login Required)</div>
+      <div style="font-size:0.85rem;color:var(--muted);line-height:1.5">
+        Reviews and ratings are retrieved through anonymous public web requests directly against <strong>Amazon.in</strong> and <strong>Flipkart.com</strong> product detail endpoints. No customer account credentials or session cookies are utilized, eliminating risk of account suspension.
+      </div>
+    </div>
+    <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(190px, 1fr));gap:0.75rem">
+      <div style="padding:0.75rem;background:var(--bg);border-radius:8px;border:1px solid var(--border)">
+        <div style="font-size:0.72rem;color:var(--muted);text-transform:uppercase;font-weight:700">Amazon Identifier</div>
+        <div style="font-weight:700;margin-top:0.25rem">ASIN (10 Characters)</div>
+        <div style="font-size:0.75rem;color:var(--muted);margin-top:0.2rem">e.g. B08N5WRWNW</div>
+      </div>
+      <div style="padding:0.75rem;background:var(--bg);border-radius:8px;border:1px solid var(--border)">
+        <div style="font-size:0.72rem;color:var(--muted);text-transform:uppercase;font-weight:700">Flipkart Identifier</div>
+        <div style="font-weight:700;margin-top:0.25rem">FSN (8–24 Characters)</div>
+        <div style="font-size:0.75rem;color:var(--muted);margin-top:0.2rem">e.g. ETHHEFFT3EHNHSUF</div>
+      </div>
+    </div>
+    <div style="font-size:0.85rem;color:var(--muted);line-height:1.5">
+      <strong>Captured Intelligence Attributes:</strong>
+      <ul style="margin:0.35rem 0 0;padding-left:1.2rem;line-height:1.6">
+        <li>Overall star rating (1.00 – 5.00) &amp; total rating/review count</li>
+        <li>Full 5★, 4★, 3★, 2★, 1★ breakdown distribution percentages and counts</li>
+        <li>Customer reviews with verified purchase tags, author location, dates, and helpful upvotes</li>
+        <li>Customer review photo extraction archived to Firebase Storage</li>
+        <li>Day-wise rating velocity snapshots tracked in <code>review_product_daily</code> table</li>
+      </ul>
+    </div>
+  </div>
+</div>
+
+<%- include('partials/footer') %>
+
+<script>
+  (function () {
+    var btnStart = document.getElementById('btn-rv-start');
+    var btnStop = document.getElementById('btn-rv-stop');
+    var btnLiveStop = document.getElementById('btn-live-stop');
+    var txtIdentifiers = document.getElementById('rv-identifiers');
+    var selMarketplace = document.getElementById('rv-marketplace');
+    var chkPurgePrevious = document.getElementById('rv-purge-previous');
+    var liveConsole = document.getElementById('live-scrape-console');
+    var liveTerminal = document.getElementById('live-terminal');
+    var liveProgressBar = document.getElementById('live-progress-bar');
+    var liveActiveIdentifier = document.getElementById('live-active-identifier');
+    var liveActiveTitle = document.getElementById('live-active-title');
+    var liveCounterLabel = document.getElementById('live-counter-label');
+    var liveRateLabel = document.getElementById('live-rate-label');
+    var liveReviewsCaptured = document.getElementById('live-reviews-captured');
+    var livePhotosCaptured = document.getElementById('live-photos-captured');
+    var liveConsoleBadge = document.getElementById('live-console-badge');
+    var liveJobLabel = document.getElementById('live-job-label');
+    var fileDropZone = document.getElementById('file-drop-zone');
+    var fileInput = document.getElementById('rv-file-input');
+    var fileParsedBadge = document.getElementById('file-parsed-badge');
+
+    var SAMPLE_ASINS = "B0FG8883P7\nB0DVGS94JS\nB0CQ27BTTP\nB0F94DXLNC";
+    var SAMPLE_FSNS = "SARH7HX9EBUYSHYZ\nSARGXM2HZVBYFJPZ\nETHHEFFT3EHNHSUF";
+
+    var pollTimer = null;
+    var lastLogId = 0;
+    var currentActiveJobId = <%= activeJob ? activeJob.id : 'null' %>;
+
+    // Tab Switching Logic
+    var tabBtns = document.querySelectorAll('.tab-bar .tab-item');
+    tabBtns.forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        tabBtns.forEach(function (b) { b.classList.remove('active'); });
+        btn.classList.add('active');
+        if (btn.id === 'tab-btn-amazon') {
+          selMarketplace.value = 'amazon';
+          filterTable('amazon');
+          updateInputPlaceholder();
+        } else if (btn.id === 'tab-btn-flipkart') {
+          selMarketplace.value = 'flipkart';
+          filterTable('flipkart');
+          updateInputPlaceholder();
+        } else if (btn.id === 'tab-btn-all' || btn.id === 'tab-btn-trends') {
+          filterTable('all');
+        }
+      });
+    });
+
+    selMarketplace.addEventListener('change', function () {
+      updateInputPlaceholder();
+      if (selMarketplace.value === 'amazon') {
+        activateTab('tab-btn-amazon');
+        filterTable('amazon');
+      } else {
+        activateTab('tab-btn-flipkart');
+        filterTable('flipkart');
+      }
+    });
+
+    function activateTab(id) {
+      tabBtns.forEach(function (b) { b.classList.remove('active'); });
+      var target = document.getElementById(id);
+      if (target) target.classList.add('active');
+    }
+
+    function updateInputPlaceholder() {
+      var mp = selMarketplace.value;
+      var lbl = document.getElementById('rv-input-label');
+      var hnt = document.getElementById('rv-hint');
+      if (mp === 'amazon') {
+        if (lbl) lbl.textContent = 'Paste Amazon ASINs (one per line):';
+        if (hnt) hnt.textContent = 'Amazon ASINs: 10 alphanumeric characters (e.g. B08N5WRWNW).';
+        txtIdentifiers.placeholder = "B0FG8883P7\nB0DVGS94JS\nB0CQ27BTTP";
+      } else {
+        if (lbl) lbl.textContent = 'Paste Flipkart FSNs (one per line):';
+        if (hnt) hnt.textContent = 'Flipkart FSNs: 8–24 alphanumeric characters (e.g. ETHHEFFT3EHNHSUF).';
+        txtIdentifiers.placeholder = "SARH7HX9EBUYSHYZ\nSARGXM2HZVBYFJPZ\nETHHEFFT3EHNHSUF";
+      }
+    }
+
+    function filterTable(mp) {
+      var rows = document.querySelectorAll('#products-table-body tr[data-marketplace]');
+      rows.forEach(function (tr) {
+        if (mp === 'all' || tr.getAttribute('data-marketplace') === mp) {
+          tr.style.display = '';
+        } else {
+          tr.style.display = 'none';
+        }
+      });
+    }
+
+    document.getElementById('btn-fill-amz').addEventListener('click', function () {
+      selMarketplace.value = 'amazon';
+      activateTab('tab-btn-amazon');
+      filterTable('amazon');
+      txtIdentifiers.value = SAMPLE_ASINS;
+      updateInputPlaceholder();
+    });
+
+    document.getElementById('btn-fill-fk').addEventListener('click', function () {
+      selMarketplace.value = 'flipkart';
+      activateTab('tab-btn-flipkart');
+      filterTable('flipkart');
+      txtIdentifiers.value = SAMPLE_FSNS;
+      updateInputPlaceholder();
+    });
+
+    document.getElementById('btn-clear-input').addEventListener('click', function () {
+      txtIdentifiers.value = '';
+      if (fileParsedBadge) fileParsedBadge.style.display = 'none';
+    });
+
+    document.getElementById('btn-clear-terminal').addEventListener('click', function () {
+      liveTerminal.innerHTML = '<div style="color:#64748B">[System] Terminal output cleared.</div>';
+    });
+
+    // File Drag & Drop Parser
+    fileDropZone.addEventListener('click', function () { fileInput.click(); });
+    fileDropZone.addEventListener('dragover', function (e) {
+      e.preventDefault();
+      fileDropZone.style.borderColor = 'var(--brand)';
+      fileDropZone.style.background = 'rgba(15, 118, 110, 0.05)';
+    });
+    fileDropZone.addEventListener('dragleave', function (e) {
+      e.preventDefault();
+      fileDropZone.style.borderColor = 'var(--border)';
+      fileDropZone.style.background = 'var(--bg)';
+    });
+    fileDropZone.addEventListener('drop', function (e) {
+      e.preventDefault();
+      fileDropZone.style.borderColor = 'var(--border)';
+      fileDropZone.style.background = 'var(--bg)';
+      if (e.dataTransfer.files && e.dataTransfer.files[0]) {
+        processUploadedFile(e.dataTransfer.files[0]);
+      }
+    });
+    fileInput.addEventListener('change', function () {
+      if (fileInput.files && fileInput.files[0]) {
+        processUploadedFile(fileInput.files[0]);
+      }
+    });
+
+    function processUploadedFile(file) {
+      var reader = new FileReader();
+      var isText = file.name.endsWith('.txt') || file.name.endsWith('.csv');
+      reader.onload = function (e) {
+        var content = e.target.result;
+        var textContent = '';
+        if (typeof content === 'string') {
+          textContent = content;
+        } else {
+          // Binary .xlsx - extract plain alphanumeric chunks
+          var bytes = new Uint8Array(content);
+          var str = '';
+          for (var i = 0; i < Math.min(bytes.length, 500000); i++) {
+            var c = bytes[i];
+            if ((c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 10 || c === 13 || c === 44) {
+              str += String.fromCharCode(c);
+            } else {
+              str += ' ';
+            }
+          }
+          textContent = str;
+        }
+
+        var mp = selMarketplace.value;
+        var ids = parseIdentifiers(textContent, mp);
+        if (!ids.length) {
+          // Try switching marketplace if matching identifiers found
+          var oppMp = mp === 'amazon' ? 'flipkart' : 'amazon';
+          var altIds = parseIdentifiers(textContent, oppMp);
+          if (altIds.length > ids.length) {
+            mp = oppMp;
+            selMarketplace.value = oppMp;
+            activateTab(oppMp === 'amazon' ? 'tab-btn-amazon' : 'tab-btn-flipkart');
+            ids = altIds;
+          }
+        }
+
+        if (ids.length > 0) {
+          txtIdentifiers.value = ids.join('\n');
+          fileParsedBadge.style.display = 'inline-block';
+          fileParsedBadge.innerHTML = '<span class="tag ok" style="font-size:0.75rem;padding:0.25rem 0.6rem">✓ Extracted ' + ids.length + ' ' + mp.toUpperCase() + ' identifiers from ' + file.name + '</span>';
+        } else {
+          alert('Could not find valid ' + mp.toUpperCase() + ' identifiers in ' + file.name);
+        }
+      };
+
+      if (isText) {
+        reader.readAsText(file);
+      } else {
+        reader.readAsArrayBuffer(file);
+      }
+    }
+
+    function parseIdentifiers(text, marketplace) {
+      var raw = String(text || '').replace(/[\r\n,;]+/g, ' ');
+      var tokens = raw.split(/\s+/).map(function (v) { return v.trim().toUpperCase(); }).filter(Boolean);
+      var seen = new Set();
+      var out = [];
+      tokens.forEach(function (id) {
+        if (seen.has(id)) return;
+        if (marketplace === 'amazon') {
+          if (/^[B0-9][A-Z0-9]{9}$/.test(id)) {
+            seen.add(id);
+            out.push(id);
+          }
+        } else {
+          if (/^[A-Z0-9]{8,24}$/.test(id)) {
+            seen.add(id);
+            out.push(id);
+          }
+        }
+      });
+      return out;
+    }
+
+    function appendTerminalLog(level, msg, timeStr) {
+      var line = document.createElement('div');
+      line.style.marginBottom = '2px';
+      var col = level === 'error' ? '#EF4444' : (level === 'warn' ? '#F59E0B' : '#10B981');
+      var badge = '<span style="color:' + col + ';font-weight:700">[' + (level || 'INFO').toUpperCase() + ']</span>';
+      var time = '<span style="color:#64748B">' + (timeStr ? timeStr.slice(11, 19) : new Date().toTimeString().slice(0, 8)) + '</span>';
+      line.innerHTML = time + ' ' + badge + ' ' + msg;
+      liveTerminal.appendChild(line);
+      liveTerminal.scrollTop = liveTerminal.scrollHeight;
+    }
+
+    // Streaming Log Poller
+    async function pollJobUpdates() {
+      if (!currentActiveJobId) return;
+      try {
+        var [jobRes, logsRes] = await Promise.all([
+          fetch('/api/reviews/jobs/' + currentActiveJobId),
+          fetch('/api/reviews/jobs/' + currentActiveJobId + '/logs?after=' + lastLogId)
+        ]);
+        if (!jobRes.ok) return;
+        var job = await jobRes.json();
+        var logsData = logsRes.ok ? await logsRes.json() : { logs: [] };
+
+        // Process new logs
+        if (logsData.logs && logsData.logs.length) {
+          logsData.logs.forEach(function (l) {
+            lastLogId = Math.max(lastLogId, l.id);
+            appendTerminalLog(l.level, l.message, l.created_at);
+
+            // Extract active product info from log if present
+            var m = l.message.match(/Processing [A-Z]+ product: ([A-Z0-9]+)/i);
+            if (m) {
+              liveActiveIdentifier.textContent = m[1];
+              liveActiveTitle.textContent = 'Connecting to marketplace…';
+            }
+            var mTitle = l.message.match(/Extracted [A-Z]+ ([A-Z0-9]+): "([^"]+)"/i);
+            if (mTitle) {
+              liveActiveIdentifier.textContent = mTitle[1];
+              liveActiveTitle.textContent = mTitle[2];
+            }
+          });
+        }
+
+        // Update progress bar & counters
+        var total = Math.max(1, Number(job.total || 1));
+        var processed = Number(job.processed || 0);
+        var pct = Math.min(100, Math.round((processed / total) * 100));
+        liveProgressBar.style.width = pct + '%';
+        liveCounterLabel.textContent = processed + ' / ' + total + ' Products (' + pct + '%)';
+        liveRateLabel.textContent = (job.ok_count || 0) + ' ok · ' + (job.fail_count || 0) + ' fail';
+        liveReviewsCaptured.textContent = (job.ok_count || 0) + ' Products Captured';
+
+        if (job.status !== 'queued' && job.status !== 'running') {
+          liveConsoleBadge.textContent = job.status.toUpperCase();
+          liveConsoleBadge.className = 'badge ' + (job.status === 'completed' ? 'ok' : 'err');
+          btnStart.disabled = false;
+          btnStop.disabled = true;
+          if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+          appendTerminalLog('info', 'Scraping run ended with status: ' + job.status);
+          setTimeout(function () { window.location.reload(); }, 2500);
+        }
+      } catch (err) {
+        /* silent retry on poll */
+      }
+    }
+
+    btnStart.addEventListener('click', async function () {
+      var mp = selMarketplace.value;
+      var text = txtIdentifiers.value;
+      var lookback = Number(document.getElementById('rv-lookback').value || 20);
+      var maxPages = Number(document.getElementById('rv-maxpages').value || 10);
+      var purgePrev = chkPurgePrevious.checked;
+      var ids = parseIdentifiers(text, mp);
+
+      if (!ids.length) {
+        alert('Please paste or upload at least one valid ' + (mp === 'amazon' ? 'ASIN (10 chars)' : 'FSN (8–24 chars)') + '.');
+        return;
+      }
+
+      btnStart.disabled = true;
+      btnStop.disabled = false;
+      liveConsole.style.display = 'block';
+      liveConsoleBadge.textContent = 'QUEUED';
+      liveConsoleBadge.className = 'badge running';
+      liveJobLabel.textContent = 'Submitting ' + ids.length + ' ' + mp.toUpperCase() + ' products…';
+      liveProgressBar.style.width = '2%';
+      appendTerminalLog('info', 'Submitting review scrape job for ' + ids.length + ' ' + mp.toUpperCase() + ' identifiers (Purge=' + purgePrev + ')');
+
+      try {
+        var res = await fetch('/api/reviews/start', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            marketplace: mp,
+            identifiers: ids,
+            lookback_days: lookback,
+            max_pages: maxPages,
+            purge_previous: purgePrev,
+          }),
+        });
+        var data = await res.json();
+        if (!res.ok) {
+          alert('Start failed: ' + (data.error || res.statusText));
+          btnStart.disabled = false;
+          btnStop.disabled = true;
+          appendTerminalLog('error', 'Job start failed: ' + (data.error || res.statusText));
+          return;
+        }
+
+        currentActiveJobId = data.jobId;
+        lastLogId = 0;
+        liveJobLabel.textContent = 'Job #' + data.jobId + ' · ' + mp.toUpperCase();
+        appendTerminalLog('info', 'Job #' + data.jobId + ' active. Initializing Chromium stealth instance…');
+        pollTimer = setInterval(pollJobUpdates, 1500);
+      } catch (err) {
+        alert('Network error: ' + err.message);
+        btnStart.disabled = false;
+        btnStop.disabled = true;
+      }
+    });
+
+    async function stopActiveScraper() {
+      btnStop.disabled = true;
+      if (btnLiveStop) btnLiveStop.disabled = true;
+      try {
+        await fetch('/api/reviews/stop', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ jobId: currentActiveJobId }),
+        });
+        appendTerminalLog('warn', 'Stop command sent to scraper.');
+      } catch (_) { /* ignore */ }
+      setTimeout(function () { window.location.reload(); }, 1200);
+    }
+
+    btnStop.addEventListener('click', stopActiveScraper);
+    if (btnLiveStop) btnLiveStop.addEventListener('click', stopActiveScraper);
+
+    // Auto-start polling if active job already running on page load
+    if (currentActiveJobId) {
+      liveConsole.style.display = 'block';
+      pollTimer = setInterval(pollJobUpdates, 1500);
+    }
+
+    // Purge Data Modal Actions
+    var purgeModal = document.getElementById('purge-confirm-modal');
+    var btnOpenPurge = document.getElementById('btn-open-purge-modal');
+    var btnClosePurge = document.getElementById('btn-close-purge-modal');
+    var btnCancelPurge = document.getElementById('btn-cancel-purge');
+    var btnConfirmPurge = document.getElementById('btn-confirm-purge');
+
+    if (btnOpenPurge) {
+      btnOpenPurge.addEventListener('click', function () {
+        var curMp = selMarketplace.value;
+        var lbl = document.getElementById('purge-scope-current-label');
+        if (lbl) lbl.textContent = 'Purge ' + curMp.toUpperCase() + ' Reviews Only';
+        purgeModal.classList.add('open');
+      });
+    }
+
+    function closePurgeModal() {
+      purgeModal.classList.remove('open');
+    }
+    if (btnClosePurge) btnClosePurge.addEventListener('click', closePurgeModal);
+    if (btnCancelPurge) btnCancelPurge.addEventListener('click', closePurgeModal);
+
+    if (btnConfirmPurge) {
+      btnConfirmPurge.addEventListener('click', async function () {
+        var scope = document.querySelector('input[name="purge-scope"]:checked').value;
+        btnConfirmPurge.disabled = true;
+        btnConfirmPurge.textContent = 'Purging…';
+        try {
+          var payload = scope === 'all' ? { all: true } : { marketplace: selMarketplace.value };
+          var res = await fetch('/api/reviews/purge', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+          });
+          var data = await res.json();
+          if (res.ok) {
+            alert('Purged ' + (data.purged.reviews || 0) + ' reviews, ' + (data.purged.daily || 0) + ' daily records.');
+            window.location.reload();
+          } else {
+            alert('Purge failed: ' + (data.error || res.statusText));
+            btnConfirmPurge.disabled = false;
+            btnConfirmPurge.textContent = 'Yes, Purge Data Now';
+          }
+        } catch (err) {
+          alert('Network error: ' + err.message);
+          btnConfirmPurge.disabled = false;
+          btnConfirmPurge.textContent = 'Yes, Purge Data Now';
+        }
+      });
+    }
+  })();
+</script>

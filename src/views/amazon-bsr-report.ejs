@@ -1,0 +1,114 @@
+<%- include('partials/header') %>
+
+<section class="panel">
+  <%- include('partials/tabs-amazon', { activeTab: 'bsr' }) %>
+  <h1>BSR Momentum Report</h1>
+  <p class="lead">
+    Simple Helium10 / Jungle Scout–style view: which ASINs rose or fell in Top-50,
+    and a plain-English “likely why” (sales velocity drives BSR).
+  </p>
+
+  <% if (disabled) { %>
+    <p style="color:var(--err);font-weight:600">AMAZON_DATABASE_URL is not configured.</p>
+  <% } else { %>
+    <form method="get" action="/amazon/bsr-report" style="display:flex;gap:0.75rem;flex-wrap:wrap;align-items:end;margin-bottom:1rem">
+      <label>Date<br /><input type="date" name="date" value="<%= date %>" /></label>
+      <label>Vertical<br />
+        <select name="category">
+          <option value="">All verticals</option>
+          <% categories.forEach(function(c) { %>
+            <option value="<%= c.id %>" <%= categoryId === c.id ? 'selected' : '' %>><%= c.label %></option>
+          <% }) %>
+        </select>
+      </label>
+      <label>Momentum<br />
+        <select name="momentum">
+          <option value="">All</option>
+          <option value="RISING" <%= momentum === 'RISING' ? 'selected' : '' %>>Rising</option>
+          <option value="FALLING" <%= momentum === 'FALLING' ? 'selected' : '' %>>Falling</option>
+          <option value="NEW" <%= momentum === 'NEW' ? 'selected' : '' %>>New</option>
+          <option value="EXITED" <%= momentum === 'EXITED' ? 'selected' : '' %>>Exited</option>
+          <option value="STABLE" <%= momentum === 'STABLE' ? 'selected' : '' %>>Stable</option>
+        </select>
+      </label>
+      <button class="btn" type="submit">Apply</button>
+      <a class="btn ghost"
+         href="/api/export/amazon-bsr-momentum.xlsx?date=<%= encodeURIComponent(date) %><%= categoryId ? ('&category=' + encodeURIComponent(categoryId)) : '' %><%= momentum ? ('&momentum=' + encodeURIComponent(momentum)) : '' %>">
+        Download Excel
+      </a>
+    </form>
+
+    <p class="muted" style="margin-top:0">
+      Comparing <strong><%= date %></strong> vs <strong><%= prevDate %></strong>.
+      Lower rank # = better. Need 2 scrape days for rise/fall; first day shows NEW only.
+    </p>
+
+    <div class="stats" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:0.75rem;margin-bottom:1rem">
+      <div class="stat"><div class="n"><%= summary.rising || 0 %></div><div class="l">Rising</div></div>
+      <div class="stat"><div class="n"><%= summary.falling || 0 %></div><div class="l">Falling</div></div>
+      <div class="stat"><div class="n"><%= summary.new || 0 %></div><div class="l">New</div></div>
+      <div class="stat"><div class="n"><%= summary.exited || 0 %></div><div class="l">Exited</div></div>
+      <div class="stat"><div class="n"><%= summary.stable || 0 %></div><div class="l">Stable</div></div>
+      <div class="stat"><div class="n"><%= summary.bigMovers || 0 %></div><div class="l">Big movers (±10)</div></div>
+    </div>
+  <% } %>
+</section>
+
+<% if (!disabled) { %>
+<section class="panel">
+  <table>
+    <thead>
+      <tr>
+        <th>Vertical</th>
+        <th>ASIN</th>
+        <th>Brand</th>
+        <th>Today</th>
+        <th>Yesterday</th>
+        <th>Δ</th>
+        <th>Momentum</th>
+        <th>Likely why</th>
+        <th>Signals</th>
+        <th>Price</th>
+        <th>Title</th>
+      </tr>
+    </thead>
+    <tbody>
+      <% if (!rows.length) { %>
+        <tr><td colspan="11" class="muted">No rows — run a Top-50 scrape first.</td></tr>
+      <% } %>
+      <% rows.forEach(function(r) {
+        var deltaLabel = r.rank_delta == null ? '—' : (r.rank_delta > 0 ? ('↑' + r.rank_delta) : (r.rank_delta < 0 ? ('↓' + Math.abs(r.rank_delta)) : '0'));
+        var momClass = '';
+        if (r.momentum === 'RISING' || r.momentum === 'RISING_FAST' || r.momentum === 'NEW') momClass = 'ok';
+        if (r.momentum === 'FALLING' || r.momentum === 'FALLING_FAST' || r.momentum === 'EXITED') momClass = 'err';
+      %>
+        <tr>
+          <td><%= r.category_label %></td>
+          <td class="mono"><a href="<%= r.product_url %>" target="_blank" rel="noopener"><%= r.asin %></a></td>
+          <td><%= r.brand_name || '—' %></td>
+          <td><%= r.rank_today != null ? ('#' + r.rank_today) : '—' %></td>
+          <td><%= r.rank_yesterday != null ? ('#' + r.rank_yesterday) : '—' %></td>
+          <td><strong><%= deltaLabel %></strong></td>
+          <td><span class="badge <%= momClass %>"><%= r.momentum %></span></td>
+          <td style="max-width:320px;font-size:0.88rem"><%= r.why %></td>
+          <td style="max-width:180px;font-size:0.82rem" class="muted"><%= (r.signals || []).join(' · ') || '—' %></td>
+          <td><%= r.price_today != null ? ('₹' + r.price_today) : '—' %></td>
+          <td style="max-width:220px"><%= (r.item_name || '—').slice(0, 70) %></td>
+        </tr>
+      <% }) %>
+    </tbody>
+  </table>
+</section>
+
+<section class="panel">
+  <h2 style="margin:0 0 0.5rem;font-size:1.05rem">How to read this (simple)</h2>
+  <ul class="muted" style="margin:0;padding-left:1.2rem;line-height:1.55">
+    <li><strong>Rising</strong> = better Top-50 slot (smaller #) — usually more sales velocity than peers.</li>
+    <li><strong>Falling</strong> = lost ground — peers sold faster (price, ads, stock, listing).</li>
+    <li><strong>Signals</strong> = price / rating / review changes we detected vs yesterday.</li>
+    <li>Like Helium10 / Jungle Scout: BSR is a lagging sales-velocity signal, not review count alone.</li>
+  </ul>
+</section>
+<% } %>
+
+<%- include('partials/footer') %>

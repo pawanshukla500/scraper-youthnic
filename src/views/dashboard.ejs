@@ -1,0 +1,140 @@
+<%- include('partials/header') %>
+
+<div class="panel">
+<% if (typeof sellerSession !== 'undefined' && sellerSession && sellerSession.isExpired) { %>
+  <div class="flash err" style="margin-bottom:1.25rem;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.75rem">
+    <div style="font-size:0.9rem">
+      <strong>⚠️ Flipkart Seller Hub Session Notice:</strong> When running the Desktop Sync Tool, log in with your Flipkart credentials in Chrome.
+    </div>
+    <a href="/settings#tab-seller" class="btn" style="background:#fff;color:#dc2626;border:1px solid #f87171;padding:0.35rem 0.75rem;font-size:0.82rem;font-weight:600">Seller Settings &rarr;</a>
+  </div>
+<% } %>
+  <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:1rem;flex-wrap:wrap">
+    <div>
+      <div style="display:flex;align-items:center;gap:0.75rem;flex-wrap:wrap">
+        <h1 style="margin:0;font-size:1.45rem">Flipkart Offer Scraping</h1>
+        <span class="badge" style="background:var(--card-bg, #fff);border:1px solid var(--border);color:var(--text);font-size:0.75rem;padding:0.25rem 0.6rem;display:inline-flex;align-items:center;gap:0.35rem">
+          <span style="width:7px;height:7px;border-radius:50%;background:#10b981;display:inline-block"></span>
+          Desktop Sync Active
+        </span>
+      </div>
+      <p class="muted" style="margin:0.25rem 0 0;font-size:0.85rem">
+        Daily Flipkart Seller Hub promotion sync, discount campaigns, and SKU eligibility catalog.
+      </p>
+    </div>
+    <div class="toolbar" style="margin:0">
+      <a class="btn" href="/listings">View Listings</a>
+      <a class="btn ghost" href="/offers">All Offers</a>
+      <a class="btn ghost" href="/api/export/listings.xlsx">Download XLSX</a>
+      <a class="btn ghost" href="/health">Health</a>
+    </div>
+  </div>
+
+  <div class="stats" style="margin-top:1.1rem">
+    <div class="stat"><div class="n"><%= stats.offer_count %></div><div class="l">Offers</div></div>
+    <div class="stat"><div class="n"><%= stats.ongoing_count %></div><div class="l">Ongoing</div></div>
+    <div class="stat"><div class="n"><%= stats.listings_today %></div><div class="l">Listings today</div></div>
+    <div class="stat"><div class="n"><%= stats.skus_today %></div><div class="l">SKUs today</div></div>
+    <div class="stat"><div class="n"><%= stats.new_listings_today || 0 %></div><div class="l">New today</div></div>
+  </div>
+
+  <div class="flash info" style="margin-top:1.25rem;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.75rem;background:#064e3b;color:#a7f3d0;border:1px solid #059669;padding:0.75rem 1rem;border-radius:8px">
+    <div style="display:flex;align-items:center;gap:0.6rem">
+      <span style="font-size:1.25rem">💻</span>
+      <div>
+        <strong style="color:#ecfdf5">Desktop Sync Active:</strong> Flipkart Offer Scraping is performed via the portable Windows tool (<strong>Flipkart-Offer-Scraper.exe</strong>) and streamed directly to this VPS database.
+        <div style="font-size:0.82rem;color:#6ee7b7;margin-top:0.2rem">
+          Latest sync: <strong><%= stats.listings_today %> listings</strong> across <strong><%= stats.ongoing_count %> offers</strong> today.
+        </div>
+      </div>
+    </div>
+    <a href="/listings" class="btn" style="background:#059669;color:#fff;border:none;padding:0.35rem 0.85rem;font-size:0.82rem;font-weight:600">View Offer Reports &rarr;</a>
+  </div>
+</div>
+
+<% if (activeJob) { %>
+<div class="panel" style="border-left:4px solid #3b82f6">
+  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem">
+    <div style="display:flex;align-items:center;gap:0.6rem">
+      <span class="badge running" style="font-size:0.75rem">Job #<%= activeJob.id %> Running</span>
+      <strong style="font-size:0.95rem">Sync in Progress</strong>
+    </div>
+    <span class="mono muted" style="font-size:0.85rem">
+      <%= activeJob.processed || 0 %> / <%= activeJob.total_offers != null ? activeJob.total_offers : '?' %> offers (<%= activeJob.status %>)
+    </span>
+  </div>
+  <% if (activeJob.total_offers) { 
+       const pct = Math.min(100, Math.round(((activeJob.processed || 0) / activeJob.total_offers) * 100));
+  %>
+  <div style="margin-top:0.75rem;height:6px;width:100%;background:var(--border);border-radius:99px;overflow:hidden">
+    <div style="height:100%;width:<%= pct %>%;background:#3b82f6;border-radius:99px;transition:width 0.4s ease"></div>
+  </div>
+  <% } %>
+</div>
+<% } %>
+
+<% if (typeof byDiscount !== 'undefined' && byDiscount && byDiscount.length) { %>
+<div class="panel">
+  <h2 style="font-size:1.1rem;margin-top:0">Offers By Discount</h2>
+  <table>
+    <thead><tr><th>Discount Tier</th><th>Total Offers</th><th>Ongoing Active</th></tr></thead>
+    <tbody>
+      <% byDiscount.forEach(function(r) { %>
+        <tr>
+          <td><strong><%= r.discount_text %></strong></td>
+          <td class="mono"><%= r.offers %></td>
+          <td class="mono"><%= r.ongoing %></td>
+        </tr>
+      <% }) %>
+    </tbody>
+  </table>
+</div>
+<% } %>
+
+<div class="panel">
+  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.75rem">
+    <h2 style="font-size:1.1rem;margin:0">Recent Sync Jobs</h2>
+    <span class="muted" style="font-size:0.82rem">Triggered via Desktop Tool / Scheduler</span>
+  </div>
+  <table>
+    <thead>
+      <tr><th>Job ID</th><th>Status</th><th>Offers Synced</th><th>Triggered By</th><th>Started</th></tr>
+    </thead>
+    <tbody>
+      <% if (!jobs.length) { %><tr><td colspan="5" class="muted">No jobs yet</td></tr><% } %>
+      <% jobs.slice(0, 8).forEach(function(j) { %>
+        <tr>
+          <td class="mono">#<%= j.id %></td>
+          <td><span class="badge <%= j.status %>"><%= j.status %></span></td>
+          <td class="mono"><%= j.processed || 0 %> / <%= j.total_offers != null ? j.total_offers : '—' %></td>
+          <td class="muted" style="font-size:0.85rem"><%= j.triggered_by || 'system' %></td>
+          <td class="muted"><%= j.started_at ? new Date(j.started_at).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' }) : '—' %></td>
+        </tr>
+      <% }) %>
+    </tbody>
+  </table>
+</div>
+
+<div class="panel" style="background:var(--card-bg);border:1px solid var(--border)">
+  <h2 style="font-size:1.1rem;margin-top:0">Desktop Scraper Instructions</h2>
+  <p class="muted" style="font-size:0.88rem;line-height:1.6;margin-bottom:0.75rem">
+    To sync Flipkart promotions and eligible listings without VPS datacenter IP or CAPTCHA restrictions:
+  </p>
+  <ol style="font-size:0.88rem;color:var(--text);line-height:1.8;padding-left:1.25rem;margin:0">
+    <li>Open <strong>Flipkart-Offer-Scraper.exe</strong> on an office desktop PC.</li>
+    <li>Log in to Flipkart Seller Hub in the Chrome window that appears and complete any OTP or verification.</li>
+    <li>The tool automatically detects login, downloads all promotion CSVs, and inserts listings directly into this VPS database.</li>
+    <li>Refresh this page or check <a href="/listings" style="color:#0d9488;font-weight:600">Listings Reports</a> to view updated data.</li>
+  </ol>
+</div>
+
+<script>
+(function () {
+  const hasActiveJob = <%= activeJob ? 'true' : 'false' %>;
+  if (hasActiveJob) {
+    setTimeout(() => location.reload(), 5000);
+  }
+})();
+</script>
+
+<%- include('partials/footer') %>

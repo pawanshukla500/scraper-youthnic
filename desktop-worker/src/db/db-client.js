@@ -261,12 +261,13 @@ async function ensureSchema() {
 async function getDbStats() {
   try {
     const today = new Date().toISOString().slice(0, 10);
-    const [offersRes, listingsRes, uniqueRes, pricesRes, jobsRes] = await Promise.all([
+    const [offersRes, listingsRes, uniqueRes, pricesRes, jobsRes, recallRes] = await Promise.all([
       query('SELECT COUNT(*)::int AS count FROM offers').catch(() => ({ rows: [{ count: 0 }] })),
       query('SELECT COUNT(*)::int AS count FROM offer_listings').catch(() => ({ rows: [{ count: 0 }] })),
       query('SELECT COUNT(*)::int AS count FROM unique_listings').catch(() => ({ rows: [{ count: 0 }] })),
       query('SELECT COUNT(*)::int AS count, COUNT(CASE WHEN status=\'ok\' THEN 1 END)::int AS ok_count FROM listing_selling_prices WHERE price_date = $1', [today]).catch(() => ({ rows: [{ count: 0, ok_count: 0 }] })),
-      query('SELECT id, status, total_offers, processed, started_at FROM scrape_jobs ORDER BY id DESC LIMIT 1').catch(() => ({ rows: [] }))
+      query('SELECT id, status, total_offers, processed, started_at FROM scrape_jobs ORDER BY id DESC LIMIT 1').catch(() => ({ rows: [] })),
+      query('SELECT COUNT(*)::int AS count FROM flipkart_recall_candidates').catch(() => ({ rows: [{ count: 0 }] }))
     ]);
 
     return {
@@ -275,6 +276,7 @@ async function getDbStats() {
       totalUniqueListings: uniqueRes.rows[0]?.count || 0,
       todayPrices: pricesRes.rows[0]?.count || 0,
       todayPricesOk: pricesRes.rows[0]?.ok_count || 0,
+      totalRecalls: recallRes.rows[0]?.count || 0,
       latestOfferJob: jobsRes.rows[0] || null
     };
   } catch (err) {

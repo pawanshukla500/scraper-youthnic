@@ -1,0 +1,97 @@
+<%- include('partials/header') %>
+
+<div class="panel">
+  <%- include('partials/tabs-flipkart', { activeTab: 'offers' }) %>
+  <h1>Listings report</h1>
+  <p class="lead">
+    CSV columns + <strong>Offer ID</strong> + <strong>Downloaded date</strong>.
+    Last column: <strong>Scraper Selling Price</strong> (Flipkart.com price for that offer scrape date — works for past dates).
+  </p>
+
+  <form class="filters" method="get" action="/listings" id="filter-form">
+    <label>Search SKU / FSN / Listing
+      <input type="search" name="q" value="<%= q || '' %>" placeholder="T24-Romio…" />
+    </label>
+    <label>Date
+      <input type="date" name="date" value="<%= date || '' %>" />
+    </label>
+    <label>Offer ID
+      <input type="text" name="offer_id" value="<%= offerId || '' %>" placeholder="nb:mp:…" />
+    </label>
+    <label>New only
+      <select name="new_only">
+        <option value="" <%= !newOnly ? 'selected' : '' %>>All</option>
+        <option value="1" <%= newOnly ? 'selected' : '' %>>New listings only</option>
+      </select>
+    </label>
+    <button class="btn" type="submit">Filter</button>
+    <a class="btn ghost" href="/listings">Today</a>
+    <a class="btn" id="btn-xlsx" href="#">Download XLSX</a>
+  </form>
+
+  <p class="muted"><%= total %> rows</p>
+
+  <table>
+    <thead>
+      <tr>
+        <th>Listing ID</th>
+        <th>FSN</th>
+        <th>SKU ID</th>
+        <th>MRP(Rs)</th>
+        <th>Selling Price(Rs)</th>
+        <th>Benchmark Price(Rs)</th>
+        <th>Offer ID</th>
+        <th>Offer</th>
+        <th>New?</th>
+        <th>Downloaded Date</th>
+        <th>Scraper Selling Price</th>
+      </tr>
+    </thead>
+    <tbody>
+      <% if (!listings.length) { %>
+        <tr><td colspan="11" class="muted">No rows — scrape first or change filters</td></tr>
+      <% } %>
+      <% listings.forEach(function(l) { %>
+        <tr>
+          <td class="mono"><%= l.listing_id || '—' %></td>
+          <td class="mono"><%= l.fsn || '—' %></td>
+          <td class="mono"><%= l.sku || '—' %></td>
+          <td class="mono"><%= l.mrp != null ? l.mrp : '—' %></td>
+          <td class="mono"><%= l.selling_price != null ? l.selling_price : '—' %></td>
+          <td class="mono"><%= l.benchmark_price != null ? l.benchmark_price : '—' %></td>
+          <td class="mono"><a href="/offers/<%= encodeURIComponent(l.offer_id) %>"><%= l.offer_id %></a></td>
+          <td><%= l.offer_title || '—' %> <% if (l.discount_text) { %><span class="muted">(<%= l.discount_text %>)</span><% } %></td>
+          <td><% if (l.is_new) { %><span class="badge Ongoing">NEW</span><% } else { %><span class="muted">—</span><% } %></td>
+          <td class="muted"><%= l.downloaded_at ? fmtDate(l.downloaded_at) : '—' %></td>
+          <td class="mono"><%= l.fk_selling_price != null ? l.fk_selling_price : '—' %></td>
+        </tr>
+      <% }) %>
+    </tbody>
+  </table>
+
+  <div class="pager">
+    <% if (page > 1) { %>
+      <a class="btn ghost" href="/listings?page=<%= page-1 %>&q=<%= encodeURIComponent(q||'') %>&date=<%= date||'' %>&offer_id=<%= encodeURIComponent(offerId||'') %>&new_only=<%= newOnly ? '1' : '' %>">Prev</a>
+    <% } %>
+    <span class="muted">Page <%= page %> / <%= pages %></span>
+    <% if (page < pages) { %>
+      <a class="btn ghost" href="/listings?page=<%= page+1 %>&q=<%= encodeURIComponent(q||'') %>&date=<%= date||'' %>&offer_id=<%= encodeURIComponent(offerId||'') %>&new_only=<%= newOnly ? '1' : '' %>">Next</a>
+    <% } %>
+  </div>
+</div>
+
+<script>
+(function () {
+  const btn = document.getElementById('btn-xlsx');
+  btn?.addEventListener('click', function (e) {
+    e.preventDefault();
+    const p = new URLSearchParams(window.location.search);
+    if (p.get('new_only') === '1') p.set('new', '1');
+    p.delete('new_only');
+    p.delete('page');
+    window.location.href = '/api/export/listings.xlsx?' + p.toString();
+  });
+})();
+</script>
+
+<%- include('partials/footer') %>

@@ -1,0 +1,73 @@
+<%- include('partials/header') %>
+
+<section class="panel">
+  <%- include('partials/tabs-amazon', { activeTab: 'reports' }) %>
+  <h1>Amazon daily reports</h1>
+  <p class="lead">Category-wise Top-50 ASIN details saved to Prisma each day.</p>
+
+  <% if (disabled) { %>
+    <p style="color:var(--err);font-weight:600">AMAZON_DATABASE_URL is not configured.</p>
+  <% } else { %>
+    <% if (typeof req !== 'undefined' && req.query && req.query.msg === 'dotd_started') { %>
+<div style="background:var(--success);color:#fff;padding:0.75rem;margin-bottom:1rem;border-radius:4px;">
+  DOTD scrape started in the background!
+</div>
+<% } %>
+<% if (typeof req !== 'undefined' && req.query && req.query.err) { %>
+<div style="background:var(--err);color:#fff;padding:0.75rem;margin-bottom:1rem;border-radius:4px;">
+  Error: <%= req.query.err %>
+</div>
+<% } %>
+    <form method="get" action="/amazon/reports" style="display:flex;gap:0.75rem;flex-wrap:wrap;align-items:end;margin-bottom:1rem">
+      <label>Date<br /><input type="date" name="date" value="<%= date %>" /></label>
+      <label>Category<br />
+        <select name="category">
+          <option value="">All</option>
+          <% categories.forEach(function(c) { %>
+            <option value="<%= c.id %>" <%= categoryId === c.id ? 'selected' : '' %>><%= c.label %></option>
+          <% }) %>
+        </select>
+      </label>
+      <button class="btn" type="submit">Filter</button>
+      <button class="btn" type="submit" formmethod="post" formaction="/api/amazon/dotd-scrape" name="ui" value="1" style="background-color: var(--primary); color: white;">Run DOTD Price Scrape Now</button>
+      <a class="btn"
+         href="/api/export/amazon-top50.xlsx?date=<%= encodeURIComponent(date) %><%= categoryId ? ('&category=' + encodeURIComponent(categoryId)) : '' %>">
+        Download RankReady Excel
+      </a>
+    </form>
+    <p class="muted" style="margin-top:0">
+      Excel includes <strong>Top50 Ranking</strong> sheet + category sheets with all RankReady field keys
+      (Amazon Saree / Amazon Kurta matrix), ranking, ASIN, prices, images, and intelligence fields.
+    </p>
+
+    <table>
+      <thead>
+        <tr>
+          <th>Rank</th><th>Category</th><th>ASIN</th><th>Brand</th><th>Title</th>
+          <th>Price</th><th>MRP</th><th>Color</th><th>Fabric</th><th>FB imgs</th>
+        </tr>
+      </thead>
+      <tbody>
+        <% if (!rows.length) { %>
+          <tr><td colspan="10" class="muted">No rows for this date.</td></tr>
+        <% } %>
+        <% rows.forEach(function(r) { %>
+          <tr>
+            <td><%= r.rank || '—' %></td>
+            <td><%= r.category_label %></td>
+            <td class="mono"><a href="https://www.amazon.in/dp/<%= r.asin %>" target="_blank" rel="noopener"><%= r.asin %></a></td>
+            <td><%= r.brand_name || '—' %></td>
+            <td style="max-width:260px"><%= (r.item_name || '—').slice(0, 70) %></td>
+            <td><%= r.standard_price != null ? ('₹' + r.standard_price) : '—' %></td>
+            <td><%= r.maximum_retail_price != null ? ('₹' + r.maximum_retail_price) : '—' %></td>
+            <td><%= r.color_name || '—' %></td>
+            <td><%= r.fabric_type || r.material_type || '—' %></td>
+            <td><%= Array.isArray(r.firebase_images) && r.firebase_images.length ? r.firebase_images.length : '—' %></td>
+          </tr>
+        <% }) %>
+      </tbody>
+    </table>
+  <% } %>
+</section>
+
+<%- include('partials/footer') %>

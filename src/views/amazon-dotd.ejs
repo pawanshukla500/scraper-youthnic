@@ -1,0 +1,75 @@
+<%- include('partials/header') %>
+
+<div class="panel">
+  <%- include('partials/tabs-amazon', { activeTab: 'dotd' }) %>
+  <% if (typeof req !== 'undefined' && req.query && req.query.msg === 'dotd_started') { %>
+    <div style="background: #10b981; color: #ffffff; padding: 0.85rem 1.25rem; margin-bottom: 1.25rem; border-radius: 6px; font-weight: 500; display: flex; align-items: center; gap: 0.5rem;">
+      <span>✓</span>
+      <span>DOTD price scrape successfully started in the background! 5 browser workers are scraping Amazon.in prices and updating the Google Sheet.</span>
+    </div>
+  <% } %>
+
+  <% if (typeof req !== 'undefined' && req.query && req.query.err) { %>
+    <div style="background: #ef4444; color: #ffffff; padding: 0.85rem 1.25rem; margin-bottom: 1.25rem; border-radius: 6px; font-weight: 500;">
+      Scrape failed to start: <%= req.query.err %>
+    </div>
+  <% } %>
+
+  <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:1.5rem; flex-wrap:wrap; margin-bottom:1.5rem;">
+    <div>
+      <h1 style="margin:0 0 0.35rem 0; font-size:1.5rem; font-weight:700;">Amazon DOTD Price Scraping</h1>
+      <p class="muted" style="margin:0; font-size:0.95rem;">
+        Automated &amp; on-demand Amazon.in price scraping engine mapped directly to your Google Sheet.
+      </p>
+    </div>
+    <div>
+      <form method="post" action="/api/amazon/dotd-scrape" style="margin:0;">
+        <input type="hidden" name="ui" value="1" />
+        <input type="hidden" name="source" value="dotd" />
+        <button class="btn" type="submit" style="background: var(--primary); color: #fff; padding: 0.65rem 1.3rem; font-size: 0.95rem; font-weight: 600; display: inline-flex; align-items: center; gap: 0.5rem; cursor: pointer; border: none; border-radius: 6px; box-shadow: 0 1px 3px rgba(0,0,0,0.1);">
+          <span>▶</span> Run DOTD Price Scrape Now
+        </button>
+      </form>
+    </div>
+  </div>
+
+  <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 1rem; margin-bottom: 1.5rem;">
+    <div style="background: var(--card-bg, #ffffff); border: 1px solid var(--border); border-radius: 8px; padding: 1.25rem;">
+      <div style="font-size: 0.85rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; font-weight: 600; margin-bottom: 0.5rem;">Google Sheet Target</div>
+      <div style="font-size: 1.15rem; font-weight: 700; margin-bottom: 0.25rem;">Sheet: DOTD</div>
+      <div style="font-size: 0.85rem; color: var(--muted); word-break: break-all; margin-bottom: 0.75rem;">ID: 1z-Ptvj1SVAoASp_0JNjwx_78iTnzqePBkYTjH4kYZ4k</div>
+      <a href="https://docs.google.com/spreadsheets/d/1z-Ptvj1SVAoASp_0JNjwx_78iTnzqePBkYTjH4kYZ4k/edit" target="_blank" rel="noopener noreferrer" class="btn ghost" style="display: inline-flex; align-items: center; gap: 0.35rem; font-size: 0.85rem; padding: 0.35rem 0.75rem; text-decoration: none;">
+        Open Sheet ↗
+      </a>
+    </div>
+
+    <div style="background: var(--card-bg, #ffffff); border: 1px solid var(--border); border-radius: 8px; padding: 1.25rem;">
+      <div style="font-size: 0.85rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; font-weight: 600; margin-bottom: 0.5rem;">Tier Prioritization</div>
+      <div style="font-size: 1.15rem; font-weight: 700; margin-bottom: 0.25rem;">DRR Tiering (Col F)</div>
+      <div style="font-size: 0.9rem; color: var(--muted); margin-bottom: 0.5rem;">
+        Order: <strong style="color: #6366f1;">Platinum</strong> ➔ <strong style="color: #eab308;">Gold</strong> ➔ <strong style="color: #94a3b8;">Silver</strong> ➔ Remaining
+      </div>
+      <div style="font-size: 0.85rem; color: var(--muted);">ASINs read from Column D (Amazon.in)</div>
+    </div>
+
+    <div style="background: var(--card-bg, #ffffff); border: 1px solid var(--border); border-radius: 8px; padding: 1.25rem;">
+      <div style="font-size: 0.85rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; font-weight: 600; margin-bottom: 0.5rem;">Automation &amp; Output</div>
+      <div style="font-size: 1.15rem; font-weight: 700; margin-bottom: 0.25rem;">Nightly at 3:00 AM IST</div>
+      <div style="font-size: 0.9rem; color: var(--muted); margin-bottom: 0.5rem;">
+        5 Concurrent browser workers
+      </div>
+      <div style="font-size: 0.85rem; color: var(--muted);">Written to Column K onwards (weekly date stamps)</div>
+    </div>
+  </div>
+
+  <div style="background: var(--card-bg, #ffffff); border: 1px solid var(--border); border-radius: 8px; padding: 1.25rem;">
+    <h2 style="font-size: 1.1rem; font-weight: 600; margin: 0 0 0.75rem 0;">Workflow Information</h2>
+    <ul style="margin: 0; padding-left: 1.25rem; font-size: 0.9rem; line-height: 1.6; color: var(--text-color);">
+      <li><strong>Weekly/Daily Columns:</strong> The system identifies the next available column starting from Column K (or updates today's column if already created).</li>
+      <li><strong>Automatic Flushes:</strong> Workers scrape ASIN prices asynchronously and flush batches of 20 prices directly into the Google Sheet so you never lose progress.</li>
+      <li><strong>Zero Downtime / Background Processing:</strong> Clicking "Run DOTD Price Scrape Now" starts the job as an asynchronous background worker without freezing your browser.</li>
+    </ul>
+  </div>
+</div>
+
+<%- include('partials/footer') %>

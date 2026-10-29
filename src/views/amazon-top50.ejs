@@ -1,0 +1,180 @@
+<%- include('partials/header') %>
+
+<section class="panel">
+  <%- include('partials/tabs-amazon', { activeTab: 'top50' }) %>
+  <h1>Amazon Top 50 — Verticals</h1>
+  <p class="lead">
+    Daily bestsellers scrape (Prisma DB) → open each ASIN → save RankReady fields →
+    Firebase images once per ASIN. Failed ASINs retry at most <strong>2</strong> times.
+  </p>
+
+  <% if (disabled) { %>
+    <p style="color:var(--err);font-weight:600">AMAZON_DATABASE_URL is not configured.</p>
+  <% } else { %>
+    <div style="display:flex;gap:0.6rem;flex-wrap:wrap;align-items:center;margin-bottom:1rem">
+      <button class="btn" id="btn-amz-start" <%= activeJob ? 'disabled' : '' %>>Start all verticals</button>
+      <select id="amz-category" style="padding:0.45rem 0.6rem">
+        <option value="">All categories</option>
+        <% categories.forEach(function(c) { %>
+          <option value="<%= c.id %>"><%= c.label %></option>
+        <% }) %>
+      </select>
+      <button class="btn ghost" id="btn-amz-one" <%= activeJob ? 'disabled' : '' %>>Start selected</button>
+      <a class="btn ghost" href="/api/export/amazon-top50.xlsx">Download today’s RankReady Excel</a>
+      <span class="muted" id="amz-status">
+        <%= activeJob ? ('Job #' + activeJob.id + ' · ' + activeJob.status) : 'Idle' %>
+      </span>
+    </div>
+    <p class="muted" style="margin-top:0">
+      Edit default bestsellers links under <a href="/amazon/settings">Category URLs</a>.
+      Cron: <code>AMAZON_CRON_EXPR</code> (default 10:00 IST).
+      <a href="/amazon/reports">Daily reports + RankReady Excel download</a>.
+    </p>
+  <% } %>
+</section>
+
+<% if (!disabled) { %>
+<section class="panel">
+  <h2 style="margin:0 0 0.75rem;font-size:1.05rem">Enabled verticals</h2>
+  <table>
+    <thead><tr><th>Category</th><th>Browse node</th><th>Enabled</th><th>Bestsellers URL</th></tr></thead>
+    <tbody>
+      <% categories.forEach(function(c) { %>
+        <tr>
+          <td><%= c.label %></td>
+          <td class="mono"><%= c.browse_node || '—' %></td>
+          <td><%= c.enabled ? 'Yes' : 'No' %></td>
+          <td style="max-width:420px;word-break:break-all;font-size:0.85rem">
+            <a href="<%= c.bestsellers_url %>" target="_blank" rel="noopener"><%= c.bestsellers_url %></a>
+          </td>
+        </tr>
+      <% }) %>
+    </tbody>
+  </table>
+</section>
+
+<section class="panel">
+  <h2 style="margin:0 0 0.5rem;font-size:1.05rem">Job log</h2>
+  <div class="logbox" id="amz-log" style="min-height:220px"><%= activeJob ? 'Loading…' : 'Start a scrape to see progress.' %></div>
+</section>
+
+<section class="panel">
+  <h2 style="margin:0 0 0.5rem;font-size:1.05rem">Today’s Top 50 (preview)</h2>
+  <table>
+    <thead>
+      <tr>
+        <th>Cat</th><th>#</th><th>ASIN</th><th>Brand</th><th>Title</th><th>Price</th><th>Images</th><th>Status</th>
+      </tr>
+    </thead>
+    <tbody>
+      <% if (!todayRanks.length) { %>
+        <tr><td colspan="8" class="muted">No ranks for today yet — run a scrape.</td></tr>
+      <% } %>
+      <% todayRanks.forEach(function(r) { %>
+        <tr>
+          <td><%= r.category_label %></td>
+          <td><%= r.rank %></td>
+          <td class="mono"><a href="https://www.amazon.in/dp/<%= r.asin %>" target="_blank" rel="noopener"><%= r.asin %></a></td>
+          <td><%= r.brand_name || '—' %></td>
+          <td style="max-width:280px"><%= (r.item_name || r.title || '—').slice(0, 80) %></td>
+          <td><%= r.standard_price != null ? ('₹' + r.standard_price) : '—' %></td>
+          <td><%= Array.isArray(r.firebase_images) && r.firebase_images.length ? r.firebase_images.length : '—' %></td>
+          <td><%= r.scrape_status || '—' %></td>
+        </tr>
+      <% }) %>
+    </tbody>
+  </table>
+</section>
+
+<section class="panel">
+  <h2 style="margin:0 0 0.5rem;font-size:1.05rem">Recent jobs</h2>
+  <table>
+    <thead><tr><th>ID</th><th>Status</th><th>Progress</th><th>OK / Fail</th><th>Started</th></tr></thead>
+    <tbody>
+      <% if (!jobs.length) { %>
+        <tr><td colspan="5" class="muted">No Amazon jobs yet</td></tr>
+      <% } %>
+      <% jobs.forEach(function(j) { %>
+        <tr>
+          <td>#<%= j.id %></td>
+          <td><span class="badge <%= j.status %>"><%= j.status %></span></td>
+          <td><%= j.processed || 0 %>/<%= j.total || 0 %></td>
+          <td><%= j.ok_count || 0 %> / <%= j.fail_count || 0 %></td>
+          <td><%= fmtDate(j.started_at) %></td>
+        </tr>
+      <% }) %>
+    </tbody>
+  </table>
+</section>
+
+<script>
+(function () {
+  let jobId = <%= activeJob ? activeJob.id : 'null' %>;
+  let afterLog = 0;
+  const logEl = document.getElementById('amz-log');
+  const statusEl = document.getElementById('amz-status');
+  const btnAll = document.getElementById('btn-amz-start');
+  const btnOne = document.getElementById('btn-amz-one');
+
+  function setBusy(busy) {
+    if (btnAll) btnAll.disabled = busy;
+    if (btnOne) btnOne.disabled = busy;
+  }
+
+  async function start(categoryId) {
+    setBusy(true);
+    afterLog = 0;
+    if (logEl) logEl.textContent = 'Starting…';
+    const body = categoryId ? { categoryId } : {};
+    const res = await fetch('/api/amazon/top50-scrape', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      setBusy(false);
+      alert(data.error || 'Failed to start');
+      return;
+    }
+    jobId = data.jobId;
+    statusEl.textContent = 'Job #' + jobId + ' · queued';
+    poll();
+  }
+
+  async function poll() {
+    if (!jobId) return;
+    try {
+      const res = await fetch('/api/amazon/jobs/' + jobId + '?after=' + afterLog);
+      const data = await res.json();
+      if (data.logs && data.logs.length) {
+        const lines = data.logs.map(function (l) {
+          afterLog = Math.max(afterLog, l.id);
+          return '[' + l.level + '] ' + l.message;
+        });
+        logEl.textContent = (logEl.textContent === 'Loading…' || logEl.textContent === 'Starting…' ? '' : logEl.textContent + '\n') + lines.join('\n');
+        logEl.scrollTop = logEl.scrollHeight;
+      }
+      statusEl.textContent = 'Job #' + data.id + ' · ' + data.status + ' · ' + (data.processed || 0) + '/' + (data.total || 0);
+      if (data.status === 'queued' || data.status === 'running') {
+        setTimeout(poll, 2500);
+      } else {
+        setBusy(false);
+        setTimeout(function () { location.reload(); }, 1500);
+      }
+    } catch (e) {
+      setTimeout(poll, 4000);
+    }
+  }
+
+  if (btnAll) btnAll.addEventListener('click', function () { start(null); });
+  if (btnOne) btnOne.addEventListener('click', function () {
+    const cat = document.getElementById('amz-category').value;
+    start(cat || null);
+  });
+  if (jobId) { setBusy(true); poll(); }
+})();
+</script>
+<% } %>
+
+<%- include('partials/footer') %>

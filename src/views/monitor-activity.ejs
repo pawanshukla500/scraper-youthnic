@@ -1,0 +1,102 @@
+<%- include('partials/header') %>
+
+<section class="panel">
+  <h1>Scraping activity</h1>
+  <p class="lead">Recent offer, selling-price, recall, and Myntra category jobs.</p>
+</section>
+
+<%- include('partials/tabs-monitor', { activeTab: 'activity' }) %>
+
+<section class="panel">
+  <h2 style="margin:0 0 0.75rem;font-size:1.05rem">Offer jobs</h2>
+  <table>
+    <thead><tr><th>ID</th><th>Status</th><th>Progress</th><th>Triggered</th><th>Started</th><th>Finished</th></tr></thead>
+    <tbody>
+      <% if (!offerJobs.length) { %>
+        <tr><td colspan="6" class="muted">No offer jobs yet</td></tr>
+      <% } %>
+      <% offerJobs.forEach(function(j) { %>
+        <tr>
+          <td class="mono">#<%= j.id %></td>
+          <td><span class="badge <%= j.status %>"><%= j.status %></span></td>
+          <td class="mono"><%= j.processed || 0 %>/<%= j.total_offers != null ? j.total_offers : '?' %></td>
+          <td class="muted"><%= j.triggered_by || '—' %></td>
+          <td class="mono"><%= fmtDate(j.started_at) %></td>
+          <td class="mono"><%= fmtDate(j.finished_at) %></td>
+        </tr>
+      <% }) %>
+    </tbody>
+  </table>
+</section>
+
+<section class="panel">
+  <h2 style="margin:0 0 0.75rem;font-size:1.05rem">Price jobs</h2>
+  <table>
+    <thead><tr><th>ID</th><th>Status</th><th>Progress</th><th>OK / Fail</th><th>Triggered</th><th>Started</th></tr></thead>
+    <tbody>
+      <% if (!priceJobs.length) { %>
+        <tr><td colspan="6" class="muted">No price jobs yet</td></tr>
+      <% } %>
+      <% priceJobs.forEach(function(j) { %>
+        <tr>
+          <td class="mono">#<%= j.id %></td>
+          <td><span class="badge <%= j.status %>"><%= j.status %></span></td>
+          <td class="mono"><%= j.processed || 0 %>/<%= j.total || 0 %></td>
+          <td class="mono"><%= j.ok_count || 0 %> / <%= j.fail_count || 0 %></td>
+          <td class="muted"><%= j.triggered_by || '—' %></td>
+          <td class="mono"><%= fmtDate(j.started_at) %></td>
+        </tr>
+      <% }) %>
+    </tbody>
+  </table>
+</section>
+
+<section class="panel">
+  <h2 style="margin:0 0 0.75rem;font-size:1.05rem">Myntra jobs</h2>
+  <table>
+    <thead><tr><th>ID</th><th>Status</th><th>Progress</th><th>OK / Fail</th><th>Categories</th><th>Triggered</th><th>Started</th></tr></thead>
+    <tbody>
+      <% if (!myntraJobs || !myntraJobs.length) { %>
+        <tr><td colspan="7" class="muted">No Myntra jobs yet</td></tr>
+      <% } %>
+      <% (myntraJobs || []).forEach(function(j) {
+        var catIds = Array.isArray(j.category_ids) ? j.category_ids.join(', ') : (j.category_id || 'manual');
+      %>
+        <tr>
+          <td class="mono">#<%= j.id %></td>
+          <td><span class="badge <%= j.status %>"><%= j.status %></span></td>
+          <td class="mono"><%= j.processed || 0 %>/<%= j.total != null ? j.total : '?' %></td>
+          <td class="mono"><%= j.ok_count || 0 %> / <%= j.fail_count || 0 %></td>
+          <td class="mono" style="font-size:0.78rem"><%= catIds || '—' %></td>
+          <td class="muted"><%= j.triggered_by || '--' %></td>
+          <td class="mono"><%= fmtDate(j.started_at) %></td>
+        </tr>
+      <% }) %>
+    </tbody>
+  </table>
+</section>
+
+<section class="panel">
+  <h2 style="margin:0 0 0.75rem;font-size:1.05rem">Recall jobs</h2>
+  <table>
+    <thead><tr><th>ID</th><th>Status</th><th>Progress</th><th>Skipped</th><th>Sheet rows</th><th>Triggered</th><th>Started</th></tr></thead>
+    <tbody>
+      <% if (!recallJobs || !recallJobs.length) { %>
+        <tr><td colspan="7" class="muted">No recall jobs yet</td></tr>
+      <% } %>
+      <% (recallJobs || []).forEach(function(j) { %>
+        <tr>
+          <td class="mono">#<%= j.id %></td>
+          <td><span class="badge <%= j.status %>"><%= j.status %></span></td>
+          <td class="mono"><%= j.processed || 0 %>/<%= j.total_recalls != null ? j.total_recalls : '?' %></td>
+          <td class="mono"><%= j.skipped || 0 %></td>
+          <td class="mono"><%= j.appended_rows || 0 %></td>
+          <td class="muted"><%= j.triggered_by || '--' %></td>
+          <td class="mono"><%= fmtDate(j.started_at) %></td>
+        </tr>
+      <% }) %>
+    </tbody>
+  </table>
+</section>
+
+<%- include('partials/footer') %>

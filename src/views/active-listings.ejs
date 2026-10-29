@@ -1,0 +1,622 @@
+<%- include('partials/header') %>
+
+<section class="panel">
+  <%- include('partials/tabs-flipkart', { activeTab: 'active-listings' }) %>
+  <h1>Flipkart Active Listings</h1>
+  <p class="lead">
+    Automated daily download and tracking of Flipkart Seller Hub active listings.
+    Tracks <strong>System Stock count</strong>, <strong>Selling Price</strong>, <strong>Bank Settlement</strong>, and discovers new catalog additions with monthly mathematical median analysis.
+  </p>
+
+  <div style="display:flex;gap:0.6rem;flex-wrap:wrap;align-items:center;margin-bottom:1rem">
+    <button class="btn" id="btn-active-start" <%= activeJob ? 'disabled' : '' %>>Start / Download Now</button>
+    <button class="btn ghost" id="btn-active-force" <%= activeJob ? 'disabled' : '' %>>Force Re-download</button>
+    <button class="btn danger" id="btn-active-stop" <%= activeJob ? '' : 'disabled' %>>Stop</button>
+    <span class="muted" id="active-status">
+      <%= activeJob ? ('Job #' + activeJob.id + ' · ' + activeJob.status) : 'Idle' %>
+    </span>
+  </div>
+
+  <!-- Tab Navigation -->
+  <div style="display:flex;gap:0.5rem;border-bottom:2px solid var(--border);margin-bottom:1.25rem;padding-bottom:0.35rem">
+    <a href="/listings/active?tab=daily" style="padding:0.55rem 1.3rem;font-weight:600;font-size:0.95rem;text-decoration:none;border-radius:6px;transition:all 0.15s;<%= tab !== 'monthly' ? 'background:var(--brand);color:#fff;box-shadow:0 1px 3px rgba(0,0,0,0.1);' : 'color:var(--muted);background:rgba(255,255,255,0.03);' %>">
+      📅 Daily Tracked Listings
+    </a>
+    <a href="/listings/active?tab=monthly" style="padding:0.55rem 1.3rem;font-weight:600;font-size:0.95rem;text-decoration:none;border-radius:6px;transition:all 0.15s;<%= tab === 'monthly' ? 'background:#0F766E;color:#fff;box-shadow:0 1px 3px rgba(0,0,0,0.1);' : 'color:var(--muted);background:rgba(255,255,255,0.03);' %>">
+      📊 Monthly Settlement Analysis (Median)
+    </a>
+  </div>
+
+  <% if (tab === 'monthly') { %>
+    <!-- Monthly KPI Cards -->
+    <div class="stats" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:0.75rem;margin-bottom:1rem">
+      <div class="stat" style="border-left:3px solid #0F766E"><div class="n" style="color:#0F766E">₹<%= monthlyStats.catalogMedianSettlement || '—' %></div><div class="l">Catalog Median Settlement (<%= selectedMonth %>)</div></div>
+      <div class="stat"><div class="n">₹<%= monthlyStats.catalogMedianPrice || '—' %></div><div class="l">Catalog Median Selling Price</div></div>
+      <div class="stat"><div class="n"><%= monthlyStats.totalSkus || 0 %></div><div class="l">Active SKUs Tracked</div></div>
+      <div class="stat" style="border-left:3px solid var(--ok)"><div class="n" style="color:var(--ok)"><%= monthlyStats.newSkus || 0 %></div><div class="l">New SKUs Discovered in Month</div></div>
+      <div class="stat"><div class="n"><%= monthlyStats.daysTracked || 0 %></div><div class="l">Days Active in Month</div></div>
+      <div class="stat"><div class="n"><%= stats.totalCatalog || 0 %></div><div class="l">Total Catalog Size</div></div>
+    </div>
+  <% } else { %>
+    <!-- Daily KPI Cards -->
+    <div class="stats" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:0.75rem;margin-bottom:1rem">
+      <div class="stat"><div class="n"><%= stats.totalCatalog || 0 %></div><div class="l">Total active catalog</div></div>
+      <div class="stat"><div class="n"><%= stats.trackedInRange || 0 %></div><div class="l"><%= (fromDate && toDate && fromDate !== toDate) ? 'Tracked in range' : 'Tracked today' %></div></div>
+      <div class="stat" style="border-left:3px solid var(--ok)"><div class="n" style="color:var(--ok)"><%= stats.newDiscovered || 0 %></div><div class="l">New SKUs discovered</div></div>
+      <div class="stat"><div class="n"><%= stats.inStock || 0 %></div><div class="l">In stock</div></div>
+      <div class="stat"><div class="n"><%= stats.outOfStock || 0 %></div><div class="l">Out of stock</div></div>
+      <div class="stat"><div class="n"><%= stats.daysTracked || 0 %></div><div class="l">Days tracked</div></div>
+    </div>
+  <% } %>
+</section>
+
+<section class="panel" id="otp-panel" style="<%= (activeJob && activeJob.status === 'awaiting_otp') ? '' : 'display:none' %>;border:2px solid #0F766E;background:var(--accent-soft)">
+  <h2 style="margin:0 0 0.5rem;font-size:1.1rem;color:var(--brand)">Flipkart OTP Required</h2>
+  <p class="muted" style="margin:0 0 0.75rem">
+    A security OTP has been sent to your seller phone/email. Enter it below to allow the runner to proceed.
+  </p>
+  <div style="display:flex;gap:0.6rem;flex-wrap:wrap;align-items:center">
+    <input id="otp-code" type="text" inputmode="numeric" placeholder="Enter 6-digit OTP" maxlength="8" style="flex:1;min-width:180px;font-size:1.15rem;padding:0.65rem 0.8rem" />
+    <button class="btn" type="button" id="otp-submit" style="min-width:100px">Submit OTP</button>
+    <span class="muted" id="otp-msg"></span>
+  </div>
+</section>
+
+<section class="panel">
+  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:1rem">
+    <div>
+      <h2 style="margin:0 0 0.5rem;font-size:1.05rem">Live Browser Preview</h2>
+      <div id="preview-box" style="background:#0b1220;border-radius:10px;border:1px solid var(--border);min-height:220px;display:flex;align-items:center;justify-content:center;overflow:hidden">
+        <img id="preview-img" alt="Scraper preview" style="max-width:100%;display:none" />
+        <span id="preview-empty" class="muted" style="color:#9aa4b2;padding:1rem;text-align:center;font-size:0.9rem">
+          Start scrape to see live browser navigation
+        </span>
+      </div>
+    </div>
+    <div>
+      <h2 style="margin:0 0 0.5rem;font-size:1.05rem">Execution Log</h2>
+      <div class="logbox" id="active-log" style="min-height:220px;max-height:260px;overflow-y:auto"><%= activeJob ? 'Loading logs…' : 'Runner is idle.' %></div>
+    </div>
+  </div>
+</section>
+
+<% if (tab === 'monthly') { %>
+  <!-- ==================== MONTHLY SETTLEMENT ANALYSIS VIEW ==================== -->
+  <section class="panel">
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.75rem;margin-bottom:0.75rem">
+      <div>
+        <h2 style="margin:0">Monthly Median Settlement Analysis</h2>
+        <span class="muted" style="font-size:0.85rem">Calculated using exact statistical median: <code>PERCENTILE_CONT(0.5)</code></span>
+      </div>
+      <% if (selectedMonth) { %>
+        <span class="badge" style="background:#0F766E;color:#fff;font-size:0.9rem;padding:0.25rem 0.6rem">
+          Month: <%= selectedMonth %> <% if (compareMonth) { %> vs <%= compareMonth %> <% } %>
+        </span>
+      <% } %>
+    </div>
+
+    <form class="filters" method="get" action="/listings/active" id="monthly-filter-form" style="display:flex;gap:0.75rem;flex-wrap:wrap;align-items:end;margin-bottom:1rem">
+      <input type="hidden" name="tab" value="monthly" />
+      <label>Select Month
+        <select name="month" id="month-select">
+          <% if (!availableMonths.length) { %>
+            <option value="<%= selectedMonth %>"><%= selectedMonth %></option>
+          <% } %>
+          <% availableMonths.forEach(function(m) { %>
+            <option value="<%= m.ym %>" <%= selectedMonth === m.ym ? 'selected' : '' %>><%= m.label || m.ym %></option>
+          <% }) %>
+        </select>
+      </label>
+
+      <label>Compare With
+        <select name="compare_month" id="compare-month-select">
+          <option value="">-- None (Single Month) --</option>
+          <% availableMonths.forEach(function(m) { %>
+            <% if (m.ym !== selectedMonth) { %>
+              <option value="<%= m.ym %>" <%= compareMonth === m.ym ? 'selected' : '' %>><%= m.label || m.ym %></option>
+            <% } %>
+          <% }) %>
+        </select>
+      </label>
+
+      <label>Search SKU / FSN / Title
+        <input type="search" name="q" value="<%= q || '' %>" placeholder="e.g. Cherry-Grey or ETHHKF…" />
+      </label>
+
+      <button class="btn" type="submit">Analyze</button>
+      <a class="btn ghost" href="/listings/active?tab=monthly">Reset</a>
+      <button type="button" class="btn" id="btn-export-monthly-xlsx" style="background:#0F766E">Download Monthly XLSX</button>
+    </form>
+
+    <p class="muted"><%= total %> SKUs analyzed for <%= selectedMonth %></p>
+
+    <div style="overflow-x:auto">
+      <table>
+        <thead>
+          <tr>
+            <th>Seller SKU</th>
+            <th>FSN</th>
+            <th>Product Title</th>
+            <th>Days Active</th>
+            <th style="color:#0F766E">Median Settlement</th>
+            <th>Min Settlement</th>
+            <th>Max Settlement</th>
+            <th>Median Selling Price</th>
+            <th>Min Price</th>
+            <th>Max Price</th>
+            <% if (compareMonth) { %>
+              <th style="background:rgba(49, 46, 129, 0.15)"><%= compareMonth %> Med Settlement</th>
+              <th style="background:rgba(49, 46, 129, 0.15)">Settlement Diff</th>
+            <% } %>
+            <th>MRP</th>
+            <th>Discovered</th>
+          </tr>
+        </thead>
+        <tbody>
+          <% if (!listings.length) { %>
+            <tr><td colspan="<%= compareMonth ? 14 : 12 %>" class="muted" style="text-align:center;padding:2rem">No listing data recorded for <%= selectedMonth %>. Click "Start / Download Now" to download data.</td></tr>
+          <% } %>
+          <% listings.forEach(function(l) { %>
+            <tr>
+              <td class="mono" style="font-size:0.85rem">
+                <strong><%= l.sku || '—' %></strong>
+                <% if (l.is_new_this_month) { %>
+                  <span class="badge ok" style="font-size:0.65rem;padding:0.1rem 0.35rem;margin-left:0.25rem" title="Discovered this month">NEW</span>
+                <% } %>
+              </td>
+              <td class="mono" style="font-size:0.85rem"><%= l.fsn || '—' %></td>
+              <td style="max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="<%= l.product_title || '' %>"><%= l.product_title || '—' %></td>
+              <td class="mono" style="text-align:center"><%= l.days_tracked || 0 %></td>
+              <td class="mono" style="font-weight:700;color:#0F766E;font-size:0.95rem">
+                <%= l.median_settlement != null ? ('₹' + Number(l.median_settlement).toFixed(2)) : '—' %>
+              </td>
+              <td class="mono muted"><%= l.min_settlement != null ? ('₹' + Number(l.min_settlement).toFixed(2)) : '—' %></td>
+              <td class="mono muted"><%= l.max_settlement != null ? ('₹' + Number(l.max_settlement).toFixed(2)) : '—' %></td>
+              <td class="mono" style="font-weight:600">
+                <%= l.median_selling_price != null ? ('₹' + Number(l.median_selling_price).toFixed(2)) : '—' %>
+              </td>
+              <td class="mono muted"><%= l.min_selling_price != null ? ('₹' + Number(l.min_selling_price).toFixed(2)) : '—' %></td>
+              <td class="mono muted"><%= l.max_selling_price != null ? ('₹' + Number(l.max_selling_price).toFixed(2)) : '—' %></td>
+              <% if (compareMonth) { %>
+                <td class="mono" style="background:rgba(49, 46, 129, 0.05)">
+                  <%= l.comp_median_settlement != null ? ('₹' + Number(l.comp_median_settlement).toFixed(2)) : '—' %>
+                </td>
+                <td class="mono" style="font-weight:600;background:rgba(49, 46, 129, 0.05)">
+                  <% if (l.settlement_diff != null) { %>
+                    <% const diff = Number(l.settlement_diff); %>
+                    <span style="color:<%= diff > 0 ? 'var(--ok)' : diff < 0 ? 'var(--err)' : 'var(--muted)' %>">
+                      <%= diff > 0 ? '+' : '' %>₹<%= diff.toFixed(2) %>
+                    </span>
+                  <% } else { %>
+                    <span class="muted">—</span>
+                  <% } %>
+                </td>
+              <% } %>
+              <td class="mono"><%= l.mrp != null ? ('₹' + Number(l.mrp).toFixed(2)) : '—' %></td>
+              <td class="muted" style="font-size:0.8rem"><%= l.first_seen_on ? (l.first_seen_on.toISOString ? l.first_seen_on.toISOString().slice(0,10) : String(l.first_seen_on).slice(0,10)) : '—' %></td>
+            </tr>
+          <% }) %>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="pager" style="margin-top:1rem;display:flex;gap:0.5rem;align-items:center">
+      <% const mQueryParams = '&tab=monthly&month=' + encodeURIComponent(selectedMonth||'') + '&compare_month=' + encodeURIComponent(compareMonth||'') + '&q=' + encodeURIComponent(q||''); %>
+      <% if (page > 1) { %>
+        <a class="btn ghost" href="/listings/active?page=<%= page-1 %><%= mQueryParams %>">Prev</a>
+      <% } %>
+      <span class="muted">Page <%= page %> of <%= pages %></span>
+      <% if (page < pages) { %>
+        <a class="btn ghost" href="/listings/active?page=<%= page+1 %><%= mQueryParams %>">Next</a>
+      <% } %>
+    </div>
+  </section>
+
+<% } else { %>
+
+  <!-- ==================== DAILY TRACKED LISTINGS VIEW ==================== -->
+  <section class="panel">
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.75rem;margin-bottom:0.5rem">
+      <h2 style="margin:0">Daily Active Listings Report</h2>
+      <% if (fromDate && toDate) { %>
+        <span class="badge" style="background:var(--accent-soft);color:var(--brand);font-size:0.85rem">
+          Date Range: <%= fromDate %><% if (fromDate !== toDate) { %> → <%= toDate %><% } %>
+        </span>
+      <% } %>
+    </div>
+
+    <form class="filters" method="get" action="/listings/active" id="filter-form" style="display:flex;gap:0.75rem;flex-wrap:wrap;align-items:end;margin-bottom:1rem">
+      <input type="hidden" name="tab" value="daily" />
+      <label>Search SKU / FSN / Listing ID
+        <input type="search" name="q" value="<%= q || '' %>" placeholder="e.g. SKD230 or ETHHKF…" />
+      </label>
+      <label>From Date
+        <input type="date" name="from_date" id="from-date-input" value="<%= fromDate || '' %>" />
+      </label>
+      <label>To Date
+        <input type="date" name="to_date" id="to-date-input" value="<%= toDate || '' %>" />
+      </label>
+      <label>Stock Filter
+        <select name="stock_status">
+          <option value="" <%= !stockStatus ? 'selected' : '' %>>All Listings</option>
+          <option value="in_stock" <%= stockStatus === 'in_stock' ? 'selected' : '' %>>In Stock (>0)</option>
+          <option value="out_of_stock" <%= stockStatus === 'out_of_stock' ? 'selected' : '' %>>Out of Stock (0)</option>
+        </select>
+      </label>
+      <label style="display:flex;align-items:center;gap:0.4rem;padding-bottom:0.4rem;cursor:pointer">
+        <input type="checkbox" name="new_only" value="1" <%= newOnly ? 'checked' : '' %> />
+        <span>New SKUs Only</span>
+      </label>
+      <div style="display:flex;align-items:center;gap:0.4rem">
+        <span class="muted" style="font-size:0.85rem">View:</span>
+        <select name="view" onchange="this.form.submit()" style="padding:0.35rem 0.6rem;font-size:0.85rem">
+          <option value="matrix" <%= view !== 'flat' ? 'selected' : '' %>>📊 Date Comparison Matrix</option>
+          <option value="flat" <%= view === 'flat' ? 'selected' : '' %>>📋 Flat Log View</option>
+        </select>
+      </div>
+
+      <button class="btn" type="submit">Filter</button>
+      <a class="btn ghost" href="/listings/active?tab=daily">Reset</a>
+      <button type="button" class="btn" id="btn-export-xlsx" style="background:#0F766E">Download XLSX Report</button>
+    </form>
+
+    <p class="muted"><%= total %> listings found <% if (newOnly) { %>(Filtered to newly discovered SKUs)<% } %></p>
+
+    <div style="overflow-x:auto">
+      <% if (view === 'flat') { %>
+        <!-- Flat Log View -->
+        <table>
+          <thead>
+            <tr>
+              <th>Metric Date</th>
+              <th>Listing ID</th>
+              <th>FSN</th>
+              <th>SKU</th>
+              <th>Title</th>
+              <th>Status</th>
+              <th>System Stock</th>
+              <th>Selling Price</th>
+              <th>Settlement</th>
+              <th>MRP</th>
+              <th>First Seen</th>
+            </tr>
+          </thead>
+          <tbody>
+            <% if (!listings.length) { %>
+              <tr><td colspan="11" class="muted" style="text-align:center;padding:2rem">No listing records found for this date range. Click "Start / Download Now" to download today's file.</td></tr>
+            <% } %>
+            <% listings.forEach(function(l) { %>
+              <% const isNew = l.is_new || (l.first_seen_on && l.metric_date && String(l.first_seen_on).slice(0,10) === String(l.metric_date).slice(0,10)); %>
+              <tr style="<%= isNew ? 'background:rgba(16, 185, 129, 0.05);' : '' %>">
+                <td class="mono" style="font-size:0.85rem"><%= l.metric_date ? (l.metric_date.toISOString ? l.metric_date.toISOString().slice(0,10) : String(l.metric_date).slice(0,10)) : '—' %></td>
+                <td class="mono" style="font-size:0.85rem"><%= l.listing_id || '—' %></td>
+                <td class="mono" style="font-size:0.85rem"><%= l.fsn || '—' %></td>
+                <td class="mono" style="font-size:0.85rem">
+                  <strong><%= l.sku || '—' %></strong>
+                  <% if (isNew) { %>
+                    <span class="badge ok" style="font-size:0.7rem;padding:0.1rem 0.35rem;margin-left:0.25rem" title="Newly discovered SKU">NEW</span>
+                  <% } %>
+                </td>
+                <td style="max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="<%= l.product_title || '' %>"><%= l.product_title || '—' %></td>
+                <td><span class="badge <%= (l.listing_status === 'ACTIVE' || !l.listing_status) ? 'ok' : 'warn' %>"><%= l.listing_status || 'ACTIVE' %></span></td>
+                <td class="mono" style="font-weight:600;color:<%= Number(l.system_stock || 0) > 0 ? 'var(--ok)' : 'var(--err)' %>"><%= l.system_stock != null ? l.system_stock : '—' %></td>
+                <td class="mono" style="font-weight:600">₹<%= l.selling_price != null ? Number(l.selling_price).toFixed(2) : '—' %></td>
+                <td class="mono" style="font-weight:600;color:#0F766E">₹<%= l.bank_settlement != null ? Number(l.bank_settlement).toFixed(2) : '—' %></td>
+                <td class="mono">₹<%= l.mrp != null ? Number(l.mrp).toFixed(2) : '—' %></td>
+                <td class="muted"><%= l.first_seen_on ? (l.first_seen_on.toISOString ? l.first_seen_on.toISOString().slice(0,10) : String(l.first_seen_on).slice(0,10)) : '—' %></td>
+              </tr>
+            <% }) %>
+          </tbody>
+        </table>
+      <% } else { %>
+        <!-- Date-Wise Comparison Matrix (Matches User Excel Layout) -->
+        <table>
+          <thead>
+            <tr>
+              <th rowspan="2" style="vertical-align:middle">Seller SKU Id</th>
+              <th rowspan="2" style="vertical-align:middle">Flipkart Serial Number</th>
+              <th rowspan="2" style="vertical-align:middle">Listing ID</th>
+              <% dates.forEach(function(d) { %>
+                <th colspan="2" style="text-align:center;background:rgba(15, 118, 110, 0.12);color:#0F766E;border-left:2px solid var(--border);border-right:1px solid var(--border);font-size:0.95rem">
+                  <%= (function(iso) {
+                    const dt = new Date(iso + 'T12:00:00Z');
+                    if (isNaN(dt.getTime())) return iso;
+                    const day = String(dt.getUTCDate()).padStart(2, '0');
+                    const months = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+                    const mon = months[dt.getUTCMonth()];
+                    const yr = String(dt.getUTCFullYear()).slice(-2);
+                    return day + '-' + mon + '-' + yr;
+                  })(d) %>
+                </th>
+              <% }) %>
+              <th rowspan="2" style="vertical-align:middle">MRP</th>
+              <th rowspan="2" style="vertical-align:middle">Discovered</th>
+            </tr>
+            <tr>
+              <% dates.forEach(function(d) { %>
+                <th style="border-left:2px solid var(--border);font-size:0.8rem;text-align:right">Selling price</th>
+                <th style="border-right:1px solid var(--border);font-size:0.8rem;color:#0F766E;text-align:right">Settelment Price</th>
+              <% }) %>
+            </tr>
+          </thead>
+          <tbody>
+            <% if (!listings.length) { %>
+              <tr><td colspan="<%= 5 + dates.length * 2 %>" class="muted" style="text-align:center;padding:2rem">No listing records found for this date range. Click "Start / Download Now" to download data.</td></tr>
+            <% } %>
+            <% listings.forEach(function(l) { %>
+              <% const isNew = (l.first_seen_on && fromDate && toDate && String(l.first_seen_on).slice(0,10) >= fromDate && String(l.first_seen_on).slice(0,10) <= toDate); %>
+              <tr style="<%= isNew ? 'background:rgba(16, 185, 129, 0.05);' : '' %>">
+                <td class="mono" style="font-size:0.85rem">
+                  <strong><%= l.sku || '—' %></strong>
+                  <% if (isNew) { %>
+                    <span class="badge ok" style="font-size:0.7rem;padding:0.1rem 0.35rem;margin-left:0.25rem" title="Newly discovered SKU in date range">NEW</span>
+                  <% } %>
+                </td>
+                <td class="mono" style="font-size:0.85rem"><%= l.fsn || '—' %></td>
+                <td class="mono" style="font-size:0.85rem"><%= l.listing_id || '—' %></td>
+                <% dates.forEach(function(d, dIdx) { %>
+                  <% const dVal = (l.dates && l.dates[d]) ? l.dates[d] : null; %>
+                  <% let prevVal = null; %>
+                  <% if (dIdx > 0 && l.dates && l.dates[dates[dIdx - 1]]) { prevVal = l.dates[dates[dIdx - 1]]; } %>
+                  <td class="mono" style="border-left:2px solid var(--border);font-weight:600;text-align:right">
+                    <% if (dVal && dVal.selling_price != null) { %>
+                      ₹<%= Number(dVal.selling_price).toFixed(2) %>
+                      <% if (prevVal && prevVal.selling_price != null && dVal.selling_price !== prevVal.selling_price) { %>
+                        <% const pDiff = dVal.selling_price - prevVal.selling_price; %>
+                        <div style="font-size:0.75rem;color:<%= pDiff > 0 ? 'var(--ok)' : 'var(--err)' %>"><%= pDiff > 0 ? '+' : '' %><%= pDiff.toFixed(0) %></div>
+                      <% } %>
+                    <% } else { %>
+                      <span class="muted">—</span>
+                    <% } %>
+                  </td>
+                  <td class="mono" style="border-right:1px solid var(--border);font-weight:700;color:#0F766E;text-align:right">
+                    <% if (dVal && dVal.bank_settlement != null) { %>
+                      ₹<%= Number(dVal.bank_settlement).toFixed(2) %>
+                      <% if (prevVal && prevVal.bank_settlement != null && dVal.bank_settlement !== prevVal.bank_settlement) { %>
+                        <% const sDiff = dVal.bank_settlement - prevVal.bank_settlement; %>
+                        <div style="font-size:0.75rem;color:<%= sDiff > 0 ? 'var(--ok)' : 'var(--err)' %>"><%= sDiff > 0 ? '+' : '' %><%= sDiff.toFixed(0) %></div>
+                      <% } %>
+                    <% } else { %>
+                      <span class="muted">—</span>
+                    <% } %>
+                  </td>
+                <% }) %>
+                <td class="mono">₹<%= l.mrp != null ? Number(l.mrp).toFixed(2) : '—' %></td>
+                <td class="muted" style="font-size:0.8rem"><%= l.first_seen_on ? (l.first_seen_on.toISOString ? l.first_seen_on.toISOString().slice(0,10) : String(l.first_seen_on).slice(0,10)) : '—' %></td>
+              </tr>
+            <% }) %>
+          </tbody>
+        </table>
+      <% } %>
+    </div>
+
+    <div class="pager" style="margin-top:1rem;display:flex;gap:0.5rem;align-items:center">
+      <% const qParams = '&tab=daily&view=' + encodeURIComponent(view||'matrix') + '&q=' + encodeURIComponent(q||'') + '&from_date=' + (fromDate||'') + '&to_date=' + (toDate||'') + '&stock_status=' + (stockStatus||'') + (newOnly ? '&new_only=1' : ''); %>
+      <% if (page > 1) { %>
+        <a class="btn ghost" href="/listings/active?page=<%= page-1 %><%= qParams %>">Prev</a>
+      <% } %>
+      <span class="muted">Page <%= page %> of <%= pages %></span>
+      <% if (page < pages) { %>
+        <a class="btn ghost" href="/listings/active?page=<%= page+1 %><%= qParams %>">Next</a>
+      <% } %>
+    </div>
+  </section>
+<% } %>
+
+<section class="panel">
+  <h2>Recent Download Jobs</h2>
+  <table>
+    <thead>
+      <tr>
+        <th>Job ID</th>
+        <th>Status</th>
+        <th>Total Processed</th>
+        <th>New Discovered</th>
+        <th>File Name</th>
+        <th>Started At</th>
+      </tr>
+    </thead>
+    <tbody>
+      <% if (!recentJobs.length) { %>
+        <tr><td colspan="6" class="muted">No download jobs recorded yet.</td></tr>
+      <% } %>
+      <% recentJobs.forEach(function(j) { %>
+        <tr>
+          <td>#<%= j.id %></td>
+          <td><span class="badge <%= j.status === 'success' ? 'ok' : j.status === 'running' ? 'Ongoing' : 'warn' %>"><%= j.status %></span></td>
+          <td class="mono"><%= j.updated_listings || j.total_listings || 0 %></td>
+          <td class="mono"><%= j.new_listings || 0 %></td>
+          <td class="mono" style="font-size:0.85rem"><%= j.file_name || '—' %></td>
+          <td class="muted"><%= j.started_at ? (j.started_at.toISOString ? j.started_at.toISOString().replace('T',' ').slice(0,19) : String(j.started_at)) : '—' %></td>
+        </tr>
+      <% }) %>
+    </tbody>
+  </table>
+</section>
+
+<script>
+(function () {
+  let jobId = <%= activeJob ? activeJob.id : 'null' %>;
+  let pollTimer = null;
+  let afterLogId = 0;
+
+  const statusEl = document.getElementById('active-status');
+  const logEl = document.getElementById('active-log');
+  const btnStart = document.getElementById('btn-active-start');
+  const btnForce = document.getElementById('btn-active-force');
+  const btnStop = document.getElementById('btn-active-stop');
+  const otpPanel = document.getElementById('otp-panel');
+  const otpCode = document.getElementById('otp-code');
+  const otpSubmit = document.getElementById('otp-submit');
+  const otpMsg = document.getElementById('otp-msg');
+  const previewImg = document.getElementById('preview-img');
+  const previewEmpty = document.getElementById('preview-empty');
+  const btnExportDaily = document.getElementById('btn-export-xlsx');
+  const btnExportMonthly = document.getElementById('btn-export-monthly-xlsx');
+
+  btnExportDaily?.addEventListener('click', function (e) {
+    e.preventDefault();
+    const form = document.getElementById('filter-form');
+    const formData = form ? new FormData(form) : new FormData();
+    const p = new URLSearchParams();
+    for (const [k, v] of formData.entries()) {
+      if (v) p.append(k, v);
+    }
+    window.location.href = '/api/export/active-listings.xlsx?' + p.toString();
+  });
+
+  btnExportMonthly?.addEventListener('click', function (e) {
+    e.preventDefault();
+    const form = document.getElementById('monthly-filter-form');
+    const formData = form ? new FormData(form) : new FormData();
+    const p = new URLSearchParams();
+    for (const [k, v] of formData.entries()) {
+      if (v) p.append(k, v);
+    }
+    window.location.href = '/api/export/active-listings-monthly.xlsx?' + p.toString();
+  });
+
+  async function pollStatus() {
+    try {
+      const res = await fetch('/api/listings-active/status' + (jobId ? '?jobId=' + jobId : ''));
+      const data = await res.json();
+      if (!data.job) {
+        if (data.retry && data.retry.reason === 'waiting_retry_interval') {
+          statusEl.textContent = 'Idle · ⏳ Next auto-retry in ~' + data.retry.remainingMinutes + 'm';
+        } else {
+          statusEl.textContent = 'Idle';
+        }
+        btnStart.disabled = false;
+        btnForce.disabled = false;
+        btnStop.disabled = true;
+        otpPanel.style.display = 'none';
+        return;
+      }
+
+      const j = data.job;
+      jobId = j.id;
+      let statusText = 'Job #' + j.id + ' · ' + j.status + (j.updated_listings ? ' (' + j.updated_listings + ')' : '');
+      if (j.status === 'failed' && data.retry && data.retry.reason === 'waiting_retry_interval') {
+        statusText += ' · ⏳ Auto-retry in ~' + data.retry.remainingMinutes + 'm';
+      }
+      statusEl.textContent = statusText;
+
+      if (j.status === 'running' || j.status === 'queued') {
+        btnStart.disabled = true;
+        btnForce.disabled = true;
+        btnStop.disabled = false;
+        otpPanel.style.display = 'none';
+      } else if (j.status === 'awaiting_otp') {
+        btnStart.disabled = true;
+        btnForce.disabled = true;
+        btnStop.disabled = false;
+        otpPanel.style.display = 'block';
+      } else {
+        btnStart.disabled = false;
+        btnForce.disabled = false;
+        btnStop.disabled = true;
+        otpPanel.style.display = 'none';
+      }
+
+      // Fetch logs
+      if (jobId) {
+        const logRes = await fetch('/api/listings-active/logs?jobId=' + jobId + '&after=' + afterLogId);
+        const logData = await logRes.json();
+        if (logData.logs && logData.logs.length) {
+          logData.logs.forEach(l => {
+            const row = document.createElement('div');
+            row.textContent = '[' + l.level.toUpperCase() + '] ' + l.message;
+            logEl.appendChild(row);
+            afterLogId = Math.max(afterLogId, l.id);
+          });
+          logEl.scrollTop = logEl.scrollHeight;
+        }
+
+        // Fetch preview
+        const prevRes = await fetch('/api/listings-active/preview?jobId=' + jobId);
+        const prevData = await prevRes.json();
+        if (prevData && prevData.image) {
+          previewImg.src = 'data:image/jpeg;base64,' + prevData.image;
+          previewImg.style.display = 'block';
+          previewEmpty.style.display = 'none';
+        }
+      }
+    } catch (_) {}
+  }
+
+  btnStart?.addEventListener('click', async function () {
+    btnStart.disabled = true;
+    try {
+      const res = await fetch('/api/listings-active/start', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ force: false }) });
+      const data = await res.json();
+      if (data.ok) {
+        jobId = data.jobId;
+        logEl.innerHTML = '<div>Job #' + jobId + ' started…</div>';
+        afterLogId = 0;
+        pollStatus();
+      } else {
+        alert(data.error || 'Failed to start active listings scrape');
+        btnStart.disabled = false;
+      }
+    } catch (err) {
+      alert(err.message);
+      btnStart.disabled = false;
+    }
+  });
+
+  btnForce?.addEventListener('click', async function () {
+    if (!confirm('Force download will initiate a fresh file download from Flipkart. Proceed?')) return;
+    btnForce.disabled = true;
+    try {
+      const res = await fetch('/api/listings-active/start', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ force: true }) });
+      const data = await res.json();
+      if (data.ok) {
+        jobId = data.jobId;
+        logEl.innerHTML = '<div>Force job #' + jobId + ' started…</div>';
+        afterLogId = 0;
+        pollStatus();
+      } else {
+        alert(data.error || 'Failed to start force scrape');
+        btnForce.disabled = false;
+      }
+    } catch (err) {
+      alert(err.message);
+      btnForce.disabled = false;
+    }
+  });
+
+  btnStop?.addEventListener('click', async function () {
+    if (!jobId) return;
+    btnStop.disabled = true;
+    try {
+      await fetch('/api/listings-active/stop', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ jobId }) });
+      pollStatus();
+    } catch (err) {
+      alert(err.message);
+    }
+  });
+
+  otpSubmit?.addEventListener('click', async function () {
+    const code = otpCode.value.trim();
+    if (!code || !jobId) return;
+    otpMsg.textContent = 'Submitting OTP…';
+    try {
+      const res = await fetch('/api/listings-active/otp', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ jobId, code }) });
+      const data = await res.json();
+      if (data.ok) {
+        otpMsg.textContent = 'OTP sent to runner!';
+        otpCode.value = '';
+      } else {
+        otpMsg.textContent = data.error || 'OTP submission failed';
+      }
+    } catch (err) {
+      otpMsg.textContent = err.message;
+    }
+  });
+
+  pollTimer = setInterval(pollStatus, 3000);
+  pollStatus();
+})();
+</script>
+
+<%- include('partials/footer') %>

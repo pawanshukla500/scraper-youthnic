@@ -1,0 +1,276 @@
+<%- include('partials/header') %>
+<%
+  const mpLabel = function(m) { return marketplaceLabels[m] || m; };
+  const pLabel = function(p) { return panelLabels[p] || String(p).replace(/_/g, ' '); };
+  function initials(name, email) {
+    const parts = String(name || email || '?').trim().split(/\s+/).filter(Boolean);
+    return ((parts[0] || '?')[0] + (parts.length > 1 ? parts[parts.length - 1][0] : (parts[0] || '').slice(1, 2))).toUpperCase();
+  }
+  function roleCount(role) { return users.filter(function(user) { return user.role === role; }).length; }
+  function panelCount(user) { return Object.values((user.access && user.access.panels) || {}).filter(Boolean).length; }
+  function relativeLogin(date) {
+    if (!date) return 'Never signed in';
+    const days = Math.floor((Date.now() - new Date(date).getTime()) / 86400000);
+    if (days <= 0) return 'Active today';
+    if (days === 1) return 'Active yesterday';
+    return 'Active ' + days + ' days ago';
+  }
+  const memberDefaults = roleDefaults.member;
+%>
+
+<style>
+  .users-page { display:grid; gap:1rem; min-width:0; }
+  .users-hero { position:relative; overflow:hidden; padding:1.35rem 1.45rem; border:1px solid #CDE8E4; border-radius:18px; background:linear-gradient(135deg,#F0FDFA,#FFFFFF 60%,#EFF6FF); box-shadow:var(--shadow); }
+  .users-hero::after { content:""; position:absolute; width:230px; height:230px; right:-100px; top:-125px; border-radius:50%; background:rgba(13,148,136,.08); }
+  .users-hero-row { position:relative; z-index:1; display:flex; justify-content:space-between; gap:1rem; align-items:flex-start; }
+  .users-eyebrow { color:#0F766E; font-size:.68rem; text-transform:uppercase; letter-spacing:.085em; font-weight:800; }
+  .users-hero h1 { margin:.22rem 0 .3rem; font-size:1.65rem; }
+  .users-hero p { margin:0; color:#526176; max-width:700px; line-height:1.48; }
+  .users-summary { display:grid; grid-template-columns:repeat(4,minmax(100px,1fr)); gap:.55rem; width:430px; max-width:100%; }
+  .users-summary-item { padding:.7rem .78rem; border:1px solid #DBE7EC; border-radius:12px; background:rgba(255,255,255,.88); }
+  .users-summary-item strong { display:block; font-family:var(--mono); font-size:1.15rem; letter-spacing:-.04em; }
+  .users-summary-item span { color:#64748B; font-size:.66rem; font-weight:700; text-transform:uppercase; letter-spacing:.04em; }
+  .users-flash { margin:0; }
+  .create-card { border:1px solid var(--border); border-radius:16px; background:#fff; box-shadow:var(--shadow); overflow:hidden; }
+  .create-card > summary { list-style:none; display:flex; align-items:center; justify-content:space-between; gap:1rem; padding:1rem 1.1rem; cursor:pointer; }
+  .create-card > summary::-webkit-details-marker { display:none; }
+  .create-summary { display:flex; align-items:center; gap:.75rem; }
+  .create-icon { width:38px; height:38px; display:grid; place-items:center; border-radius:11px; background:#E6FFFA; color:#0F766E; font-size:1.15rem; font-weight:500; }
+  .create-summary strong { display:block; font-size:.92rem; }
+  .create-summary span { display:block; color:#64748B; font-size:.72rem; margin-top:.12rem; }
+  .create-chevron { color:#64748B; transition:transform .2s ease; }
+  .create-card[open] .create-chevron { transform:rotate(180deg); }
+  .create-body { border-top:1px solid #EDF2F7; padding:1.1rem; background:#FBFDFE; }
+  .create-form { display:grid; gap:1rem; }
+  .form-grid { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:.7rem; }
+  .field { display:grid; gap:.28rem; color:#475569; font-size:.72rem; font-weight:700; }
+  .field input,.field select { width:100%; min-width:0; }
+  .access-block { border:1px solid #E4EBF0; border-radius:13px; background:#fff; overflow:hidden; }
+  .access-block-head { display:flex; justify-content:space-between; align-items:center; gap:.75rem; padding:.65rem .8rem; border-bottom:1px solid #EDF2F7; background:#F8FAFC; }
+  .access-block-head strong { font-size:.74rem; text-transform:uppercase; letter-spacing:.045em; color:#475569; }
+  .access-block-head span { font-size:.66rem; color:#94A3B8; }
+  .access-block-body { padding:.75rem .8rem; display:grid; gap:.75rem; }
+  .permission-group { display:grid; grid-template-columns:100px 1fr; gap:.6rem; align-items:start; }
+  .permission-group-title { color:#64748B; font-size:.7rem; font-weight:750; padding-top:.35rem; }
+  .access-chips { display:flex; flex-wrap:wrap; gap:.38rem; }
+  .access-chip { position:relative; cursor:pointer; }
+  .access-chip input { position:absolute; opacity:0; pointer-events:none; }
+  .access-chip span { display:inline-flex; align-items:center; gap:.36rem; padding:.34rem .58rem; border:1px solid #DDE5EB; border-radius:999px; background:#fff; color:#526176; font-size:.69rem; font-weight:700; transition:.14s ease; }
+  .access-chip span::before { content:""; width:7px; height:7px; border-radius:50%; background:#CBD5E1; }
+  .access-chip input:checked + span { border-color:#99F6E4; color:#0F766E; background:#F0FDFA; }
+  .access-chip input:checked + span::before { background:#0D9488; box-shadow:0 0 0 3px #CCFBF1; }
+  .access-chip input:focus-visible + span { outline:2px solid #0D9488; outline-offset:2px; }
+  .create-actions { display:flex; justify-content:flex-end; align-items:center; gap:.6rem; }
+  .user-list-head { display:flex; justify-content:space-between; align-items:end; gap:1rem; margin:.25rem .1rem 0; }
+  .user-list-head h2 { margin:0; font-size:1.06rem; }
+  .user-list-head p { margin:.2rem 0 0; color:#64748B; font-size:.75rem; }
+  .user-search { width:260px; }
+  .user-list { display:grid; gap:.72rem; }
+  .user-card { border:1px solid var(--border); border-radius:16px; background:#fff; box-shadow:var(--shadow); overflow:hidden; transition:border-color .15s ease,box-shadow .15s ease; }
+  .user-card[open] { border-color:#B8DDD8; box-shadow:0 10px 28px rgba(15,23,42,.07); }
+  .user-card > summary { list-style:none; cursor:pointer; display:grid; grid-template-columns:minmax(250px,1.3fr) minmax(240px,1fr) minmax(170px,.65fr) auto; gap:1rem; align-items:center; padding:.9rem 1rem; }
+  .user-card > summary::-webkit-details-marker { display:none; }
+  .user-identity { display:flex; align-items:center; gap:.75rem; min-width:0; }
+  .user-avatar { width:42px; height:42px; flex:none; display:grid; place-items:center; border-radius:12px; background:linear-gradient(135deg,#0F766E,#14B8A6); color:#fff; font-weight:800; font-size:.78rem; box-shadow:0 5px 12px rgba(15,118,110,.2); }
+  .user-name { font-weight:750; color:#172033; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .user-email { margin-top:.12rem; color:#64748B; font-size:.72rem; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .user-badges { display:flex; flex-wrap:wrap; gap:.35rem; }
+  .user-pill { display:inline-flex; align-items:center; gap:.28rem; padding:.23rem .5rem; border-radius:999px; background:#F1F5F9; color:#475569; font-size:.65rem; font-weight:750; white-space:nowrap; }
+  .user-pill.admin { background:#EDE9FE; color:#6D28D9; }
+  .user-pill.member { background:#CCFBF1; color:#0F766E; }
+  .user-pill.viewer { background:#E0F2FE; color:#0369A1; }
+  .user-pill.linked { background:#DCFCE7; color:#15803D; }
+  .user-pill.pending { background:#FEF3C7; color:#B45309; }
+  .user-activity strong { display:block; font-size:.75rem; color:#334155; }
+  .user-activity span { display:block; color:#94A3B8; font-size:.66rem; margin-top:.15rem; }
+  .user-chevron { color:#94A3B8; transition:transform .2s ease; }
+  .user-card[open] .user-chevron { transform:rotate(180deg); }
+  .user-editor { border-top:1px solid #EDF2F7; background:#FBFDFE; padding:1rem; display:grid; gap:.85rem; }
+  .editor-grid { display:grid; grid-template-columns:1.2fr .8fr 1fr; gap:.7rem; }
+  .editor-actions { display:flex; justify-content:space-between; align-items:center; gap:.7rem; padding-top:.8rem; border-top:1px solid #E7EDF3; }
+  .editor-actions-right { display:flex; gap:.5rem; }
+  .self-note { color:#64748B; font-size:.7rem; }
+  .no-users { padding:2rem; text-align:center; color:#64748B; border:1px dashed #CBD5E1; border-radius:14px; }
+  @media(max-width:1400px) {
+    .users-hero-row { flex-direction:column; }
+    .users-summary { width:100%; }
+    .form-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  }
+  @media(max-width:1100px) {
+    .user-card > summary { grid-template-columns:1fr 1fr auto; }
+    .user-activity { display:none; }
+  }
+  @media(max-width:720px) {
+    .users-summary { grid-template-columns:repeat(2,minmax(0,1fr)); }
+    .form-grid,.editor-grid { grid-template-columns:1fr; }
+    .permission-group { grid-template-columns:1fr; gap:.35rem; }
+    .user-list-head { align-items:stretch; flex-direction:column; }
+    .user-search { width:100%; }
+    .user-card > summary { grid-template-columns:1fr auto; }
+    .user-badges { display:none; }
+    .editor-actions { align-items:stretch; flex-direction:column; }
+    .editor-actions-right { width:100%; }
+    .editor-actions-right .btn { flex:1; }
+  }
+</style>
+
+<div class="users-page">
+  <section class="users-hero">
+    <div class="users-hero-row">
+      <div>
+        <div class="users-eyebrow">Administration</div>
+        <h1>Users &amp; access</h1>
+        <p>Manage sign-in identities, roles, marketplace visibility, panel permissions, and operational capabilities from one place.</p>
+      </div>
+      <div class="users-summary" aria-label="User totals">
+        <div class="users-summary-item"><strong><%= users.length %></strong><span>Total users</span></div>
+        <div class="users-summary-item"><strong><%= roleCount('admin') %></strong><span>Admins</span></div>
+        <div class="users-summary-item"><strong><%= roleCount('member') %></strong><span>Members</span></div>
+        <div class="users-summary-item"><strong><%= users.filter(function(user) { return user.neon_user_id; }).length %></strong><span>Neon linked</span></div>
+      </div>
+    </div>
+  </section>
+
+  <% if (notice) { %><div class="flash users-flash" style="background:#ECFDF5;color:#047857;border:1px solid #A7F3D0"><%= notice %></div><% } %>
+  <% if (error) { %><div class="flash err users-flash"><%= error %></div><% } %>
+
+  <details class="create-card" <%= error ? 'open' : '' %>>
+    <summary>
+      <div class="create-summary">
+        <span class="create-icon">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="12" y1="5" x2="12" y2="19"></line>
+            <line x1="5" y1="12" x2="19" y2="12"></line>
+          </svg>
+        </span>
+        <div><strong>Create a new user</strong><span>Add their identity first, then choose exactly what they can access.</span></div>
+      </div>
+      <span class="create-chevron">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <polyline points="6 9 12 15 18 9"></polyline>
+        </svg>
+      </span>
+    </summary>
+    <div class="create-body">
+      <form method="post" action="/admin/users" class="create-form" data-access-form="create">
+        <div class="form-grid">
+          <label class="field">Full name<input name="name" required autocomplete="name" /></label>
+          <label class="field">Work email<input name="email" type="email" required autocomplete="email" /></label>
+          <label class="field">Temporary password<input name="password" type="password" required minlength="6" autocomplete="new-password" /></label>
+          <label class="field">Role
+            <select name="role" data-role-select>
+              <option value="member">Member · scrape + reports</option>
+              <option value="viewer">Viewer · reports only</option>
+              <option value="admin">Admin · full access</option>
+            </select>
+          </label>
+        </div>
+
+        <div class="access-block">
+          <div class="access-block-head"><strong>Marketplaces</strong><span>What appears in the workspace</span></div>
+          <div class="access-block-body"><div class="access-chips">
+            <% allMarketplaces.forEach(function(m) { %><label class="access-chip"><input type="checkbox" name="mp_<%= m %>" value="1" <%= memberDefaults.marketplaces.includes(m) ? 'checked' : '' %> /><span><%= mpLabel(m) %></span></label><% }) %>
+          </div></div>
+        </div>
+
+        <div class="access-block">
+          <div class="access-block-head"><strong>Panel permissions</strong><span>Use the role selector to apply safe defaults</span></div>
+          <div class="access-block-body">
+            <% panelGroups.forEach(function(group) { %><div class="permission-group"><div class="permission-group-title"><%= group.label %></div><div class="access-chips"><% group.panels.forEach(function(panel) { %><label class="access-chip"><input type="checkbox" name="panel_<%= panel %>" value="1" <%= memberDefaults.panels[panel] ? 'checked' : '' %> /><span><%= pLabel(panel) %></span></label><% }) %></div></div><% }) %>
+          </div>
+        </div>
+
+        <div class="access-block">
+          <div class="access-block-head"><strong>Capabilities</strong><span>Actions beyond page visibility</span></div>
+          <div class="access-block-body"><div class="access-chips">
+            <label class="access-chip"><input type="checkbox" name="can_scrape" value="1" <%= memberDefaults.can_scrape ? 'checked' : '' %> /><span>Can start scrapes</span></label>
+            <label class="access-chip"><input type="checkbox" name="can_download" value="1" <%= memberDefaults.can_download ? 'checked' : '' %> /><span>Can download reports</span></label>
+            <label class="access-chip"><input type="checkbox" name="report_only" value="1" <%= memberDefaults.report_only ? 'checked' : '' %> /><span>Report checker only</span></label>
+          </div></div>
+        </div>
+        <div class="create-actions"><span class="muted" style="font-size:.72rem">The user is also created in Neon Auth when available.</span><button class="btn" type="submit">Create user</button></div>
+      </form>
+    </div>
+  </details>
+
+  <div class="user-list-head">
+    <div><h2>Team members</h2><p>Expand a user to edit their account and permissions.</p></div>
+    <input class="user-search" id="user-search" type="search" placeholder="Search name or email" aria-label="Search users" />
+  </div>
+
+  <section class="user-list" id="user-list">
+    <% if (!users.length) { %><div class="no-users">No users have been created yet.</div><% } %>
+    <% users.forEach(function(user) { %>
+      <details class="user-card" data-user-search="<%= (user.name + ' ' + user.email + ' ' + user.role).toLowerCase() %>">
+        <summary>
+          <div class="user-identity"><span class="user-avatar"><%= initials(user.name, user.email) %></span><div style="min-width:0"><div class="user-name"><%= user.name %><%= currentUser && currentUser.id === user.id ? ' · You' : '' %></div><div class="user-email"><%= user.email %></div></div></div>
+          <div class="user-badges"><span class="user-pill <%= user.role %>"><%= user.role %></span><span class="user-pill <%= user.neon_user_id ? 'linked' : 'pending' %>"><%= user.neon_user_id ? 'Neon linked' : 'Neon pending' %></span><span class="user-pill"><%= (user.access.marketplaces || []).length %> marketplace<%= (user.access.marketplaces || []).length === 1 ? '' : 's' %></span><span class="user-pill"><%= panelCount(user) %> panels</span></div>
+          <div class="user-activity"><strong><%= relativeLogin(user.last_login_at) %></strong><span><%= user.last_login_at ? fmtDate(user.last_login_at) : 'Account created ' + fmtDate(user.created_at) %></span></div>
+          <span class="user-chevron">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="6 9 12 15 18 9"></polyline>
+            </svg>
+          </span>
+        </summary>
+
+        <form method="post" action="/admin/users/<%= user.id %>" class="user-editor" data-access-form="user">
+          <div class="editor-grid">
+            <label class="field">Full name<input name="name" value="<%= user.name %>" required /></label>
+            <label class="field">Role<select name="role"><option value="admin" <%= user.role === 'admin' ? 'selected' : '' %>>Admin</option><option value="member" <%= user.role === 'member' ? 'selected' : '' %>>Member</option><option value="viewer" <%= user.role === 'viewer' ? 'selected' : '' %>>Viewer</option></select></label>
+            <label class="field">New password <span style="font-weight:500;color:#94A3B8">(optional)</span><input name="password" type="password" minlength="6" placeholder="Leave blank to keep current" autocomplete="new-password" /></label>
+          </div>
+
+          <div class="access-block">
+            <div class="access-block-head"><strong>Marketplaces</strong><span><%= (user.access.marketplaces || []).length %> selected</span></div>
+            <div class="access-block-body"><div class="access-chips"><% allMarketplaces.forEach(function(m) { %><label class="access-chip"><input type="checkbox" name="mp_<%= m %>" value="1" <%= (user.access.marketplaces || []).includes(m) ? 'checked' : '' %> /><span><%= mpLabel(m) %></span></label><% }) %></div></div>
+          </div>
+
+          <div class="access-block">
+            <div class="access-block-head"><strong>Panel permissions</strong><span>Admin role always receives full access</span></div>
+            <div class="access-block-body"><% panelGroups.forEach(function(group) { %><div class="permission-group"><div class="permission-group-title"><%= group.label %></div><div class="access-chips"><% group.panels.forEach(function(panel) { %><label class="access-chip"><input type="checkbox" name="panel_<%= panel %>" value="1" <%= user.access.panels && user.access.panels[panel] ? 'checked' : '' %> /><span><%= pLabel(panel) %></span></label><% }) %></div></div><% }) %></div>
+          </div>
+
+          <div class="access-block">
+            <div class="access-block-head"><strong>Capabilities</strong><span>Operational permissions</span></div>
+            <div class="access-block-body"><div class="access-chips"><label class="access-chip"><input type="checkbox" name="can_scrape" value="1" <%= user.access.can_scrape ? 'checked' : '' %> /><span>Can start scrapes</span></label><label class="access-chip"><input type="checkbox" name="can_download" value="1" <%= user.access.can_download ? 'checked' : '' %> /><span>Can download reports</span></label><label class="access-chip"><input type="checkbox" name="report_only" value="1" <%= user.access.report_only ? 'checked' : '' %> /><span>Report checker only</span></label></div></div>
+          </div>
+
+          <div class="editor-actions">
+            <span class="self-note"><%= currentUser && currentUser.id === user.id ? 'You cannot delete the account you are currently using.' : 'Created ' + fmtDate(user.created_at) %></span>
+            <div class="editor-actions-right"><% if (currentUser && currentUser.id !== user.id) { %><button class="btn danger" type="submit" formaction="/admin/users/<%= user.id %>/delete" onclick="return confirm('Delete this user? This cannot be undone.')">Delete</button><% } %><button class="btn" type="submit">Save changes</button></div>
+          </div>
+        </form>
+      </details>
+    <% }) %>
+  </section>
+</div>
+
+<script>
+(function () {
+  var defaults = <%- JSON.stringify(roleDefaults).replace(/</g, '\\u003c') %>;
+  var createForm = document.querySelector('[data-access-form="create"]');
+  var roleSelect = createForm && createForm.querySelector('[data-role-select]');
+  function applyDefaults(role) {
+    var access = defaults[role];
+    if (!createForm || !access) return;
+    createForm.querySelectorAll('input[type="checkbox"]').forEach(function (input) {
+      if (input.name.indexOf('mp_') === 0) input.checked = access.marketplaces.indexOf(input.name.slice(3)) !== -1;
+      else if (input.name.indexOf('panel_') === 0) input.checked = Boolean(access.panels[input.name.slice(6)]);
+      else if (input.name === 'can_scrape') input.checked = Boolean(access.can_scrape);
+      else if (input.name === 'can_download') input.checked = Boolean(access.can_download);
+      else if (input.name === 'report_only') input.checked = Boolean(access.report_only);
+    });
+  }
+  if (roleSelect) roleSelect.addEventListener('change', function () { applyDefaults(roleSelect.value); });
+
+  var search = document.getElementById('user-search');
+  if (search) search.addEventListener('input', function () {
+    var query = search.value.trim().toLowerCase();
+    document.querySelectorAll('[data-user-search]').forEach(function (card) {
+      card.hidden = Boolean(query) && card.getAttribute('data-user-search').indexOf(query) === -1;
+    });
+  });
+})();
+</script>
+
+<%- include('partials/footer') %>

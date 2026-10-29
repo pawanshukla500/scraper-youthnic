@@ -1,0 +1,62 @@
+<%- include('partials/header') %>
+
+<section class="panel">
+  <%- include('partials/tabs-flipkart', { activeTab: 'prices' }) %>
+  <h1>Price data</h1>
+  <p class="lead">Daily Flipkart.com selling prices from <span class="mono">listing_selling_prices</span>.</p>
+
+  <form class="filters" method="get" action="/prices">
+    <label>Date
+      <input type="date" name="date" value="<%= date || '' %>" />
+    </label>
+    <label>Status
+      <select name="status">
+        <option value="">All</option>
+        <option value="ok" <%= status === 'ok' ? 'selected' : '' %>>ok</option>
+        <option value="error" <%= status === 'error' ? 'selected' : '' %>>error</option>
+        <option value="unavailable" <%= status === 'unavailable' ? 'selected' : '' %>>unavailable</option>
+      </select>
+    </label>
+    <label>Search listing / FSN / SKU
+      <input type="search" name="q" value="<%= q || '' %>" placeholder="LST… or FSN" />
+    </label>
+    <button class="btn" type="submit">Filter</button>
+  </form>
+
+  <div class="stats" style="margin-bottom:1rem">
+    <div class="stat"><div class="n"><%= total %></div><div class="l">Matching rows</div></div>
+  </div>
+
+  <table>
+    <thead>
+      <tr>
+        <th>Listing ID</th><th>FSN</th><th>SKU</th>
+        <th>Date</th><th>Price</th><th>Status</th><th>Error</th><th>Scraped</th>
+      </tr>
+    </thead>
+    <tbody>
+      <% if (!rows.length) { %>
+        <tr><td colspan="8" class="muted">No price rows for this filter</td></tr>
+      <% } %>
+      <% rows.forEach(function(r) { %>
+        <tr>
+          <td class="mono"><%= r.listing_id %></td>
+          <td class="mono"><%= r.fsn || '—' %></td>
+          <td class="mono"><%= r.sku || '—' %></td>
+          <td class="mono"><%= r.price_date %></td>
+          <td class="mono"><%= r.selling_price != null ? ('₹' + Number(r.selling_price).toFixed(2)) : '—' %></td>
+          <td><span class="badge <%= r.status %>"><%= r.status %></span></td>
+          <td class="mono muted" style="max-width:220px;overflow:hidden;text-overflow:ellipsis"><%= r.error_message || '' %></td>
+          <td class="mono muted"><%= fmtDate(r.scraped_at) %></td>
+        </tr>
+      <% }) %>
+    </tbody>
+  </table>
+  <div class="pager">
+    <% if (page > 1) { %><a href="?page=<%= page - 1 %>&date=<%= encodeURIComponent(date||'') %>&status=<%= encodeURIComponent(status||'') %>&q=<%= encodeURIComponent(q||'') %>">Prev</a><% } %>
+    <span class="muted">Page <%= page %> / <%= pages %></span>
+    <% if (page < pages) { %><a href="?page=<%= page + 1 %>&date=<%= encodeURIComponent(date||'') %>&status=<%= encodeURIComponent(status||'') %>&q=<%= encodeURIComponent(q||'') %>">Next</a><% } %>
+  </div>
+</section>
+
+<%- include('partials/footer') %>

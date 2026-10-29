@@ -1,0 +1,167 @@
+<%- include('partials/header') %>
+
+<div class="panel">
+  <%- include('partials/tabs-flipkart', { activeTab: 'offers' }) %>
+  <h1>Analysis</h1>
+  <p class="lead">Daily eligibility history — e.g. which offers a SKU was in, and from which scrape date.</p>
+
+  <div class="stats">
+    <div class="stat"><div class="n"><%= summary.ongoing_offers %></div><div class="l">Ongoing offers</div></div>
+    <div class="stat"><div class="n"><%= summary.skus_today %></div><div class="l">SKUs today</div></div>
+    <div class="stat"><div class="n"><%= summary.new_listings_today %></div><div class="l">New listings today</div></div>
+    <div class="stat"><div class="n"><%= summary.ending_soon %></div><div class="l">Ending in 14 days</div></div>
+  </div>
+</div>
+
+<div class="panel">
+  <div class="toolbar" style="margin-top:0">
+    <a class="btn" href="/api/export/listings.xlsx">Download today's XLSX</a>
+    <a class="btn ghost" href="/api/export/listings.xlsx?new=1">Download new listings XLSX</a>
+  </div>
+  <h1 style="font-size:1.1rem">New Listing ID / FSN / SKU today</h1>
+  <p class="lead">First time this Listing ID appeared under an offer — track daily eligibility changes.</p>
+  <table>
+    <thead>
+      <tr><th>Offer ID</th><th>Title</th><th>Listing ID</th><th>FSN</th><th>SKU ID</th><th>First seen</th></tr>
+    </thead>
+    <tbody>
+      <% if (!newToday.length) { %>
+        <tr><td colspan="6" class="muted">No brand-new listings today (or scrape not run yet)</td></tr>
+      <% } %>
+      <% newToday.forEach(function(r) { %>
+        <tr>
+          <td class="mono"><a href="/offers/<%= encodeURIComponent(r.offer_id) %>"><%= r.offer_id %></a></td>
+          <td><%= r.offer_title || '—' %> <% if (r.discount_text) { %><span class="muted">(<%= r.discount_text %>)</span><% } %></td>
+          <td class="mono"><%= r.listing_id %></td>
+          <td class="mono"><%= r.fsn || '—' %></td>
+          <td class="mono"><%= r.sku || '—' %></td>
+          <td class="mono"><%= r.first_seen_on %></td>
+        </tr>
+      <% }) %>
+    </tbody>
+  </table>
+</div>
+
+<div class="panel">
+  <h1 style="font-size:1.1rem">SKU timeline</h1>
+  <form class="filters" method="get" action="/analysis">
+    <label>SKU contains
+      <input type="text" name="sku" value="<%= sku || '' %>" placeholder="T24-Romio or SKU123" />
+    </label>
+    <button class="btn" type="submit">Lookup</button>
+  </form>
+  <% if (sku) { %>
+    <p class="muted">History for SKU matching <span class="mono"><%= sku %></span> (<%= skuHistory.length %> rows)</p>
+    <table>
+      <thead>
+        <tr>
+          <th>Date</th><th>Offer ID</th><th>Title</th><th>Discount</th>
+          <th>Offer start</th><th>Offer end</th><th>Selling</th><th>Scraper Selling Price</th>
+        </tr>
+      </thead>
+      <tbody>
+        <% if (!skuHistory.length) { %>
+          <tr><td colspan="8" class="muted">No eligibility history for this SKU yet</td></tr>
+        <% } %>
+        <% skuHistory.forEach(function(r) { %>
+          <tr>
+            <td class="mono"><%= r.scrape_date %></td>
+            <td class="mono"><a href="/offers/<%= encodeURIComponent(r.offer_id) %>"><%= r.offer_id %></a></td>
+            <td><%= r.offer_title || '—' %></td>
+            <td><%= r.discount_text || '—' %></td>
+            <td class="muted"><%= r.offer_start ? fmtDate(r.offer_start) : '—' %></td>
+            <td class="muted"><%= r.offer_end ? fmtDate(r.offer_end) : '—' %></td>
+            <td class="mono"><%= r.selling_price != null ? r.selling_price : '—' %></td>
+            <td class="mono"><%= r.fk_selling_price != null ? r.fk_selling_price : '—' %></td>
+          </tr>
+        <% }) %>
+      </tbody>
+    </table>
+  <% } %>
+</div>
+
+<div class="panel">
+  <h1 style="font-size:1.1rem">Day report</h1>
+  <form class="filters" method="get" action="/analysis">
+    <label>Scrape date
+      <input type="date" name="date" value="<%= date || '' %>" required />
+    </label>
+    <label>Offer ID (optional)
+      <input type="text" name="offer_id" value="<%= offerId || '' %>" placeholder="nb:mp:…" />
+    </label>
+    <button class="btn" type="submit">Load day</button>
+  </form>
+  <% if (date) { %>
+    <p class="muted"><%= dayReport.length %> rows for <%= date %> · offer-wise · last column = Scraper Selling Price</p>
+    <p style="margin:0 0 0.75rem">
+      <a class="btn" href="/api/export/listings.xlsx?date=<%= encodeURIComponent(date) %><%= offerId ? ('&offer_id=' + encodeURIComponent(offerId)) : '' %>">Download this day XLSX</a>
+    </p>
+    <table>
+      <thead>
+        <tr>
+          <th>SKU</th><th>FSN</th><th>Listing ID</th><th>Offer ID</th>
+          <th>Title</th><th>Discount</th><th>Selling</th><th>Downloaded</th><th>Scraper Selling Price</th>
+        </tr>
+      </thead>
+      <tbody>
+        <% dayReport.forEach(function(r) { %>
+          <tr>
+            <td class="mono"><%= r.sku %></td>
+            <td class="mono"><%= r.fsn || '—' %></td>
+            <td class="mono"><%= r.listing_id || '—' %></td>
+            <td class="mono"><%= r.offer_id %></td>
+            <td><%= r.offer_title || '—' %></td>
+            <td><%= r.discount_text || '—' %></td>
+            <td class="mono"><%= r.selling_price != null ? r.selling_price : '—' %></td>
+            <td class="muted"><%= r.downloaded_at ? fmtDate(r.downloaded_at) : '—' %></td>
+            <td class="mono"><%= r.fk_selling_price != null ? r.fk_selling_price : '—' %></td>
+          </tr>
+        <% }) %>
+      </tbody>
+    </table>
+  <% } %>
+</div>
+
+<div class="panel">
+  <h1 style="font-size:1.1rem">Ending soon (14 days)</h1>
+  <table>
+    <thead><tr><th>Offer</th><th>Discount</th><th>Ends</th><th>Days left</th></tr></thead>
+    <tbody>
+      <% if (!endingSoon.length) { %>
+        <tr><td colspan="4" class="muted">None ending soon</td></tr>
+      <% } %>
+      <% endingSoon.forEach(function(o) { %>
+        <tr>
+          <td><a href="/offers/<%= encodeURIComponent(o.offer_id) %>"><%= o.title || o.offer_id %></a>
+            <div class="mono muted"><%= o.offer_id %></div>
+          </td>
+          <td><%= o.discount_text || '—' %></td>
+          <td class="muted"><%= o.end_date ? fmtDate(o.end_date) : '—' %></td>
+          <td class="mono"><%= o.days_left %></td>
+        </tr>
+      <% }) %>
+    </tbody>
+  </table>
+</div>
+
+<div class="panel">
+  <h1 style="font-size:1.1rem">Daily trend</h1>
+  <table>
+    <thead><tr><th>Date</th><th>Offers</th><th>SKUs</th><th>Rows</th></tr></thead>
+    <tbody>
+      <% if (!dailyTrend.length) { %>
+        <tr><td colspan="4" class="muted">No history yet</td></tr>
+      <% } %>
+      <% dailyTrend.forEach(function(d) { %>
+        <tr>
+          <td class="mono"><a href="/analysis?date=<%= d.scrape_date %>"><%= d.scrape_date %></a></td>
+          <td class="mono"><%= d.offers %></td>
+          <td class="mono"><%= d.skus %></td>
+          <td class="mono"><%= d.rows %></td>
+        </tr>
+      <% }) %>
+    </tbody>
+  </table>
+</div>
+
+<%- include('partials/footer') %>

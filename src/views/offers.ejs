@@ -1,0 +1,65 @@
+<%- include('partials/header') %>
+
+<div class="panel">
+  <%- include('partials/tabs-flipkart', { activeTab: 'offers' }) %>
+  <h1>Offers</h1>
+  <p class="lead"><%= total %> offers · filter by status / type · search Offer ID or title</p>
+
+  <form class="filters" method="get" action="/offers">
+    <label>Search
+      <input type="search" name="q" value="<%= q || '' %>" placeholder="nb:mp:… or Extra 7%" />
+    </label>
+    <label>Status
+      <select name="status">
+        <option value="">All</option>
+        <% statusOpts.forEach(function(s) { %>
+          <option value="<%= s %>" <%= status === s ? 'selected' : '' %>><%= s %></option>
+        <% }) %>
+      </select>
+    </label>
+    <label>Type
+      <select name="type">
+        <option value="">All</option>
+        <% typeOpts.forEach(function(t) { %>
+          <option value="<%= t %>" <%= type === t ? 'selected' : '' %>><%= t %></option>
+        <% }) %>
+      </select>
+    </label>
+    <button class="btn" type="submit">Apply</button>
+    <a class="btn ghost" href="/offers">Clear</a>
+  </form>
+
+  <div class="card-grid">
+    <% if (!offers.length) { %>
+      <p class="muted">No offers yet — run a scrape from the dashboard.</p>
+    <% } %>
+    <% offers.forEach(function(o) { %>
+      <div class="offer-card">
+        <span class="badge <%= o.status || '' %>"><%= o.status || '—' %></span>
+        <h3><a href="/offers/<%= encodeURIComponent(o.offer_id) %>"><%= o.title || 'Untitled' %></a></h3>
+        <div class="mono muted">Offer ID: <%= o.offer_id %></div>
+        <div class="muted" style="margin-top:0.25rem"><%= o.offer_type || '—' %></div>
+        <div style="margin-top:0.35rem;font-weight:700"><%= o.discount_text || '—' %></div>
+        <div class="dates">
+          <div>Starts on: <%= o.start_date ? fmtDate(o.start_date) : '—' %></div>
+          <div>Ends on: <%= o.end_date ? fmtDate(o.end_date) : '—' %></div>
+        </div>
+        <div class="muted" style="margin-top:0.5rem;font-size:0.8rem">
+          <%= o.listings_today || 0 %> listings today · scraped <%= o.last_scraped_at ? fmtDate(o.last_scraped_at) : '—' %>
+        </div>
+      </div>
+    <% }) %>
+  </div>
+
+  <div class="pager">
+    <% if (page > 1) { %>
+      <a class="btn ghost" href="/offers?page=<%= page-1 %>&q=<%= encodeURIComponent(q||'') %>&status=<%= encodeURIComponent(status||'') %>&type=<%= encodeURIComponent(type||'') %>">Prev</a>
+    <% } %>
+    <span class="muted">Page <%= page %> / <%= pages %></span>
+    <% if (page < pages) { %>
+      <a class="btn ghost" href="/offers?page=<%= page+1 %>&q=<%= encodeURIComponent(q||'') %>&status=<%= encodeURIComponent(status||'') %>&type=<%= encodeURIComponent(type||'') %>">Next</a>
+    <% } %>
+  </div>
+</div>
+
+<%- include('partials/footer') %>

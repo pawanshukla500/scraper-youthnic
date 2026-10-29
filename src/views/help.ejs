@@ -1,0 +1,43 @@
+<%- include('partials/header') %>
+
+<section class="panel">
+  <h1>Runbook</h1>
+  <p class="lead">How Scraper runs marketplace scrapes on the VPS — keep this handy.</p>
+
+  <h2 style="font-size:1.05rem">Daily schedule (IST) — Flipkart</h2>
+  <ul>
+    <li><strong>9:00 AM</strong> — Ongoing offer scrape (Chromium)</li>
+    <li><strong>11:00 AM</strong> — Selling price scrape (4 parallel workers)</li>
+  </ul>
+  <p class="muted">On this 8 GB / 2 vCPU host both jobs can run efficiently. Price workers default to 4 for faster completion.</p>
+
+  <h2 style="font-size:1.05rem">If login fails</h2>
+  <ol>
+    <li>Admin → <a href="/settings">Settings</a> → update Flipkart Seller Hub email/password</li>
+    <li>If OTP is required — open <a href="/offers/live">Offer Scraping</a> or <a href="/prices/live">Price Scraping</a> and enter OTP</li>
+    <li>If CAPTCHA appears — complete it once in the browser session, then retry</li>
+  </ol>
+
+  <h2 style="font-size:1.05rem">Same-day double trigger</h2>
+  <p>Auto + accidental Start is OK — the new run <strong>overrides</strong> the previous job where supported.</p>
+
+  <h2 style="font-size:1.05rem">Failed offers / prices</h2>
+  <ul>
+    <li><a href="/monitor/failures">Job History → Failures</a> — retry failed records</li>
+    <li>Price Scraping → start again (fills missing/errors) or Force full overwrite</li>
+  </ul>
+
+  <h2 style="font-size:1.05rem">Server guidance</h2>
+  <ul>
+    <li><strong>8 GB / 2 vCPU</strong> — current profile; concurrent price workers are fine</li>
+    <li>Keep Chromium scrapes monitored via Health and Job History</li>
+  </ul>
+
+  <h2 style="font-size:1.05rem">Backup</h2>
+  <p class="muted">On the server: <code>bash scripts/backup-db.sh</code> (after deploy). Keeps a dated SQL dump.</p>
+
+  <h2 style="font-size:1.05rem">HTTPS</h2>
+  <p class="muted">Caddy/Nginx with Let's Encrypt for Secure cookies. For HTTP IP access keep <code>COOKIE_SECURE=false</code>.</p>
+</section>
+
+<%- include('partials/footer') %>

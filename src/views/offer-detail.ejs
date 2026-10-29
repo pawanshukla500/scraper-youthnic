@@ -1,0 +1,81 @@
+<%- include('partials/header') %>
+
+<div class="panel">
+  <p class="muted" style="margin:0 0 0.5rem"><a href="/offers">← Offers</a></p>
+  <span class="badge <%= offer.status || '' %>"><%= offer.status || '—' %></span>
+  <h1><%= offer.title || offer.offer_id %></h1>
+  <p class="lead">
+    <span class="mono">Offer ID: <%= offer.offer_id %></span>
+    · <%= offer.offer_type || '—' %>
+    · <strong><%= offer.discount_text || '—' %></strong>
+  </p>
+  <div class="dates" style="max-width:420px;margin-bottom:1rem;padding:0.75rem;border:1px solid var(--border);border-radius:8px">
+    <div>Starts on: <%= offer.start_date ? fmtDate(offer.start_date) : '—' %></div>
+    <div>Ends on: <%= offer.end_date ? fmtDate(offer.end_date) : '—' %></div>
+  </div>
+
+  <form class="filters" method="get" action="/offers/<%= encodeURIComponent(offer.offer_id) %>">
+    <label>Scrape date
+      <select name="date">
+        <% dates.forEach(function(d) {
+          const ds = d instanceof Date ? d.toISOString().slice(0,10) : String(d).slice(0,10);
+        %>
+          <option value="<%= ds %>" <%= String(scrapeDate).slice(0,10) === ds ? 'selected' : '' %>><%= ds %></option>
+        <% }) %>
+      </select>
+    </label>
+    <button class="btn" type="submit">Show day</button>
+    <a class="btn"
+       href="/api/export/listings.xlsx?offer_id=<%= encodeURIComponent(offer.offer_id) %>&date=<%= scrapeDate ? (scrapeDate instanceof Date ? scrapeDate.toISOString().slice(0,10) : String(scrapeDate).slice(0,10)) : '' %>">
+      Download offer XLSX
+    </a>
+  </form>
+
+  <p class="muted"><%= total %> listings · last column = Scraper Selling Price for that scrape date</p>
+
+  <table>
+    <thead>
+      <tr>
+        <th>Listing ID</th>
+        <th>FSN</th>
+        <th>SKU ID</th>
+        <th>MRP</th>
+        <th>Selling</th>
+        <th>Benchmark</th>
+        <th>Offer ID</th>
+        <th>Downloaded</th>
+        <th>Scraper Selling Price</th>
+      </tr>
+    </thead>
+    <tbody>
+      <% if (!listings.length) { %>
+        <tr><td colspan="9" class="muted">No listings for this day</td></tr>
+      <% } %>
+      <% listings.forEach(function(l) { %>
+        <tr>
+          <td class="mono"><%= l.listing_id || '—' %></td>
+          <td class="mono"><%= l.fsn || '—' %></td>
+          <td class="mono"><%= l.sku || '—' %></td>
+          <td class="mono"><%= l.mrp != null ? l.mrp : '—' %></td>
+          <td class="mono"><%= l.selling_price != null ? l.selling_price : '—' %></td>
+          <td class="mono"><%= l.benchmark_price != null ? l.benchmark_price : '—' %></td>
+          <td class="mono"><%= offer.offer_id %></td>
+          <td class="muted"><%= l.downloaded_at ? fmtDate(l.downloaded_at) : '—' %></td>
+          <td class="mono"><%= l.fk_selling_price != null ? l.fk_selling_price : '—' %></td>
+        </tr>
+      <% }) %>
+    </tbody>
+  </table>
+
+  <div class="pager">
+    <% if (page > 1) { %>
+      <a class="btn ghost" href="/offers/<%= encodeURIComponent(offer.offer_id) %>?page=<%= page-1 %>&date=<%= scrapeDate || '' %>">Prev</a>
+    <% } %>
+    <span class="muted">Page <%= page %> / <%= pages %></span>
+    <% if (page < pages) { %>
+      <a class="btn ghost" href="/offers/<%= encodeURIComponent(offer.offer_id) %>?page=<%= page+1 %>&date=<%= scrapeDate || '' %>">Next</a>
+    <% } %>
+  </div>
+</div>
+
+<%- include('partials/footer') %>
