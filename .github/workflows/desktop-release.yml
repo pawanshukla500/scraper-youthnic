@@ -1,0 +1,113 @@
+name: Build & Publish Desktop Worker Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version (e.g. v1.0.1)'
+        required: true
+        default: 'v1.0.1'
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows-worker:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: 'npm'
+
+      - name: Install Dependencies
+        run: npm install --omit=dev
+
+      - name: Determine Version
+        id: get_version
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "VERSION=${{ github.event.inputs.version }}" >> $GITHUB_OUTPUT
+          else
+            echo "VERSION=${GITHUB_REF_NAME}" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Compile Windows Launcher EXE
+        shell: pwsh
+        run: |
+          $cscPath = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+          $sourceCs = "desktop-worker\FlipkartWorkerLauncher.cs"
+          $targetExe = "desktop-worker\Flipkart-Scraper-Worker.exe"
+          & $cscPath /target:winexe /optimize+ /platform:anycpu /out:$targetExe $sourceCs
+          if ($LASTEXITCODE -ne 0) { throw "CSC compilation failed" }
+          Write-Host "[+] Compiled Flipkart-Scraper-Worker.exe successfully!"
+
+      - name: Package Distribution Bundle
+        shell: pwsh
+        run: |
+          $ver = "${{ steps.get_version.outputs.VERSION }}"
+          $distDir = "Flipkart-Scraper-Worker-Tool"
+          if (Test-Path $distDir) { Remove-Item $distDir -Recurse -Force }
+          New-Item -ItemType Directory -Path "$distDir\engine\runtime" -Force | Out-Null
+          New-Item -ItemType Directory -Path "$distDir\engine\src" -Force | Out-Null
+          New-Item -ItemType Directory -Path "$distDir\data\chrome-seller-profile" -Force | Out-Null
+
+          # Copy compiled launcher EXE
+          Copy-Item "desktop-worker\Flipkart-Scraper-Worker.exe" "$distDir\" -Force
+
+          # Copy node.exe runtime
+          $nodeExe = (Get-Command node).Source
+          Copy-Item $nodeExe "$distDir\engine\runtime\node.exe" -Force
+
+          # Copy desktop worker sources
+          Copy-Item "desktop-worker\src" "$distDir\engine" -Recurse -Force
+          Copy-Item "desktop-worker\worker-config.json" "$distDir\" -Force
+
+          # Copy workspace scraper helpers
+          New-Item -ItemType Directory -Path "$distDir\src" -Force | Out-Null
+          Copy-Item "src\*" "$distDir\src\" -Recurse -Force
+
+          # Copy node_modules
+          Copy-Item "node_modules" "$distDir\engine\node_modules" -Recurse -Force
+
+          # Create batch launcher fallback
+          $bat = @"
+          @echo off
+          cd /d "%~dp0"
+          title Flipkart Scraper Desktop Worker
+          "engine\runtime\node.exe" "engine\src\server.js"
+          "@
+          Set-Content "$distDir\Run-Desktop-Worker.bat" -Value $bat -Encoding ASCII
+
+          # Create ZIP archive
+          $zipName = "Flipkart-Scraper-Worker-Windows.zip"
+          $versionedZip = "Flipkart-Scraper-Worker-Windows-$ver.zip"
+          Compress-Archive -Path "$distDir\*" -DestinationPath $zipName -Force
+          Copy-Item $zipName $versionedZip -Force
+
+          # Compute SHA256
+          Get-FileHash -Path $zipName -Algorithm SHA256 | Out-File "checksums.txt"
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.get_version.outputs.VERSION }}
+          name: Flipkart Scraper Desktop Worker ${{ steps.get_version.outputs.VERSION }}
+          draft: false
+          prerelease: false
+          generate_release_notes: true
+          files: |
+            Flipkart-Scraper-Worker-Windows.zip
+            Flipkart-Scraper-Worker-Windows-*.zip
+            checksums.txt
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

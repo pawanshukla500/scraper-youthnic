@@ -1,0 +1,301 @@
+'use strict';
+
+const { Pool } = require('pg');
+const fs = require('fs');
+const path = require('path');
+
+const configPath = path.resolve(__dirname, '..', '..', 'worker-config.json');
+
+function loadConfig() {
+  try {
+    if (fs.existsSync(configPath)) {
+      return JSON.parse(fs.readFileSync(configPath, 'utf8'));
+    }
+  } catch (_) {}
+  return {
+    databaseUrl: process.env.DATABASE_URL || 'postgresql://pawanshukla:Xchange4SQL%24@200.141.1.119:5433/scapingtoo'
+  };
+}
+
+let currentConfig = loadConfig();
+let pool = null;
+
+function initPool(connStr) {
+  if (pool) {
+    try { pool.end(); } catch (_) {}
+  }
+  const url = connStr || currentConfig.databaseUrl;
+  const isSsl = /sslmode=require|neon\.tech/i.test(url);
+  pool = new Pool({
+    connectionString: url,
+    max: 8,
+    idleTimeoutMillis: 20000,
+    connectionTimeoutMillis: 10000,
+    ssl: isSsl ? { rejectUnauthorized: false } : undefined,
+  });
+
+  pool.on('error', (err) => {
+    console.error('[DB POOL ERROR]', err.message);
+  });
+  return pool;
+}
+
+initPool();
+
+async function query(text, params) {
+  if (!pool) initPool();
+  return pool.query(text, params);
+}
+
+async function withClient(fn) {
+  if (!pool) initPool();
+  const client = await pool.connect();
+  try {
+    return await fn(client);
+  } finally {
+    client.release();
+  }
+}
+
+async function withTransaction(fn) {
+  return withClient(async (client) => {
+    await client.query('BEGIN');
+    try {
+      const res = await fn(client);
+      await client.query('COMMIT');
+      return res;
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    }
+  });
+}
+
+async function testConnection(customUrl) {
+  const testConn = customUrl || currentConfig.databaseUrl;
+  const isSsl = /sslmode=require|neon\.tech/i.test(testConn);
+  const tempPool = new Pool({
+    connectionString: testConn,
+    connectionTimeoutMillis: 7000,
+    ssl: isSsl ? { rejectUnauthorized: false } : undefined,
+  });
+
+  const start = Date.now();
+  try {
+    const res = await tempPool.query('SELECT current_database(), now()');
+    const latencyMs = Date.now() - start;
+    const dbName = res.rows[0].current_database;
+    await tempPool.end();
+    return { ok: true, database: dbName, latencyMs };
+  } catch (err) {
+    try { await tempPool.end(); } catch (_) {}
+    return { ok: false, error: err.message };
+  }
+}
+
+const SCHEMA_SQL = `
+-- Offers Scraper Tables
+CREATE TABLE IF NOT EXISTS seller_sessions (
+  id                SERIAL PRIMARY KEY,
+  seller_email      TEXT NOT NULL UNIQUE,
+  cookies_json      JSONB NOT NULL DEFAULT '[]'::jsonb,
+  local_storage     JSONB NOT NULL DEFAULT '{}'::jsonb,
+  is_logged_in      BOOLEAN NOT NULL DEFAULT FALSE,
+  last_login_at     TIMESTAMPTZ,
+  last_validated_at TIMESTAMPTZ,
+  created_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at        TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS scrape_jobs (
+  id              SERIAL PRIMARY KEY,
+  status          TEXT NOT NULL,
+  started_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+  finished_at     TIMESTAMPTZ,
+  scrape_date     DATE NOT NULL DEFAULT (CURRENT_DATE),
+  total_offers    INT,
+  processed       INT DEFAULT 0,
+  failed_offers   JSONB DEFAULT '[]'::jsonb,
+  error_message   TEXT,
+  triggered_by    TEXT,
+  offer_queue     JSONB NOT NULL DEFAULT '[]'::jsonb
+);
+
+CREATE TABLE IF NOT EXISTS offers (
+  offer_id          TEXT PRIMARY KEY,
+  title             TEXT,
+  offer_type        TEXT,
+  status            TEXT,
+  discount_text     TEXT,
+  discount_pct      NUMERIC(8,2),
+  start_date        TIMESTAMPTZ,
+  end_date          TIMESTAMPTZ,
+  last_scraped_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+  last_job_id       INT REFERENCES scrape_jobs(id),
+  raw_meta          JSONB
+);
+CREATE INDEX IF NOT EXISTS idx_offers_status ON offers(status);
+CREATE INDEX IF NOT EXISTS idx_offers_type ON offers(offer_type);
+CREATE INDEX IF NOT EXISTS idx_offers_last_scraped ON offers(last_scraped_at DESC);
+
+CREATE TABLE IF NOT EXISTS offer_listings (
+  id                BIGSERIAL PRIMARY KEY,
+  offer_id          TEXT NOT NULL REFERENCES offers(offer_id) ON DELETE CASCADE,
+  scrape_date       DATE NOT NULL,
+  downloaded_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+  job_id            INT REFERENCES scrape_jobs(id),
+  listing_id        TEXT,
+  fsn               TEXT,
+  sku               TEXT,
+  mrp               NUMERIC(12,2),
+  selling_price     NUMERIC(12,2),
+  benchmark_price   NUMERIC(12,2),
+  raw_row           JSONB,
+  UNIQUE (offer_id, listing_id, scrape_date)
+);
+CREATE INDEX IF NOT EXISTS idx_offer_listings_lid ON offer_listings(listing_id);
+CREATE INDEX IF NOT EXISTS idx_offer_listings_fsn ON offer_listings(fsn);
+CREATE INDEX IF NOT EXISTS idx_offer_listings_date ON offer_listings(scrape_date DESC);
+
+CREATE TABLE IF NOT EXISTS sku_eligibility_daily (
+  id                BIGSERIAL PRIMARY KEY,
+  scrape_date       DATE NOT NULL,
+  offer_id          TEXT NOT NULL,
+  listing_id        TEXT NOT NULL,
+  fsn               TEXT,
+  sku               TEXT,
+  offer_title       TEXT,
+  offer_status      TEXT,
+  offer_type        TEXT,
+  discount_text     TEXT,
+  offer_start       TIMESTAMPTZ,
+  offer_end         TIMESTAMPTZ,
+  mrp               NUMERIC(12,2),
+  selling_price     NUMERIC(12,2),
+  benchmark_price   NUMERIC(12,2),
+  downloaded_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (scrape_date, offer_id, sku, listing_id)
+);
+CREATE INDEX IF NOT EXISTS idx_sku_eligibility_date ON sku_eligibility_daily(scrape_date DESC);
+CREATE INDEX IF NOT EXISTS idx_sku_eligibility_sku ON sku_eligibility_daily(sku);
+
+CREATE TABLE IF NOT EXISTS listing_first_seen (
+  offer_id       TEXT NOT NULL REFERENCES offers(offer_id) ON DELETE CASCADE,
+  listing_id     TEXT NOT NULL,
+  fsn            TEXT,
+  sku            TEXT,
+  first_seen_on  DATE NOT NULL DEFAULT CURRENT_DATE,
+  first_job_id   INT REFERENCES scrape_jobs(id),
+  PRIMARY KEY (offer_id, listing_id)
+);
+
+-- Price Scraper Tables
+CREATE TABLE IF NOT EXISTS unique_listings (
+  listing_id     TEXT PRIMARY KEY,
+  fsn            TEXT NOT NULL,
+  sku            TEXT,
+  first_seen_on  DATE NOT NULL DEFAULT CURRENT_DATE,
+  last_seen_on   DATE NOT NULL DEFAULT CURRENT_DATE,
+  updated_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_unique_listings_fsn ON unique_listings(fsn);
+CREATE INDEX IF NOT EXISTS idx_unique_listings_last_seen ON unique_listings(last_seen_on DESC);
+
+CREATE TABLE IF NOT EXISTS listing_selling_prices (
+  id              BIGSERIAL PRIMARY KEY,
+  listing_id      TEXT NOT NULL REFERENCES unique_listings(listing_id) ON DELETE CASCADE,
+  price_date      DATE NOT NULL,
+  selling_price   NUMERIC(12,2),
+  status          TEXT NOT NULL DEFAULT 'ok',
+  error_message   TEXT,
+  scraped_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+  job_id          INT,
+  attempt_count   INT NOT NULL DEFAULT 0,
+  UNIQUE (listing_id, price_date)
+);
+CREATE INDEX IF NOT EXISTS idx_listing_prices_date ON listing_selling_prices(price_date DESC);
+CREATE INDEX IF NOT EXISTS idx_listing_prices_listing ON listing_selling_prices(listing_id);
+
+CREATE TABLE IF NOT EXISTS price_scrape_jobs (
+  id              SERIAL PRIMARY KEY,
+  status          TEXT NOT NULL CHECK (
+    status IN ('queued','running','awaiting_otp','success','partial','failed','cancelled')
+  ),
+  started_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+  finished_at     TIMESTAMPTZ,
+  scrape_date     DATE NOT NULL DEFAULT (CURRENT_DATE),
+  total           INT DEFAULT 0,
+  processed       INT DEFAULT 0,
+  ok_count        INT DEFAULT 0,
+  fail_count      INT DEFAULT 0,
+  error_message   TEXT,
+  triggered_by    TEXT
+);
+
+CREATE TABLE IF NOT EXISTS price_scrape_job_logs (
+  id         BIGSERIAL PRIMARY KEY,
+  job_id     INT NOT NULL REFERENCES price_scrape_jobs(id) ON DELETE CASCADE,
+  level      TEXT NOT NULL DEFAULT 'info',
+  message    TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_price_job_logs_job ON price_scrape_job_logs(job_id, id);
+`;
+
+let schemaChecked = false;
+async function ensureSchema() {
+  if (schemaChecked) return;
+  await query(SCHEMA_SQL);
+  try {
+    await query(`ALTER TABLE listing_selling_prices ADD COLUMN IF NOT EXISTS attempt_count INT NOT NULL DEFAULT 0;`);
+  } catch (_) {}
+  schemaChecked = true;
+}
+
+async function getDbStats() {
+  try {
+    const today = new Date().toISOString().slice(0, 10);
+    const [offersRes, listingsRes, uniqueRes, pricesRes, jobsRes] = await Promise.all([
+      query('SELECT COUNT(*)::int AS count FROM offers').catch(() => ({ rows: [{ count: 0 }] })),
+      query('SELECT COUNT(*)::int AS count FROM offer_listings').catch(() => ({ rows: [{ count: 0 }] })),
+      query('SELECT COUNT(*)::int AS count FROM unique_listings').catch(() => ({ rows: [{ count: 0 }] })),
+      query('SELECT COUNT(*)::int AS count, COUNT(CASE WHEN status=\'ok\' THEN 1 END)::int AS ok_count FROM listing_selling_prices WHERE price_date = $1', [today]).catch(() => ({ rows: [{ count: 0, ok_count: 0 }] })),
+      query('SELECT id, status, total_offers, processed, started_at FROM scrape_jobs ORDER BY id DESC LIMIT 1').catch(() => ({ rows: [] }))
+    ]);
+
+    return {
+      totalOffers: offersRes.rows[0]?.count || 0,
+      totalOfferListings: listingsRes.rows[0]?.count || 0,
+      totalUniqueListings: uniqueRes.rows[0]?.count || 0,
+      todayPrices: pricesRes.rows[0]?.count || 0,
+      todayPricesOk: pricesRes.rows[0]?.ok_count || 0,
+      latestOfferJob: jobsRes.rows[0] || null
+    };
+  } catch (err) {
+    return {
+      error: err.message,
+      totalOffers: 0,
+      totalOfferListings: 0,
+      totalUniqueListings: 0,
+      todayPrices: 0
+    };
+  }
+}
+
+function updateDatabaseUrl(newUrl) {
+  if (!newUrl || newUrl === currentConfig.databaseUrl) return;
+  currentConfig.databaseUrl = newUrl;
+  schemaChecked = false;
+  initPool(newUrl);
+}
+
+module.exports = {
+  pool,
+  query,
+  withClient,
+  withTransaction,
+  testConnection,
+  ensureSchema,
+  getDbStats,
+  updateDatabaseUrl,
+};

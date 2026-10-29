@@ -1,0 +1,282 @@
+'use strict';
+
+const express = require('express');
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const os = require('os');
+
+const db = require('./db/db-client');
+const browserService = require('./scraper/browser-service');
+const offerWorker = require('./scraper/offer-worker');
+const priceWorker = require('./scraper/price-worker');
+const cronManager = require('./scheduler/cron-manager');
+const githubUpdater = require('./updater/github-updater');
+
+const app = express();
+const server = http.createServer(app);
+
+app.use(express.json());
+app.use(express.static(path.join(__dirname, 'ui')));
+
+const configPath = path.resolve(__dirname, '..', 'worker-config.json');
+
+function getConfig() {
+  try {
+    if (fs.existsSync(configPath)) {
+      return JSON.parse(fs.readFileSync(configPath, 'utf8'));
+    }
+  } catch (_) {}
+  return { version: '1.0.0', port: 48291 };
+}
+
+function saveConfig(data) {
+  fs.writeFileSync(configPath, JSON.stringify(data, null, 2), 'utf8');
+}
+
+// In-Memory Log Buffer (Keeps last 300 logs for streaming & UI viewing)
+const logBuffer = [];
+function addLog(source, level, message) {
+  const item = {
+    id: Date.now() + Math.random(),
+    source,
+    level,
+    message,
+    time: new Date().toLocaleTimeString()
+  };
+  logBuffer.push(item);
+  if (logBuffer.length > 300) logBuffer.shift();
+  broadcastSSE('log', item);
+}
+
+// Attach event listeners to workers
+offerWorker.on('log', (e) => addLog('Offers', e.level, e.message));
+offerWorker.on('progress', (p) => broadcastSSE('offer_progress', p));
+offerWorker.on('complete', (c) => {
+  addLog('Offers', 'success', `Offer Scrape Completed: ${c.totalOffers} offers, ${c.totalListings} listings.`);
+  broadcastSSE('offer_complete', c);
+});
+offerWorker.on('error', (err) => {
+  addLog('Offers', 'error', `Offer Scrape Failed: ${err.message}`);
+  broadcastSSE('offer_error', { message: err.message });
+});
+
+priceWorker.on('log', (e) => addLog('Prices', e.level, e.message));
+priceWorker.on('progress', (p) => broadcastSSE('price_progress', p));
+priceWorker.on('complete', (c) => {
+  addLog('Prices', 'success', `Price Scrape Completed: ${c.totalListings} listings (OK: ${c.okCount}, Fail: ${c.failCount}).`);
+  broadcastSSE('price_complete', c);
+});
+priceWorker.on('error', (err) => {
+  addLog('Prices', 'error', `Price Scrape Failed: ${err.message}`);
+  broadcastSSE('price_error', { message: err.message });
+});
+
+cronManager.on('log', (e) => addLog('Scheduler', e.level, e.message));
+
+// Server-Sent Events (SSE) Clients
+const sseClients = new Set();
+function broadcastSSE(type, data) {
+  const payload = `event: ${type}\ndata: ${JSON.stringify(data)}\n\n`;
+  for (const client of sseClients) {
+    try {
+      client.write(payload);
+    } catch (_) {
+      sseClients.delete(client);
+    }
+  }
+}
+
+app.get('/api/events', (req, res) => {
+  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Cache-Control', 'no-cache');
+  res.setHeader('Connection', 'keep-alive');
+  res.flushHeaders();
+
+  sseClients.add(res);
+  req.on('close', () => {
+    sseClients.delete(res);
+  });
+
+  // Send initial state
+  res.write(`event: initial_state\ndata: ${JSON.stringify({
+    offerRunning: offerWorker.isRunning,
+    priceRunning: priceWorker.isRunning,
+    logs: logBuffer.slice(-50)
+  })}\n\n`);
+});
+
+// 1. Status & Health
+app.get('/api/status', async (req, res) => {
+  const dbTest = await db.testConnection();
+  const loginState = await browserService.checkSavedLoginState();
+  const cfg = getConfig();
+
+  const memTotalMb = Math.round(os.totalmem() / (1024 * 1024));
+  const memFreeMb = Math.round(os.freemem() / (1024 * 1024));
+  const procMemMb = Math.round(process.memoryUsage().rss / (1024 * 1024));
+
+  res.json({
+    appName: cfg.appName || 'Flipkart Scraper Desktop Worker',
+    version: cfg.version || '1.0.0',
+    db: dbTest,
+    sellerLogin: loginState,
+    browserPath: browserService.resolveBrowserPath(),
+    offerRunning: offerWorker.isRunning,
+    priceRunning: priceWorker.isRunning,
+    pipelineRunning: cronManager.isPipelineRunning,
+    scheduler: cronManager.getStatus(),
+    system: {
+      platform: os.platform(),
+      cpus: os.cpus().length,
+      memTotalMb,
+      memFreeMb,
+      procMemMb
+    }
+  });
+});
+
+// 2. Database Stats
+app.get('/api/stats', async (req, res) => {
+  const stats = await db.getDbStats();
+  res.json(stats);
+});
+
+// 3. Offer Scraper Controls
+app.post('/api/offers/start', async (req, res) => {
+  if (offerWorker.isRunning) {
+    return res.status(400).json({ error: 'Offer scraper is already running.' });
+  }
+  const { skipToday = true, maxOffers = 0 } = req.body || {};
+  offerWorker.run({ skipToday, maxOffers }).catch(() => {});
+  res.json({ success: true, message: 'Offer scraper started.' });
+});
+
+app.post('/api/offers/stop', async (req, res) => {
+  await offerWorker.stop();
+  res.json({ success: true, message: 'Offer scraper stopped.' });
+});
+
+// 4. Price Scraper Controls
+app.post('/api/prices/start', async (req, res) => {
+  if (priceWorker.isRunning) {
+    return res.status(400).json({ error: 'Price scraper is already running.' });
+  }
+  const { forceAll = false, limit = 0, batchSize = 60, workers = 3 } = req.body || {};
+  priceWorker.run({ forceAll, limit, batchSize, workers }).catch(() => {});
+  res.json({ success: true, message: 'Price scraper started.' });
+});
+
+app.post('/api/prices/stop', async (req, res) => {
+  await priceWorker.stop();
+  res.json({ success: true, message: 'Price scraper stopped.' });
+});
+
+// 5. Full Pipeline
+app.post('/api/pipeline/start', async (req, res) => {
+  if (cronManager.isPipelineRunning || offerWorker.isRunning || priceWorker.isRunning) {
+    return res.status(400).json({ error: 'A scraper job is already running.' });
+  }
+  cronManager.runFullPipelineManually().catch(() => {});
+  res.json({ success: true, message: 'Full pipeline started (Offers + Prices).' });
+});
+
+// 6. Flipkart Seller Login Management
+app.post('/api/login/open', async (req, res) => {
+  addLog('Session', 'info', 'Opening Flipkart Seller Hub in visible window for user login...');
+  browserService.launchLoginWindow({
+    onStatus: (msg) => addLog('Session', 'info', msg)
+  }).then((result) => {
+    broadcastSSE('login_update', result);
+  }).catch((err) => {
+    addLog('Session', 'error', `Login window error: ${err.message}`);
+  });
+  res.json({ success: true, message: 'Login window launched.' });
+});
+
+app.get('/api/login/status', async (req, res) => {
+  const status = await browserService.checkSavedLoginState();
+  res.json(status);
+});
+
+// 7. Scheduler API
+app.get('/api/scheduler', (req, res) => {
+  res.json(cronManager.getStatus());
+});
+
+app.post('/api/scheduler', (req, res) => {
+  const { enabled, offerTime, priceTime, intervalHours, autoResume } = req.body || {};
+  cronManager.updateConfig({ enabled, offerTime, priceTime, intervalHours, autoResume });
+  const cfg = getConfig();
+  cfg.scheduler = { ...cfg.scheduler, enabled, offerTime, priceTime, intervalHours, autoResume };
+  saveConfig(cfg);
+  res.json({ success: true, scheduler: cronManager.getStatus() });
+});
+
+// 8. Auto-Updater API
+app.get('/api/updater/check', async (req, res) => {
+  addLog('Updater', 'info', 'Checking GitHub Releases for updates...');
+  const result = await githubUpdater.checkForUpdates();
+  if (result.hasUpdate) {
+    addLog('Updater', 'success', `New update available: ${result.releaseName} (${result.releaseTag})!`);
+  } else {
+    addLog('Updater', 'info', 'Desktop Worker is up to date.');
+  }
+  res.json(result);
+});
+
+app.post('/api/updater/apply', async (req, res) => {
+  const { downloadUrl } = req.body;
+  if (!downloadUrl) return res.status(400).json({ error: 'Missing downloadUrl.' });
+  
+  addLog('Updater', 'info', 'Downloading update package from GitHub Releases...');
+  try {
+    const outcome = await githubUpdater.applyUpdate(downloadUrl, (p) => {
+      broadcastSSE('update_progress', p);
+    });
+    addLog('Updater', 'success', 'Update downloaded successfully. Restarting application...');
+    res.json(outcome);
+    setTimeout(() => {
+      githubUpdater.triggerRestartUpdate(outcome.batchPath);
+    }, 1500);
+  } catch (err) {
+    addLog('Updater', 'error', `Failed to apply update: ${err.message}`);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// 9. Config & DB Test
+app.get('/api/config', (req, res) => {
+  res.json(getConfig());
+});
+
+app.post('/api/config', (req, res) => {
+  const current = getConfig();
+  const updated = { ...current, ...req.body };
+  saveConfig(updated);
+  if (req.body.databaseUrl) {
+    db.updateDatabaseUrl(req.body.databaseUrl);
+  }
+  res.json({ success: true, config: updated });
+});
+
+app.post('/api/db/test', async (req, res) => {
+  const { databaseUrl } = req.body;
+  const result = await db.testConnection(databaseUrl);
+  res.json(result);
+});
+
+app.get('/api/logs', (req, res) => {
+  res.json(logBuffer);
+});
+
+// Start Background Scheduler
+cronManager.start();
+
+const PORT = process.env.DESKTOP_PORT || getConfig().port || 48291;
+server.listen(PORT, '127.0.0.1', () => {
+  addLog('System', 'info', `Desktop Worker Engine running at http://127.0.0.1:${PORT}`);
+  console.log(`[DESKTOP WORKER] GUI server running at http://127.0.0.1:${PORT}`);
+});
+
+module.exports = { app, server };

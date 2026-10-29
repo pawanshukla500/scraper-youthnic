@@ -1,0 +1,514 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Flipkart Scraper Desktop Worker</title>
+  <link rel="stylesheet" href="style.css">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+</head>
+<body>
+  <!-- Header Bar -->
+  <header class="top-nav">
+    <div class="brand">
+      <div class="logo-box">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon>
+        </svg>
+      </div>
+      <div class="brand-text">
+        <span class="title">Flipkart Scraper Worker</span>
+        <span class="subtitle">Desktop Node &middot; Hostinger VPS Connected</span>
+      </div>
+    </div>
+
+    <div class="nav-status-group">
+      <div id="db-badge" class="status-pill status-loading">
+        <span class="dot"></span>
+        <span class="text">Connecting to VPS DB...</span>
+      </div>
+      <div id="worker-state-badge" class="status-pill status-idle">
+        <span class="dot"></span>
+        <span class="text">Idle</span>
+      </div>
+      <div class="version-tag">
+        <span id="app-version">v1.0.0</span>
+        <button id="btn-quick-check-update" class="btn-icon" title="Check for GitHub Updates">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <polyline points="23 4 23 10 17 10"></polyline>
+            <polyline points="1 20 1 14 7 14"></polyline>
+            <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path>
+          </svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Update Banner (Conditional) -->
+  <div id="update-banner" class="update-banner hidden">
+    <div class="update-content">
+      <div class="update-icon">🚀</div>
+      <div class="update-info">
+        <strong id="update-title">New Version Available!</strong>
+        <span id="update-version-label">v1.1.0 is available on GitHub Releases.</span>
+      </div>
+    </div>
+    <div class="update-actions">
+      <button id="btn-view-update" class="btn btn-secondary btn-sm">Release Notes</button>
+      <button id="btn-apply-update" class="btn btn-primary btn-sm">Update &amp; Restart</button>
+    </div>
+  </div>
+
+  <!-- Main Container -->
+  <div class="main-layout">
+    <!-- Sidebar Navigation -->
+    <aside class="sidebar">
+      <nav class="nav-links">
+        <button class="nav-link active" data-tab="tab-dashboard">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7"></rect><rect x="14" y="3" width="7" height="7"></rect><rect x="14" y="14" width="7" height="7"></rect><rect x="3" y="14" width="7" height="7"></rect></svg>
+          Dashboard
+        </button>
+        <button class="nav-link" data-tab="tab-offers">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"></path><line x1="7" y1="7" x2="7.01" y2="7"></line></svg>
+          Offers Scraper
+        </button>
+        <button class="nav-link" data-tab="tab-prices">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="1" x2="12" y2="23"></line><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"></path></svg>
+          Price Scraper
+        </button>
+        <button class="nav-link" data-tab="tab-scheduler">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>
+          Auto Scheduler
+        </button>
+        <button class="nav-link" data-tab="tab-session">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path><circle cx="12" cy="7" r="4"></circle></svg>
+          Seller Session
+        </button>
+        <button class="nav-link" data-tab="tab-terminal">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"></polyline><line x1="12" y1="19" x2="20" y2="19"></line></svg>
+          Live Logs
+        </button>
+        <button class="nav-link" data-tab="tab-settings">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>
+          Settings &amp; Updates
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="system-usage">
+          <div class="usage-row">
+            <span>RAM (Local App)</span>
+            <span id="sys-app-ram">-- MB</span>
+          </div>
+          <div class="usage-row">
+            <span>PC Free RAM</span>
+            <span id="sys-free-ram">-- MB</span>
+          </div>
+          <div class="usage-row">
+            <span>VPS DB Latency</span>
+            <span id="sys-db-latency">-- ms</span>
+          </div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Content Area -->
+    <main class="content-body">
+      <!-- TAB 1: DASHBOARD -->
+      <section id="tab-dashboard" class="tab-pane active">
+        <div class="pane-header">
+          <h2>Worker Overview &amp; Triggers</h2>
+          <p>Scrape Flipkart Offers &amp; Selling Prices on this PC to keep Hostinger VPS lean and fast.</p>
+        </div>
+
+        <!-- Metric Cards -->
+        <div class="metrics-grid">
+          <div class="metric-card">
+            <div class="metric-icon blue">📦</div>
+            <div class="metric-data">
+              <span class="label">Total Offers Scraped</span>
+              <span id="stat-offers-count" class="value">--</span>
+            </div>
+          </div>
+          <div class="metric-card">
+            <div class="metric-icon purple">📑</div>
+            <div class="metric-data">
+              <span class="label">Total Offer Listings</span>
+              <span id="stat-listings-count" class="value">--</span>
+            </div>
+          </div>
+          <div class="metric-card">
+            <div class="metric-icon green">🏷️</div>
+            <div class="metric-data">
+              <span class="label">Unique Catalog SKUs</span>
+              <span id="stat-unique-count" class="value">--</span>
+            </div>
+          </div>
+          <div class="metric-card">
+            <div class="metric-icon amber">💰</div>
+            <div class="metric-data">
+              <span class="label">Today's Prices Scraped</span>
+              <span id="stat-prices-count" class="value">--</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Primary Control Cards -->
+        <div class="cards-grid">
+          <!-- Offer Scraper Card -->
+          <div class="action-card">
+            <div class="card-top">
+              <div class="card-title-group">
+                <h3>Flipkart Offer Scraper</h3>
+                <span id="offer-status-pill" class="badge badge-idle">Ready</span>
+              </div>
+              <p>Logs into Flipkart Seller Hub, collects all Opted-In ongoing promotions, downloads listing files, and saves them directly to VPS PostgreSQL.</p>
+            </div>
+
+            <!-- Progress Bar -->
+            <div id="offer-progress-container" class="progress-box hidden">
+              <div class="progress-labels">
+                <span id="offer-progress-title">Scraping offer...</span>
+                <span id="offer-progress-pct">0%</span>
+              </div>
+              <div class="progress-bar-bg">
+                <div id="offer-progress-bar" class="progress-bar-fill" style="width: 0%"></div>
+              </div>
+              <div class="progress-sub">
+                <span id="offer-progress-counts">Processed 0 of 0</span>
+                <span id="offer-progress-saved">0 listings saved</span>
+              </div>
+            </div>
+
+            <div class="card-bottom">
+              <div class="toggle-group">
+                <label class="switch-label">
+                  <input type="checkbox" id="chk-skip-today-offer" checked>
+                  <span>Skip offers already done today</span>
+                </label>
+              </div>
+              <div class="button-group">
+                <button id="btn-start-offers" class="btn btn-primary">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
+                  Start Offer Scrape
+                </button>
+                <button id="btn-stop-offers" class="btn btn-danger hidden">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12"></rect></svg>
+                  Stop
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Price Scraper Card -->
+          <div class="action-card">
+            <div class="card-top">
+              <div class="card-title-group">
+                <h3>Flipkart Price Scraper</h3>
+                <span id="price-status-pill" class="badge badge-idle">Ready</span>
+              </div>
+              <p>Extracts live customer selling prices from Flipkart product pages using lightweight headless tabs (images &amp; CSS blocked to save 80% RAM).</p>
+            </div>
+
+            <!-- Progress Bar -->
+            <div id="price-progress-container" class="progress-box hidden">
+              <div class="progress-labels">
+                <span id="price-progress-title">Scraping prices...</span>
+                <span id="price-progress-pct">0%</span>
+              </div>
+              <div class="progress-bar-bg">
+                <div id="price-progress-bar" class="progress-bar-fill green" style="width: 0%"></div>
+              </div>
+              <div class="progress-sub">
+                <span id="price-progress-counts">Processed 0 of 0</span>
+                <span id="price-progress-rate">0 items/min</span>
+              </div>
+            </div>
+
+            <div class="card-bottom">
+              <div class="toggle-group">
+                <label class="switch-label">
+                  <input type="checkbox" id="chk-force-all-prices">
+                  <span>Force re-scrape all listings</span>
+                </label>
+              </div>
+              <div class="button-group">
+                <button id="btn-start-prices" class="btn btn-success">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
+                  Start Price Scrape
+                </button>
+                <button id="btn-stop-prices" class="btn btn-danger hidden">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12"></rect></svg>
+                  Stop
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Full Pipeline Banner -->
+        <div class="pipeline-banner">
+          <div class="pipeline-text">
+            <h4>Full Daily Pipeline (Offers &rarr; Catalog Sync &rarr; Price Extraction)</h4>
+            <p>Runs the complete automated routine sequentially with zero manual intervention.</p>
+          </div>
+          <button id="btn-run-full-pipeline" class="btn btn-secondary">
+            ⚡ Run Full Pipeline Now
+          </button>
+        </div>
+      </section>
+
+      <!-- TAB 2: OFFERS SCRAPER -->
+      <section id="tab-offers" class="tab-pane">
+        <div class="pane-header">
+          <h2>Flipkart Opted-In Offer Scraping</h2>
+          <p>Extracts promotion details and associated listing CSVs directly into the database.</p>
+        </div>
+
+        <div class="card settings-box">
+          <div class="form-row">
+            <div class="form-group">
+              <label>Opted-In Promotion URL</label>
+              <input type="text" class="input" readonly value="https://seller.flipkart.com/index.html#dashboard/promo/fk/listV2?offerState=OPTED_IN&filters={status:[ONGOING]}">
+            </div>
+          </div>
+          <div class="form-row">
+            <div class="form-group">
+              <label>Offer Pause Delay (ms)</label>
+              <input type="number" id="cfg-offer-pause" class="input" value="2500" min="1000" max="6000">
+              <span class="hint">Polite pause between offers to avoid rate limiting.</span>
+            </div>
+            <div class="form-group">
+              <label>Offer Cap Limit (0 = scrape all)</label>
+              <input type="number" id="cfg-offer-cap" class="input" value="0" min="0">
+              <span class="hint">Useful for testing a small batch of offers.</span>
+            </div>
+          </div>
+          <div class="button-group-right">
+            <button id="btn-tab-start-offers" class="btn btn-primary">Start Offer Scrape</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 3: PRICE SCRAPER -->
+      <section id="tab-prices" class="tab-pane">
+        <div class="pane-header">
+          <h2>Flipkart Customer Selling Price Scraper</h2>
+          <p>Extracts actual Flipkart customer selling prices and updates <code>listing_selling_prices</code>.</p>
+        </div>
+
+        <div class="card settings-box">
+          <div class="form-row">
+            <div class="form-group">
+              <label>Worker Concurrency (Browser Tabs)</label>
+              <select id="cfg-price-workers" class="input">
+                <option value="1">1 Tab (Minimal RAM, ~30 MB)</option>
+                <option value="2">2 Tabs (Balanced)</option>
+                <option value="3" selected>3 Tabs (Recommended - Fast &amp; Light)</option>
+                <option value="4">4 Tabs (Maximum Throughput)</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label>Batch Size</label>
+              <input type="number" id="cfg-price-batch-size" class="input" value="60" min="10" max="200">
+              <span class="hint">Number of listings scraped before flushing to PostgreSQL.</span>
+            </div>
+          </div>
+          <div class="form-row">
+            <div class="form-group">
+              <label>Limit Listings (0 = all pending)</label>
+              <input type="number" id="cfg-price-limit" class="input" value="0" min="0">
+              <span class="hint">Set e.g. 50 to test scraping 50 listings quickly.</span>
+            </div>
+            <div class="form-group checkbox-group">
+              <label class="switch-label">
+                <input type="checkbox" id="cfg-price-force-all">
+                <span>Force re-scrape all catalog listings (ignore existing today prices)</span>
+              </label>
+            </div>
+          </div>
+          <div class="button-group-right">
+            <button id="btn-tab-start-prices" class="btn btn-success">Start Price Scraper</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 4: SCHEDULER -->
+      <section id="tab-scheduler" class="tab-pane">
+        <div class="pane-header">
+          <h2>Automated Background Scheduler</h2>
+          <p>Configure automated daily triggers so this desktop worker runs while your PC is on.</p>
+        </div>
+
+        <div class="card settings-box">
+          <div class="form-row">
+            <div class="form-group">
+              <label class="switch-label">
+                <input type="checkbox" id="sched-master-enable" checked>
+                <strong>Enable Automated Background Triggers</strong>
+              </label>
+            </div>
+          </div>
+
+          <div class="form-row">
+            <div class="form-group">
+              <label>Daily Offer Scrape Time</label>
+              <input type="time" id="sched-offer-time" class="input" value="09:00">
+              <span class="hint">Scrapes Flipkart Opted-In offers daily at this time.</span>
+            </div>
+            <div class="form-group">
+              <label>Daily Price Scrape Time</label>
+              <input type="time" id="sched-price-time" class="input" value="11:00">
+              <span class="hint">Scrapes selling prices for all catalog items daily at this time.</span>
+            </div>
+          </div>
+
+          <div class="scheduler-countdown-box">
+            <div class="countdown-item">
+              <span class="countdown-label">Next Offer Scrape</span>
+              <span id="sched-next-offer" class="countdown-val">--</span>
+            </div>
+            <div class="countdown-item">
+              <span class="countdown-label">Next Price Scrape</span>
+              <span id="sched-next-price" class="countdown-val">--</span>
+            </div>
+          </div>
+
+          <div class="button-group-right">
+            <button id="btn-save-scheduler" class="btn btn-primary">Save Scheduler Settings</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 5: SELLER SESSION -->
+      <section id="tab-session" class="tab-pane">
+        <div class="pane-header">
+          <h2>Flipkart Seller Hub Login &amp; Session</h2>
+          <p>Manage your login cookies so the desktop worker and VPS web app can authenticate.</p>
+        </div>
+
+        <div class="card session-card">
+          <div class="session-status-row">
+            <div class="session-avatar">🔑</div>
+            <div class="session-info">
+              <h3 id="seller-session-email">manual-seller@vbexports.co.in</h3>
+              <span id="seller-session-badge" class="badge badge-success">Session Active</span>
+              <p id="seller-session-time">Last synchronized: --</p>
+            </div>
+          </div>
+
+          <div class="session-actions">
+            <p>If your session expired or you need to enter OTP / solve a CAPTCHA puzzle, click below to open a normal visible browser window:</p>
+            <div class="button-group">
+              <button id="btn-open-login-window" class="btn btn-primary">
+                🖥️ Open Flipkart Seller Hub in Chrome
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 6: TERMINAL LOGS -->
+      <section id="tab-terminal" class="tab-pane">
+        <div class="pane-header terminal-header">
+          <div>
+            <h2>Live Streaming Logs</h2>
+            <p>Real-time log output from scraping workers and database sync.</p>
+          </div>
+          <div class="terminal-controls">
+            <select id="log-filter" class="input input-sm">
+              <option value="ALL">All Levels</option>
+              <option value="INFO">Info</option>
+              <option value="SUCCESS">Success</option>
+              <option value="WARN">Warnings</option>
+              <option value="ERROR">Errors</option>
+            </select>
+            <button id="btn-clear-logs" class="btn btn-secondary btn-sm">Clear</button>
+            <button id="btn-download-logs" class="btn btn-secondary btn-sm">Download</button>
+          </div>
+        </div>
+
+        <div id="terminal-console" class="terminal-window">
+          <!-- Live log lines appended here -->
+        </div>
+      </section>
+
+      <!-- TAB 7: SETTINGS & UPDATES -->
+      <section id="tab-settings" class="tab-pane">
+        <div class="pane-header">
+          <h2>Application Settings &amp; GitHub Auto-Updater</h2>
+          <p>Manage database connections, GitHub release repository, and version updates.</p>
+        </div>
+
+        <!-- Database Settings -->
+        <div class="card settings-box">
+          <h3>Hostinger VPS PostgreSQL Connection</h3>
+          <p class="subtitle">Direct connection used to store scraped offers, listings, prices, and session state.</p>
+          <div class="form-row">
+            <div class="form-group flex-2">
+              <label>Database Connection URL</label>
+              <input type="text" id="cfg-db-url" class="input mono" value="postgresql://pawanshukla:Xchange4SQL%24@200.141.1.119:5433/scapingtoo">
+            </div>
+          </div>
+          <div class="test-db-row">
+            <button id="btn-test-db" class="btn btn-secondary">Test Connection</button>
+            <span id="test-db-feedback" class="test-feedback"></span>
+          </div>
+        </div>
+
+        <!-- GitHub Releases & Updates -->
+        <div class="card settings-box">
+          <h3>GitHub Releases &amp; Auto-Update</h3>
+          <p class="subtitle">Checks GitHub Releases for new desktop app versions and updates seamlessly.</p>
+          <div class="form-row">
+            <div class="form-group">
+              <label>GitHub Repository (owner/repo)</label>
+              <input type="text" id="cfg-github-repo" class="input" value="pawanshukla500/flipkart-scraper-worker">
+            </div>
+            <div class="form-group">
+              <label>Current Installed Version</label>
+              <input type="text" id="cfg-current-version" class="input" readonly value="v1.0.0">
+            </div>
+          </div>
+
+          <div class="update-check-box">
+            <button id="btn-manual-check-update" class="btn btn-primary">
+              🔍 Check GitHub Releases for Updates
+            </button>
+            <span id="update-check-status" class="update-status-text"></span>
+          </div>
+
+          <!-- Update Modal / Details -->
+          <div id="update-details-card" class="update-details-card hidden">
+            <div class="update-details-header">
+              <h4 id="modal-release-name">Release Name</h4>
+              <span id="modal-release-tag" class="badge badge-success">v1.1.0</span>
+            </div>
+            <div class="update-meta">
+              <span>Published: <strong id="modal-release-date">--</strong></span>
+              <span>Asset Size: <strong id="modal-release-size">-- MB</strong></span>
+            </div>
+            <div class="update-notes">
+              <label>Changelog / Release Notes:</label>
+              <pre id="modal-release-notes" class="notes-pre"></pre>
+            </div>
+            <div class="update-download-actions">
+              <button id="btn-start-download-update" class="btn btn-success">
+                ⚡ Download &amp; Restart Application
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div class="button-group-right">
+          <button id="btn-save-all-settings" class="btn btn-primary">Save All Configuration</button>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,160 @@
+# Build script to generate the self-contained Flipkart Scraper Desktop Worker Tool & Distribution ZIP
+
+$ErrorActionPreference = "Stop"
+$ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+Set-Location $ScriptDir
+
+$TargetDir = Join-Path $ScriptDir "Flipkart-Scraper-Worker-Tool"
+$ZipFile = Join-Path $ScriptDir "Flipkart-Scraper-Worker-Windows-v1.0.0.zip"
+$GenericZip = Join-Path $ScriptDir "Flipkart-Offer-Scraper-Windows.zip"
+
+Write-Host "============================================================" -ForegroundColor Cyan
+Write-Host "   BUILDING FLIPKART SCRAPER DESKTOP WORKER PACKAGE         " -ForegroundColor Cyan
+Write-Host "============================================================" -ForegroundColor Cyan
+
+# 1. Clean old package directory
+if (Test-Path $TargetDir) {
+    Write-Host "[*] Cleaning old package directory..." -ForegroundColor Yellow
+    Remove-Item $TargetDir -Recurse -Force
+}
+
+$RuntimeDir = Join-Path $TargetDir "engine\runtime"
+$SrcDir = Join-Path $TargetDir "engine\src"
+$DataDir = Join-Path $TargetDir "data\chrome-seller-profile"
+
+New-Item -ItemType Directory -Path $RuntimeDir -Force | Out-Null
+New-Item -ItemType Directory -Path $SrcDir -Force | Out-Null
+New-Item -ItemType Directory -Path $DataDir -Force | Out-Null
+
+# 2. Compile Native Windows Launcher Executable (.exe)
+Write-Host "[*] Compiling Flipkart-Scraper-Worker.exe..." -ForegroundColor Cyan
+$CscPath = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+$SourceCs = Join-Path $ScriptDir "desktop-worker\FlipkartWorkerLauncher.cs"
+$TargetExe = Join-Path $TargetDir "Flipkart-Scraper-Worker.exe"
+
+& $CscPath /target:winexe /optimize+ /platform:anycpu /out:$TargetExe $SourceCs
+if ($LASTEXITCODE -ne 0) {
+    throw "CSC compilation failed with code $LASTEXITCODE"
+}
+Write-Host "    [+] Compiled Flipkart-Scraper-Worker.exe successfully!" -ForegroundColor Green
+
+# 3. Copy Portable Node.js Runtime
+Write-Host "[*] Bundling portable Node.js runtime into engine\runtime\node.exe..." -ForegroundColor Cyan
+$SystemNode = "C:\Program Files\nodejs\node.exe"
+if (-not (Test-Path $SystemNode)) {
+    $SystemNode = (Get-Command node).Source
+}
+Copy-Item $SystemNode (Join-Path $RuntimeDir "node.exe") -Force
+Write-Host "    [+] Copied node.exe ($([math]::Round((Get-Item (Join-Path $RuntimeDir 'node.exe')).Length / 1MB, 1)) MB)" -ForegroundColor Green
+
+# 4. Copy Desktop Worker Source Code
+Write-Host "[*] Copying desktop-worker source code to engine\src..." -ForegroundColor Cyan
+Copy-Item (Join-Path $ScriptDir "desktop-worker\src\*") $SrcDir -Recurse -Force
+Copy-Item (Join-Path $ScriptDir "desktop-worker\worker-config.json") $TargetDir -Force
+
+# 5. Copy Workspace Scraper Source Modules (offers-list, offer-details, etc.)
+Write-Host "[*] Copying root scraper helper modules..." -ForegroundColor Cyan
+$TargetRootSrc = Join-Path $TargetDir "src"
+New-Item -ItemType Directory -Path $TargetRootSrc -Force | Out-Null
+Copy-Item (Join-Path $ScriptDir "src\*") $TargetRootSrc -Recurse -Force
+
+# 6. Copy node_modules
+Write-Host "[*] Copying node_modules to engine\node_modules..." -ForegroundColor Cyan
+$SourceModules = Join-Path $ScriptDir "node_modules"
+$TargetModules = Join-Path $TargetDir "engine\node_modules"
+Copy-Item $SourceModules $TargetModules -Recurse -Force
+Write-Host "    [+] node_modules copied cleanly." -ForegroundColor Green
+
+# 7. Create Run-Desktop-Worker.bat as alternate launcher
+$BatContent = @"
+@echo off
+setlocal EnableExtensions
+cd /d "%~dp0"
+title Flipkart Scraper Desktop Worker
+
+if not exist "engine\runtime\node.exe" (
+    echo [ERROR] Bundled engine missing! Please unzip the full folder.
+    pause
+    exit /b 1
+)
+
+echo.
+echo ============================================================
+echo   Starting Flipkart Scraper Desktop Worker...
+echo ============================================================
+echo.
+
+"engine\runtime\node.exe" "engine\src\server.js"
+
+echo.
+pause
+"@
+
+Set-Content (Join-Path $TargetDir "Run-Desktop-Worker.bat") -Value $BatContent -Encoding ASCII
+
+# 8. Create README.txt for employees
+$ReadmeContent = @"
+========================================================================
+       FLIPKART SCRAPER DESKTOP WORKER — PORTABLE EDITION
+========================================================================
+
+WHAT THIS TOOL DOES:
+- Offloads heavy browser scraping from Hostinger VPS to this PC.
+- Scrapes Flipkart Opted-In Offers and downloads listing files.
+- Scrapes live Flipkart customer selling prices for all catalog items.
+- Automatically pushes all scraped data into Hostinger VPS PostgreSQL.
+- Includes automated background scheduler & GitHub Releases auto-updater!
+
+NO INSTALLATION REQUIRED:
+- No Node.js required (portable runtime is bundled).
+- No Python required.
+- Database connection to Hostinger VPS is pre-configured.
+
+REQUIREMENTS:
+1. Windows 10 or Windows 11 (64-bit).
+2. Google Chrome or Microsoft Edge (native pre-installed Windows browser).
+3. Internet connection.
+
+HOW TO USE:
+1. Double-click "Flipkart-Scraper-Worker.exe".
+2. The Desktop Dashboard window will open with a System Tray icon.
+3. First-Time Setup (Seller Login):
+   - Go to the "Seller Session" tab.
+   - Click "Open Flipkart Seller Hub in Chrome".
+   - Enter your seller credentials and complete any OTP / CAPTCHA puzzle.
+   - Once logged in, the app automatically detects and syncs session cookies!
+4. Manual Triggers:
+   - Click "Start Offer Scrape" to scrape Flipkart seller promotions.
+   - Click "Start Price Scrape" to scrape customer product selling prices.
+   - Click "Run Full Pipeline" to run both sequentially.
+5. Automated Triggers (Scheduler):
+   - Go to the "Auto Scheduler" tab.
+   - Set your preferred daily times (e.g. Offers at 09:00 AM, Prices at 11:00 AM).
+   - Leave the application running; it will execute automatically every day.
+6. GitHub Releases & Updates:
+   - When a new release is posted on GitHub, the app detects it automatically.
+   - Click "Update & Restart" to download and install new features seamlessly.
+
+All data is live on your Hostinger VPS Web Dashboard:
+https://scraper.youthnic.shop/
+========================================================================
+"@
+
+Set-Content (Join-Path $TargetDir "README.txt") -Value $ReadmeContent -Encoding UTF8
+
+# 9. Create Distribution ZIP Files
+Write-Host "[*] Creating distribution zip: $ZipFile..." -ForegroundColor Cyan
+if (Test-Path $ZipFile) { Remove-Item $ZipFile -Force }
+if (Test-Path $GenericZip) { Remove-Item $GenericZip -Force }
+
+Compress-Archive -Path "$TargetDir\*" -DestinationPath $ZipFile -CompressionLevel Optimal
+Copy-Item $ZipFile $GenericZip -Force
+
+$ZipSizeMb = [math]::Round((Get-Item $ZipFile).Length / 1MB, 2)
+
+Write-Host "============================================================" -ForegroundColor Green
+Write-Host " BUILD SUCCESSFUL!" -ForegroundColor Green
+Write-Host " Package Directory: $TargetDir" -ForegroundColor Green
+Write-Host " Distribution ZIP:  $ZipFile ($ZipSizeMb MB)" -ForegroundColor Green
+Write-Host " Generic ZIP:       $GenericZip ($ZipSizeMb MB)" -ForegroundColor Green
+Write-Host "============================================================" -ForegroundColor Green
