@@ -66,7 +66,7 @@ class OfferWorker extends EventEmitter {
     this.emit('cancelled');
   }
 
-  async run({ skipToday = true, maxOffers = 0 } = {}) {
+  async run({ skipToday = true, maxOffers = 0, existingJobId = null } = {}) {
     if (this.isRunning) {
       throw new Error('Offer scraper is already running.');
     }
@@ -86,15 +86,24 @@ class OfferWorker extends EventEmitter {
       }
       this.log('info', `Using browser at: ${browserPath}`);
 
-      // 1. Register Scrape Job in PostgreSQL
-      const jobInsert = await db.query(
-        `INSERT INTO scrape_jobs (status, started_at, scrape_date, triggered_by, total_offers, processed)
-         VALUES ('running', now(), $1, 'desktop-worker', 0, 0)
-         RETURNING id`,
-        [today]
-      );
-      this.currentJobId = jobInsert.rows[0].id;
-      this.log('info', `Registered Scrape Job #${this.currentJobId} on PostgreSQL.`);
+      // 1. Register or claim Scrape Job in PostgreSQL
+      if (existingJobId) {
+        this.currentJobId = Number(existingJobId);
+        await db.query(
+          `UPDATE scrape_jobs SET status = 'running', started_at = now() WHERE id = $1`,
+          [this.currentJobId]
+        );
+        this.log('info', `Claimed existing Scrape Job #${this.currentJobId} on PostgreSQL.`);
+      } else {
+        const jobInsert = await db.query(
+          `INSERT INTO scrape_jobs (status, started_at, scrape_date, triggered_by, total_offers, processed)
+           VALUES ('running', now(), $1, 'desktop-worker', 0, 0)
+           RETURNING id`,
+          [today]
+        );
+        this.currentJobId = jobInsert.rows[0].id;
+        this.log('info', `Registered Scrape Job #${this.currentJobId} on PostgreSQL.`);
+      }
 
       // 2. Prepare Download Directory
       const downloadDir = path.resolve(__dirname, '..', '..', 'data', 'downloads');

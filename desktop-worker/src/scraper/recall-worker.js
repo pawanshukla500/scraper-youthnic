@@ -52,7 +52,7 @@ class RecallWorker extends EventEmitter {
     this.emit('cancelled');
   }
 
-  async run({ triggeredBy = 'desktop-worker', force = false } = {}) {
+  async run({ triggeredBy = 'desktop-worker', force = false, existingJobId = null } = {}) {
     if (this.isRunning) {
       throw new Error('FBF Recall scraper is already running.');
     }
@@ -65,15 +65,24 @@ class RecallWorker extends EventEmitter {
       this.log('info', 'Connecting to database and validating FBF Recall schema...');
       await db.ensureSchema();
 
-      // 1. Register Job in PostgreSQL
-      const jobInsert = await db.query(
-        `INSERT INTO recall_scrape_jobs (status, started_at, scrape_date, triggered_by, total_candidates, processed)
-         VALUES ('running', now(), $1, $2, 0, 0)
-         RETURNING id`,
-        [today, triggeredBy]
-      );
-      this.currentJobId = jobInsert.rows[0].id;
-      this.log('info', `Registered FBF Recall Job #${this.currentJobId} on PostgreSQL.`);
+      // 1. Register or claim Job in PostgreSQL
+      if (existingJobId) {
+        this.currentJobId = Number(existingJobId);
+        await db.query(
+          `UPDATE recall_scrape_jobs SET status = 'running', started_at = now() WHERE id = $1`,
+          [this.currentJobId]
+        );
+        this.log('info', `Claimed existing FBF Recall Job #${this.currentJobId} on PostgreSQL.`);
+      } else {
+        const jobInsert = await db.query(
+          `INSERT INTO recall_scrape_jobs (status, started_at, scrape_date, triggered_by, total_recalls, processed)
+           VALUES ('running', now(), $1, $2, 0, 0)
+           RETURNING id`,
+          [today, triggeredBy]
+        );
+        this.currentJobId = jobInsert.rows[0].id;
+        this.log('info', `Registered FBF Recall Job #${this.currentJobId} on PostgreSQL.`);
+      }
 
       // 2. Prepare logger adapter
       const logAdapter = async (level, message) => {
@@ -92,11 +101,11 @@ class RecallWorker extends EventEmitter {
         log: logAdapter,
       });
 
-      const finalStatus = this.shouldAbort ? 'cancelled' : 'completed';
+      const finalStatus = this.shouldAbort ? 'cancelled' : (result.status || 'success');
       await db.query(
         `UPDATE recall_scrape_jobs
          SET status = $1, finished_at = now(),
-             processed = $2, appended_count = $3
+             processed = $2, appended_rows = $3
          WHERE id = $4`,
         [finalStatus, result.processed || 0, result.appendedRows || 0, this.currentJobId]
       );

@@ -123,48 +123,48 @@ cronManager.on('log', (e) => addLog('Scheduler', e.level, e.message));
 // Remote Web Dashboard Job Queue Poller (Picks up jobs triggered from web dashboard)
 async function checkRemotePendingJobs() {
   try {
-    // 1. Pending Offer Scrapes
+    // 1. Pending/Queued Offer Scrapes
     if (!offerWorker.isRunning) {
       const pendingOffer = await db.query(
-        `SELECT id, triggered_by FROM scrape_jobs WHERE status = 'pending' ORDER BY id ASC LIMIT 1`
+        `SELECT id, triggered_by FROM scrape_jobs WHERE status IN ('queued', 'pending') ORDER BY id ASC LIMIT 1`
       );
       if (pendingOffer.rows.length > 0) {
         const job = pendingOffer.rows[0];
-        addLog('Queue', 'info', `[WEB DASHBOARD TRIGGER] Found pending Offer Scrape Job #${job.id}. Starting desktop scrape...`);
-        offerWorker.run({ skipToday: false }).catch(err => {
+        addLog('Queue', 'info', `[WEB DASHBOARD TRIGGER] Claiming queued Offer Scrape Job #${job.id}. Starting desktop scrape...`);
+        offerWorker.run({ skipToday: false, existingJobId: job.id }).catch(err => {
           addLog('Offers', 'error', `Remote offer job failed: ${err.message}`);
         });
       }
     }
 
-    // 2. Pending Price Scrapes
+    // 2. Pending/Queued Price Scrapes
     if (!priceWorker.isRunning) {
       const pendingPrice = await db.query(
-        `SELECT id, triggered_by FROM price_scrape_jobs WHERE status = 'pending' ORDER BY id ASC LIMIT 1`
+        `SELECT id, triggered_by FROM price_scrape_jobs WHERE status IN ('queued', 'pending') ORDER BY id ASC LIMIT 1`
       );
       if (pendingPrice.rows.length > 0) {
         const job = pendingPrice.rows[0];
-        addLog('Queue', 'info', `[WEB DASHBOARD TRIGGER] Found pending Price Scrape Job #${job.id}. Starting desktop scrape...`);
-        priceWorker.run({ forceAll: false }).catch(err => {
+        addLog('Queue', 'info', `[WEB DASHBOARD TRIGGER] Claiming queued Price Scrape Job #${job.id}. Starting desktop scrape...`);
+        priceWorker.run({ forceAll: false, existingJobId: job.id }).catch(err => {
           addLog('Prices', 'error', `Remote price job failed: ${err.message}`);
         });
       }
     }
 
-    // 3. Pending Recall Scrapes
+    // 3. Pending/Queued Recall Scrapes
     if (!recallWorker.isRunning) {
       const pendingRecall = await db.query(
-        `SELECT id, triggered_by FROM recall_scrape_jobs WHERE status = 'pending' ORDER BY id ASC LIMIT 1`
+        `SELECT id, triggered_by FROM recall_scrape_jobs WHERE status IN ('queued', 'pending') ORDER BY id ASC LIMIT 1`
       );
       if (pendingRecall.rows.length > 0) {
         const job = pendingRecall.rows[0];
-        addLog('Queue', 'info', `[WEB DASHBOARD TRIGGER] Found pending FBF Recall Job #${job.id}. Starting desktop scrape...`);
-        recallWorker.run({ triggeredBy: job.triggered_by || 'web-dashboard' }).catch(err => {
+        addLog('Queue', 'info', `[WEB DASHBOARD TRIGGER] Claiming queued FBF Recall Job #${job.id}. Starting desktop scrape...`);
+        recallWorker.run({ existingJobId: job.id, triggeredBy: job.triggered_by || 'web-dashboard' }).catch(err => {
           addLog('Recall', 'error', `Remote recall job failed: ${err.message}`);
         });
       }
     }
-  } catch (_) {
+  } catch (err) {
     // DB might be temporarily reconnecting
   }
 }

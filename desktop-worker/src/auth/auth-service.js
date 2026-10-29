@@ -23,7 +23,25 @@ function resolveDataDir() {
 
 const baseDataDir = resolveDataDir();
 const tokenFilePath = path.join(baseDataDir, 'auth-token.json');
-const SECRET_KEY = process.env.SESSION_SECRET || 'flipkart-desktop-worker-auth-secret-key-32b#';
+const secretFilePath = path.join(baseDataDir, '.signing-secret');
+
+function getSecretKey() {
+  if (process.env.SESSION_SECRET) return process.env.SESSION_SECRET;
+  try {
+    if (fs.existsSync(secretFilePath)) {
+      const s = fs.readFileSync(secretFilePath, 'utf8').trim();
+      if (s.length >= 32) return s;
+    }
+    const gen = crypto.randomBytes(32).toString('hex');
+    ensureTokenDir();
+    fs.writeFileSync(secretFilePath, gen, { encoding: 'utf8', mode: 0o600 });
+    return gen;
+  } catch (_) {
+    return 'flipkart-desktop-worker-auth-secret-key-32b#';
+  }
+}
+
+const SECRET_KEY = getSecretKey();
 
 function signPayload(payloadStr) {
   return crypto.createHmac('sha256', SECRET_KEY).update(payloadStr).digest('hex');

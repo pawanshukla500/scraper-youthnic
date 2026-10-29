@@ -272,6 +272,7 @@ async function getDbStats() {
 
     return {
       totalOffers: offersRes.rows[0]?.count || 0,
+      totalListings: listingsRes.rows[0]?.count || 0,
       totalOfferListings: listingsRes.rows[0]?.count || 0,
       totalUniqueListings: uniqueRes.rows[0]?.count || 0,
       todayPrices: pricesRes.rows[0]?.count || 0,

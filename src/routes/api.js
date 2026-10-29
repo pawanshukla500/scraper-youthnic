@@ -172,7 +172,7 @@ router.post('/scrape', requireScrapeAdmin, async (req, res) => {
       const db = require('../db/offerDb');
       const insertRes = await db.query(
         `INSERT INTO scrape_jobs (status, started_at, scrape_date, triggered_by, total_offers, processed)
-         VALUES ('pending', now(), CURRENT_DATE, $1, 0, 0)
+         VALUES ('queued', now(), CURRENT_DATE, $1, 0, 0)
          RETURNING id`,
         [triggeredBy]
       );
@@ -180,7 +180,7 @@ router.post('/scrape', requireScrapeAdmin, async (req, res) => {
       return res.status(202).json({
         ok: true,
         jobId,
-        status: 'pending',
+        status: 'queued',
         message: 'Offer scrape job queued! Your Flipkart Desktop Worker will execute this job automatically and sync data here.'
       });
     }
@@ -637,7 +637,7 @@ router.post('/price-scrape', requireScrapeAdmin, async (req, res) => {
       const db = require('../db/offerDb');
       const insertRes = await db.query(
         `INSERT INTO price_scrape_jobs (status, started_at, scrape_date, triggered_by, total, processed, ok_count, fail_count)
-         VALUES ('pending', now(), CURRENT_DATE, $1, 0, 0, 0, 0)
+         VALUES ('queued', now(), CURRENT_DATE, $1, 0, 0, 0, 0)
          RETURNING id`,
         [triggeredBy]
       );
@@ -645,7 +645,7 @@ router.post('/price-scrape', requireScrapeAdmin, async (req, res) => {
       return res.status(202).json({
         ok: true,
         jobId,
-        status: 'pending',
+        status: 'queued',
         message: 'Price scrape job queued! Your Flipkart Desktop Worker will execute this job automatically and sync data here.'
       });
     }
@@ -762,8 +762,8 @@ router.post('/recall-scrape', requireScrapeAdmin, requireRecallAccess, async (re
     if (!force) {
       const db = require('../db/offerDb');
       const insertRes = await db.query(
-        `INSERT INTO recall_scrape_jobs (status, started_at, scrape_date, triggered_by, total_candidates, processed)
-         VALUES ('pending', now(), CURRENT_DATE, $1, 0, 0)
+        `INSERT INTO recall_scrape_jobs (status, started_at, scrape_date, triggered_by, total_recalls, processed)
+         VALUES ('queued', now(), CURRENT_DATE, $1, 0, 0)
          RETURNING id`,
         [triggeredBy]
       );
@@ -771,7 +771,7 @@ router.post('/recall-scrape', requireScrapeAdmin, requireRecallAccess, async (re
       return res.status(202).json({
         ok: true,
         jobId,
-        status: 'pending',
+        status: 'queued',
         message: 'FBF Recall scrape job queued! Your Flipkart Desktop Worker will execute this job automatically and sync data here.'
       });
     }

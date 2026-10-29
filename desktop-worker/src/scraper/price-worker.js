@@ -209,7 +209,7 @@ class PriceWorker extends EventEmitter {
     return { ok, fail };
   }
 
-  async run({ forceAll = false, limit = 0, batchSize = 60, workers = 3 } = {}) {
+  async run({ forceAll = false, limit = 0, batchSize = 60, workers = 3, existingJobId = null } = {}) {
     if (this.isRunning) {
       throw new Error('Price scraper is already running.');
     }
@@ -277,21 +277,36 @@ class PriceWorker extends EventEmitter {
 
       if (totalPending === 0) {
         this.log('info', 'All listings already have successful prices for today! No work needed.');
+        if (existingJobId) {
+          await db.query(
+            `UPDATE price_scrape_jobs SET status = 'success', finished_at = now(), total = 0, processed = 0 WHERE id = $1`,
+            [Number(existingJobId)]
+          ).catch(() => {});
+        }
         this.emit('progress', { processed: 0, total: 0, okCount: 0, failCount: 0, percent: 100 });
         this.emit('complete', { totalListings: 0, okCount: 0, failCount: 0, durationSec: 0 });
         this.isRunning = false;
         return;
       }
 
-      // 3. Register price_scrape_jobs in DB
-      const jobRes = await db.query(
-        `INSERT INTO price_scrape_jobs (status, started_at, scrape_date, total, processed, ok_count, fail_count, triggered_by)
-         VALUES ('running', now(), $1, $2, 0, 0, 0, 'desktop-worker')
-         RETURNING id`,
-        [scrapeDate, totalPending]
-      );
-      this.currentJobId = jobRes.rows[0].id;
-      this.log('info', `Registered Price Scrape Job #${this.currentJobId} on PostgreSQL.`);
+      // 3. Register or claim price_scrape_jobs in DB
+      if (existingJobId) {
+        this.currentJobId = Number(existingJobId);
+        await db.query(
+          `UPDATE price_scrape_jobs SET status = 'running', started_at = now(), total = $1 WHERE id = $2`,
+          [totalPending, this.currentJobId]
+        );
+        this.log('info', `Claimed existing Price Scrape Job #${this.currentJobId} on PostgreSQL.`);
+      } else {
+        const jobRes = await db.query(
+          `INSERT INTO price_scrape_jobs (status, started_at, scrape_date, total, processed, ok_count, fail_count, triggered_by)
+           VALUES ('running', now(), $1, $2, 0, 0, 0, 'desktop-worker')
+           RETURNING id`,
+          [scrapeDate, totalPending]
+        );
+        this.currentJobId = jobRes.rows[0].id;
+        this.log('info', `Registered Price Scrape Job #${this.currentJobId} on PostgreSQL.`);
+      }
       await this.appendDbLog('info', `Starting price scrape: total=${totalPending}, workers=${workers}, batchSize=${batchSize}`);
 
       // 4. Launch lightweight browser instance
