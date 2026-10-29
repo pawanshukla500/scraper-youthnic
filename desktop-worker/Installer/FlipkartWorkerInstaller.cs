@@ -34,9 +34,13 @@ namespace FlipkartWorkerInstaller
 
         private bool _isInstalling = false;
 
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        private static extern bool SetProcessDPIAware();
+
         [STAThread]
         public static void Main()
         {
+            try { SetProcessDPIAware(); } catch { }
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             Application.Run(new InstallerForm());
@@ -266,6 +270,21 @@ namespace FlipkartWorkerInstaller
 
         private void PerformInstallation(string targetDir)
         {
+            // Terminate existing worker if running so files are not locked
+            try
+            {
+                ProcessStartInfo psiKill = new ProcessStartInfo();
+                psiKill.FileName = "taskkill";
+                psiKill.Arguments = "/F /IM " + ExeName;
+                psiKill.CreateNoWindow = true;
+                psiKill.UseShellExecute = false;
+                using (Process p = Process.Start(psiKill))
+                {
+                    p.WaitForExit(1500);
+                }
+            }
+            catch { }
+
             if (!Directory.Exists(targetDir))
             {
                 Directory.CreateDirectory(targetDir);

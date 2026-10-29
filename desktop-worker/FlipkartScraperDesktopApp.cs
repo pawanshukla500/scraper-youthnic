@@ -91,12 +91,32 @@ namespace FlipkartScraperDesktop
         private Button _btnTestDb;
         private Button _btnOpenStagingDir;
 
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        private static extern bool SetProcessDPIAware();
+
         [STAThread]
         public static void Main()
         {
-            Application.EnableVisualStyles();
-            Application.SetCompatibleTextRenderingDefault(false);
-            Application.Run(new MainForm());
+            try { SetProcessDPIAware(); } catch { }
+
+            bool createdNew;
+            using (Mutex mutex = new Mutex(true, "Global\\FlipkartScraperWorkerAppMutex_v1", out createdNew))
+            {
+                if (!createdNew)
+                {
+                    MessageBox.Show(
+                        "Flipkart Scraper Worker is already running.\nPlease check your Windows System Tray in the bottom-right taskbar.",
+                        "Already Running — Flipkart Scraper",
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Information
+                    );
+                    return;
+                }
+
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
+                Application.Run(new MainForm());
+            }
         }
 
         public MainForm()
@@ -867,10 +887,24 @@ namespace FlipkartScraperDesktop
             {
                 req.Headers["Authorization"] = "Bearer " + _authToken;
             }
-            using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
-            using (StreamReader reader = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+            try
             {
-                return reader.ReadToEnd();
+                using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                using (StreamReader reader = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+                {
+                    return reader.ReadToEnd();
+                }
+            }
+            catch (WebException wex)
+            {
+                if (wex.Response != null)
+                {
+                    using (StreamReader errReader = new StreamReader(wex.Response.GetResponseStream(), Encoding.UTF8))
+                    {
+                        return errReader.ReadToEnd();
+                    }
+                }
+                throw;
             }
         }
 
@@ -890,10 +924,24 @@ namespace FlipkartScraperDesktop
             {
                 os.Write(bytes, 0, bytes.Length);
             }
-            using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
-            using (StreamReader reader = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+            try
             {
-                return reader.ReadToEnd();
+                using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                using (StreamReader reader = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+                {
+                    return reader.ReadToEnd();
+                }
+            }
+            catch (WebException wex)
+            {
+                if (wex.Response != null)
+                {
+                    using (StreamReader errReader = new StreamReader(wex.Response.GetResponseStream(), Encoding.UTF8))
+                    {
+                        return errReader.ReadToEnd();
+                    }
+                }
+                throw;
             }
         }
 
@@ -1101,7 +1149,22 @@ namespace FlipkartScraperDesktop
             {
                 if (_engineProcess != null && !_engineProcess.HasExited)
                 {
-                    _engineProcess.Kill();
+                    try
+                    {
+                        ProcessStartInfo psiKill = new ProcessStartInfo();
+                        psiKill.FileName = "taskkill";
+                        psiKill.Arguments = "/F /T /PID " + _engineProcess.Id;
+                        psiKill.CreateNoWindow = true;
+                        psiKill.UseShellExecute = false;
+                        using (Process p = Process.Start(psiKill))
+                        {
+                            p.WaitForExit(2000);
+                        }
+                    }
+                    catch
+                    {
+                        _engineProcess.Kill();
+                    }
                 }
             }
             catch { }
