@@ -12,6 +12,8 @@ const offerWorker = require('./scraper/offer-worker');
 const priceWorker = require('./scraper/price-worker');
 const cronManager = require('./scheduler/cron-manager');
 const githubUpdater = require('./updater/github-updater');
+const authService = require('./auth/auth-service');
+const stagingManager = require('./staging/staging-manager');
 
 const app = express();
 const server = http.createServer(app);
@@ -102,8 +104,48 @@ app.get('/api/events', (req, res) => {
   res.write(`event: initial_state\ndata: ${JSON.stringify({
     offerRunning: offerWorker.isRunning,
     priceRunning: priceWorker.isRunning,
+    user: authService.getSavedUser(),
+    staging: stagingManager.getStagingStats(),
     logs: logBuffer.slice(-50)
   })}\n\n`);
+});
+
+// Middleware: Require Dashboard Authentication for Scraping & Controls
+function requireAuth(req, res, next) {
+  const user = authService.getSavedUser();
+  if (!user) {
+    return res.status(401).json({
+      error: 'Authentication required. Please sign in with your web dashboard ID & password.'
+    });
+  }
+  req.user = user;
+  next();
+}
+
+// 0. Authentication Routes
+app.post('/api/auth/login', async (req, res) => {
+  const { email, password } = req.body || {};
+  const result = await authService.login(email, password);
+  if (result.success) {
+    addLog('Auth', 'success', `User authenticated: ${result.user.name} (${result.user.email}) [${result.user.role}]`);
+    broadcastSSE('auth_change', { authenticated: true, user: result.user });
+    res.json(result);
+  } else {
+    addLog('Auth', 'warn', `Login failed for ${email || 'unknown'}: ${result.error}`);
+    res.status(401).json(result);
+  }
+});
+
+app.get('/api/auth/me', (req, res) => {
+  const user = authService.getSavedUser();
+  res.json({ authenticated: Boolean(user), user });
+});
+
+app.post('/api/auth/logout', (req, res) => {
+  authService.logout();
+  addLog('Auth', 'info', 'User logged out from Desktop Worker.');
+  broadcastSSE('auth_change', { authenticated: false, user: null });
+  res.json({ success: true });
 });
 
 // 1. Status & Health
@@ -111,6 +153,8 @@ app.get('/api/status', async (req, res) => {
   const dbTest = await db.testConnection();
   const loginState = await browserService.checkSavedLoginState();
   const cfg = getConfig();
+  const currentUser = authService.getSavedUser();
+  const stagingStats = stagingManager.getStagingStats();
 
   const memTotalMb = Math.round(os.totalmem() / (1024 * 1024));
   const memFreeMb = Math.round(os.freemem() / (1024 * 1024));
@@ -121,6 +165,8 @@ app.get('/api/status', async (req, res) => {
     version: cfg.version || '1.0.0',
     db: dbTest,
     sellerLogin: loginState,
+    user: currentUser,
+    staging: stagingStats,
     browserPath: browserService.resolveBrowserPath(),
     offerRunning: offerWorker.isRunning,
     priceRunning: priceWorker.isRunning,
@@ -142,8 +188,18 @@ app.get('/api/stats', async (req, res) => {
   res.json(stats);
 });
 
-// 3. Offer Scraper Controls
-app.post('/api/offers/start', async (req, res) => {
+// 3. Staging Queue Status
+app.get('/api/staging/status', (req, res) => {
+  res.json(stagingManager.getStagingStats());
+});
+
+app.post('/api/staging/flush', requireAuth, async (req, res) => {
+  const result = await stagingManager.flushPendingStagedData((m) => addLog('Staging', 'info', m));
+  res.json(result);
+});
+
+// 4. Offer Scraper Controls (Guarded with requireAuth)
+app.post('/api/offers/start', requireAuth, async (req, res) => {
   if (offerWorker.isRunning) {
     return res.status(400).json({ error: 'Offer scraper is already running.' });
   }
@@ -152,13 +208,13 @@ app.post('/api/offers/start', async (req, res) => {
   res.json({ success: true, message: 'Offer scraper started.' });
 });
 
-app.post('/api/offers/stop', async (req, res) => {
+app.post('/api/offers/stop', requireAuth, async (req, res) => {
   await offerWorker.stop();
   res.json({ success: true, message: 'Offer scraper stopped.' });
 });
 
-// 4. Price Scraper Controls
-app.post('/api/prices/start', async (req, res) => {
+// 5. Price Scraper Controls (Guarded with requireAuth)
+app.post('/api/prices/start', requireAuth, async (req, res) => {
   if (priceWorker.isRunning) {
     return res.status(400).json({ error: 'Price scraper is already running.' });
   }
@@ -167,13 +223,13 @@ app.post('/api/prices/start', async (req, res) => {
   res.json({ success: true, message: 'Price scraper started.' });
 });
 
-app.post('/api/prices/stop', async (req, res) => {
+app.post('/api/prices/stop', requireAuth, async (req, res) => {
   await priceWorker.stop();
   res.json({ success: true, message: 'Price scraper stopped.' });
 });
 
-// 5. Full Pipeline
-app.post('/api/pipeline/start', async (req, res) => {
+// 6. Full Pipeline (Guarded with requireAuth)
+app.post('/api/pipeline/start', requireAuth, async (req, res) => {
   if (cronManager.isPipelineRunning || offerWorker.isRunning || priceWorker.isRunning) {
     return res.status(400).json({ error: 'A scraper job is already running.' });
   }
@@ -181,8 +237,8 @@ app.post('/api/pipeline/start', async (req, res) => {
   res.json({ success: true, message: 'Full pipeline started (Offers + Prices).' });
 });
 
-// 6. Flipkart Seller Login Management
-app.post('/api/login/open', async (req, res) => {
+// 7. Flipkart Seller Login Management (Guarded with requireAuth)
+app.post('/api/login/open', requireAuth, async (req, res) => {
   addLog('Session', 'info', 'Opening Flipkart Seller Hub in visible window for user login...');
   browserService.launchLoginWindow({
     onStatus: (msg) => addLog('Session', 'info', msg)
@@ -199,12 +255,12 @@ app.get('/api/login/status', async (req, res) => {
   res.json(status);
 });
 
-// 7. Scheduler API
+// 8. Scheduler API
 app.get('/api/scheduler', (req, res) => {
   res.json(cronManager.getStatus());
 });
 
-app.post('/api/scheduler', (req, res) => {
+app.post('/api/scheduler', requireAuth, (req, res) => {
   const { enabled, offerTime, priceTime, intervalHours, autoResume } = req.body || {};
   cronManager.updateConfig({ enabled, offerTime, priceTime, intervalHours, autoResume });
   const cfg = getConfig();
@@ -213,7 +269,7 @@ app.post('/api/scheduler', (req, res) => {
   res.json({ success: true, scheduler: cronManager.getStatus() });
 });
 
-// 8. Auto-Updater API
+// 9. Auto-Updater API
 app.get('/api/updater/check', async (req, res) => {
   addLog('Updater', 'info', 'Checking GitHub Releases for updates...');
   const result = await githubUpdater.checkForUpdates();
@@ -225,7 +281,7 @@ app.get('/api/updater/check', async (req, res) => {
   res.json(result);
 });
 
-app.post('/api/updater/apply', async (req, res) => {
+app.post('/api/updater/apply', requireAuth, async (req, res) => {
   const { downloadUrl } = req.body;
   if (!downloadUrl) return res.status(400).json({ error: 'Missing downloadUrl.' });
   
@@ -245,12 +301,12 @@ app.post('/api/updater/apply', async (req, res) => {
   }
 });
 
-// 9. Config & DB Test
+// 10. Config & DB Test
 app.get('/api/config', (req, res) => {
   res.json(getConfig());
 });
 
-app.post('/api/config', (req, res) => {
+app.post('/api/config', requireAuth, (req, res) => {
   const current = getConfig();
   const updated = { ...current, ...req.body };
   saveConfig(updated);
@@ -270,7 +326,8 @@ app.get('/api/logs', (req, res) => {
   res.json(logBuffer);
 });
 
-// Start Background Scheduler
+// On startup: check for unpushed staging files and start background scheduler
+stagingManager.flushPendingStagedData((m) => addLog('Staging', 'info', m)).catch(() => {});
 cronManager.start();
 
 const PORT = process.env.DESKTOP_PORT || getConfig().port || 48291;

@@ -21,10 +21,14 @@ if (Test-Path $TargetDir) {
 $RuntimeDir = Join-Path $TargetDir "engine\runtime"
 $SrcDir = Join-Path $TargetDir "engine\src"
 $DataDir = Join-Path $TargetDir "data\chrome-seller-profile"
+$StagingOffersDir = Join-Path $TargetDir "data\staging\offers"
+$StagingPricesDir = Join-Path $TargetDir "data\staging\prices"
 
 New-Item -ItemType Directory -Path $RuntimeDir -Force | Out-Null
 New-Item -ItemType Directory -Path $SrcDir -Force | Out-Null
 New-Item -ItemType Directory -Path $DataDir -Force | Out-Null
+New-Item -ItemType Directory -Path $StagingOffersDir -Force | Out-Null
+New-Item -ItemType Directory -Path $StagingPricesDir -Force | Out-Null
 
 # 2. Compile Native Windows Launcher Executable (.exe)
 Write-Host "[*] Compiling Flipkart-Scraper-Worker.exe..." -ForegroundColor Cyan
@@ -147,7 +151,13 @@ Write-Host "[*] Creating distribution zip: $ZipFile..." -ForegroundColor Cyan
 if (Test-Path $ZipFile) { Remove-Item $ZipFile -Force }
 if (Test-Path $GenericZip) { Remove-Item $GenericZip -Force }
 
-Compress-Archive -Path "$TargetDir\*" -DestinationPath $ZipFile -CompressionLevel Optimal
+$tarExe = Get-Command tar.exe -ErrorAction SilentlyContinue
+if ($tarExe) {
+    Write-Host "    [+] Using high-speed tar.exe archiver..." -ForegroundColor Gray
+    & tar.exe -a -c -f $ZipFile -C $TargetDir .
+} else {
+    Compress-Archive -Path "$TargetDir\*" -DestinationPath $ZipFile -CompressionLevel Optimal
+}
 Copy-Item $ZipFile $GenericZip -Force
 
 $ZipSizeMb = [math]::Round((Get-Item $ZipFile).Length / 1MB, 2)

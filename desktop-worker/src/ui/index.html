@@ -33,6 +33,23 @@
         <span class="dot"></span>
         <span class="text">Idle</span>
       </div>
+
+      <!-- User Profile Pill (Visible when authenticated) -->
+      <div id="user-profile-pill" class="user-pill hidden">
+        <div class="user-avatar" id="nav-user-avatar">👤</div>
+        <div class="user-details">
+          <span id="nav-user-name" class="user-name">Pawan Shukla</span>
+          <span id="nav-user-role" class="user-role badge-role">admin</span>
+        </div>
+        <button id="btn-sign-out" class="btn-logout" title="Sign Out">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path>
+            <polyline points="16 17 21 12 16 7"></polyline>
+            <line x1="21" y1="12" x2="9" y2="12"></line>
+          </svg>
+        </button>
+      </div>
+
       <div class="version-tag">
         <span id="app-version">v1.0.0</span>
         <button id="btn-quick-check-update" class="btn-icon" title="Check for GitHub Updates">
@@ -45,6 +62,43 @@
       </div>
     </div>
   </header>
+
+  <!-- Login Overlay (Shown when not authenticated) -->
+  <div id="auth-modal" class="auth-overlay hidden">
+    <div class="auth-card">
+      <div class="auth-card-top">
+        <div class="auth-brand-logo">
+          <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+            <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon>
+          </svg>
+        </div>
+        <h3>Sign In to Desktop Worker</h3>
+        <p>Authenticate with your web dashboard account (<code>scraper.youthnic.shop</code>). Your session token will be saved locally on this PC for 90 days.</p>
+      </div>
+
+      <div id="auth-error-alert" class="alert-error hidden">
+        <span id="auth-error-text">Invalid email or password.</span>
+      </div>
+
+      <form id="auth-form" class="auth-form">
+        <div class="form-group">
+          <label>Email Address</label>
+          <input type="email" id="input-auth-email" class="input" placeholder="e.g. returnorders@vbexports.co.in" required autofocus>
+        </div>
+        <div class="form-group">
+          <label>Password</label>
+          <input type="password" id="input-auth-password" class="input" placeholder="••••••••" required>
+        </div>
+        <button type="submit" id="btn-submit-auth" class="btn btn-primary btn-block">
+          🔐 Sign In &amp; Save Token
+        </button>
+      </form>
+
+      <div class="auth-footer-notice">
+        <span>Connected to Hostinger VPS PostgreSQL database</span>
+      </div>
+    </div>
+  </div>
 
   <!-- Update Banner (Conditional) -->
   <div id="update-banner" class="update-banner hidden">
@@ -98,6 +152,10 @@
 
       <div class="sidebar-footer">
         <div class="system-usage">
+          <div class="usage-row">
+            <span>Local Staging Queue</span>
+            <span id="sys-staging-count">0 files (clean)</span>
+          </div>
           <div class="usage-row">
             <span>RAM (Local App)</span>
             <span id="sys-app-ram">-- MB</span>
@@ -164,7 +222,7 @@
                 <h3>Flipkart Offer Scraper</h3>
                 <span id="offer-status-pill" class="badge badge-idle">Ready</span>
               </div>
-              <p>Logs into Flipkart Seller Hub, collects all Opted-In ongoing promotions, downloads listing files, and saves them directly to VPS PostgreSQL.</p>
+              <p>Logs into Flipkart Seller Hub, collects all Opted-In ongoing promotions, downloads listing files, stages locally, and safely removes them as soon as verified in PostgreSQL.</p>
             </div>
 
             <!-- Progress Bar -->
@@ -440,6 +498,22 @@
         <div class="pane-header">
           <h2>Application Settings &amp; GitHub Auto-Updater</h2>
           <p>Manage database connections, GitHub release repository, and version updates.</p>
+        </div>
+
+        <!-- Local Staging Queue Management -->
+        <div class="card settings-box">
+          <h3>Local Staging Queue &amp; Disk Cleanup</h3>
+          <p class="subtitle">Scraped items are staged locally while in-flight and automatically removed from disk once verified in PostgreSQL.</p>
+          <div class="form-row">
+            <div class="form-group">
+              <label>Unpushed Staging Files</label>
+              <input type="text" id="cfg-staging-status" class="input" readonly value="0 files pending">
+            </div>
+          </div>
+          <div class="test-db-row">
+            <button id="btn-flush-staging" class="btn btn-secondary">⚡ Force Flush &amp; Clean Staging Queue</button>
+            <span id="staging-feedback" class="test-feedback"></span>
+          </div>
         </div>
 
         <!-- Database Settings -->

@@ -60,6 +60,8 @@ jobs:
           New-Item -ItemType Directory -Path "$distDir\engine\runtime" -Force | Out-Null
           New-Item -ItemType Directory -Path "$distDir\engine\src" -Force | Out-Null
           New-Item -ItemType Directory -Path "$distDir\data\chrome-seller-profile" -Force | Out-Null
+          New-Item -ItemType Directory -Path "$distDir\data\staging\offers" -Force | Out-Null
+          New-Item -ItemType Directory -Path "$distDir\data\staging\prices" -Force | Out-Null
 
           # Copy compiled launcher EXE
           Copy-Item "desktop-worker\Flipkart-Scraper-Worker.exe" "$distDir\" -Force

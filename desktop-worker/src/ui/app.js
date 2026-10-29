@@ -7,17 +7,34 @@ let appState = {
   priceRunning: false,
   pipelineRunning: false,
   dbConnected: false,
+  user: null,
   updateInfo: null
 };
 
-// DOM Elements
+// DOM Elements - Status & Navigation
 const dbBadge = document.getElementById('db-badge');
 const workerStateBadge = document.getElementById('worker-state-badge');
 const appVersionLabel = document.getElementById('app-version');
 const sysAppRam = document.getElementById('sys-app-ram');
 const sysFreeRam = document.getElementById('sys-free-ram');
 const sysDbLatency = document.getElementById('sys-db-latency');
+const sysStagingCount = document.getElementById('sys-staging-count');
 
+// Auth Elements
+const authModal = document.getElementById('auth-modal');
+const authForm = document.getElementById('auth-form');
+const inputAuthEmail = document.getElementById('input-auth-email');
+const inputAuthPassword = document.getElementById('input-auth-password');
+const btnSubmitAuth = document.getElementById('btn-submit-auth');
+const authErrorAlert = document.getElementById('auth-error-alert');
+const authErrorText = document.getElementById('auth-error-text');
+
+const userProfilePill = document.getElementById('user-profile-pill');
+const navUserName = document.getElementById('nav-user-name');
+const navUserRole = document.getElementById('nav-user-role');
+const btnSignOut = document.getElementById('btn-sign-out');
+
+// Metric Elements
 const statOffersCount = document.getElementById('stat-offers-count');
 const statListingsCount = document.getElementById('stat-listings-count');
 const statUniqueCount = document.getElementById('stat-unique-count');
@@ -70,6 +87,11 @@ const schedNextOffer = document.getElementById('sched-next-offer');
 const schedNextPrice = document.getElementById('sched-next-price');
 const btnSaveScheduler = document.getElementById('btn-save-scheduler');
 
+// Staging Elements
+const cfgStagingStatus = document.getElementById('cfg-staging-status');
+const btnFlushStaging = document.getElementById('btn-flush-staging');
+const stagingFeedback = document.getElementById('staging-feedback');
+
 // Settings & Update Elements
 const cfgDbUrl = document.getElementById('cfg-db-url');
 const btnTestDb = document.getElementById('btn-test-db');
@@ -102,7 +124,78 @@ document.querySelectorAll('.nav-link').forEach((btn) => {
   });
 });
 
-// 2. Logging in Terminal
+// 2. Authentication Handling
+async function checkAuth() {
+  try {
+    const res = await fetch('/api/auth/me');
+    const data = await res.json();
+    if (data.authenticated && data.user) {
+      setUserLoggedIn(data.user);
+    } else {
+      setUserLoggedOut();
+    }
+  } catch (_) {
+    setUserLoggedOut();
+  }
+}
+
+function setUserLoggedIn(user) {
+  appState.user = user;
+  authModal.classList.add('hidden');
+  userProfilePill.classList.remove('hidden');
+  navUserName.innerText = user.name || user.email;
+  navUserRole.innerText = user.role || 'member';
+  authErrorAlert.classList.add('hidden');
+}
+
+function setUserLoggedOut() {
+  appState.user = null;
+  authModal.classList.remove('hidden');
+  userProfilePill.classList.add('hidden');
+}
+
+authForm.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const email = inputAuthEmail.value.trim();
+  const password = inputAuthPassword.value;
+
+  btnSubmitAuth.disabled = true;
+  btnSubmitAuth.innerText = 'Authenticating...';
+  authErrorAlert.classList.add('hidden');
+
+  try {
+    const res = await fetch('/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email, password })
+    });
+    const data = await res.json();
+    if (data.success && data.user) {
+      setUserLoggedIn(data.user);
+      inputAuthPassword.value = '';
+      refreshStatus();
+      refreshStats();
+    } else {
+      authErrorAlert.classList.remove('hidden');
+      authErrorText.innerText = data.error || 'Invalid email or password.';
+    }
+  } catch (err) {
+    authErrorAlert.classList.remove('hidden');
+    authErrorText.innerText = `Sign in error: ${err.message}`;
+  } finally {
+    btnSubmitAuth.disabled = false;
+    btnSubmitAuth.innerText = '🔐 Sign In & Save Token';
+  }
+});
+
+btnSignOut.addEventListener('click', async () => {
+  if (confirm('Sign out of Desktop Worker? You will need your dashboard credentials to log back in.')) {
+    await fetch('/api/auth/logout', { method: 'POST' });
+    setUserLoggedOut();
+  }
+});
+
+// 3. Logging in Terminal
 let allLogs = [];
 function renderLog(item) {
   allLogs.push(item);
@@ -160,7 +253,7 @@ function escapeHtml(str) {
   return String(str || '').replace(/[&<>"']/g, (m) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
 }
 
-// 3. Connect to SSE Stream
+// 4. Connect to SSE Stream
 function setupEventSource() {
   const evtSource = new EventSource('/api/events');
 
@@ -169,7 +262,20 @@ function setupEventSource() {
     if (data.logs) {
       data.logs.forEach(renderLog);
     }
+    if (data.user) {
+      setUserLoggedIn(data.user);
+    }
     updateWorkerStates(data.offerRunning, data.priceRunning);
+    if (data.staging) updateStagingDisplay(data.staging);
+  });
+
+  evtSource.addEventListener('auth_change', (e) => {
+    const data = JSON.parse(e.data);
+    if (data.authenticated && data.user) {
+      setUserLoggedIn(data.user);
+    } else {
+      setUserLoggedOut();
+    }
   });
 
   evtSource.addEventListener('log', (e) => {
@@ -190,6 +296,7 @@ function setupEventSource() {
   evtSource.addEventListener('offer_complete', (e) => {
     setOfferUiState(false);
     refreshStats();
+    refreshStaging();
   });
 
   evtSource.addEventListener('offer_error', (e) => {
@@ -205,11 +312,13 @@ function setupEventSource() {
     priceProgressCounts.innerText = `Processed ${p.processed} of ${p.total}`;
     priceProgressRate.innerText = `${p.ratePerMin} items/min`;
     setPriceUiState(true);
+    refreshStaging();
   });
 
   evtSource.addEventListener('price_complete', (e) => {
     setPriceUiState(false);
     refreshStats();
+    refreshStaging();
   });
 
   evtSource.addEventListener('price_error', (e) => {
@@ -227,7 +336,7 @@ function setupEventSource() {
   };
 }
 
-// 4. UI State Helpers
+// 5. UI State Helpers
 function setOfferUiState(isRunning) {
   appState.offerRunning = isRunning;
   if (isRunning) {
@@ -281,11 +390,41 @@ function updateOverallBadge() {
   }
 }
 
-// 5. Fetch Status & Stats
+function updateStagingDisplay(s) {
+  if (!s) return;
+  if (sysStagingCount) {
+    sysStagingCount.innerText = s.totalPending > 0 ? `${s.totalPending} pending` : '0 files (clean)';
+  }
+  if (cfgStagingStatus) {
+    cfgStagingStatus.value = s.totalPending > 0
+      ? `${s.totalPending} file(s) waiting to be pushed (${s.pendingOffers} offers, ${s.pendingPriceBatches} prices)`
+      : '0 files (Queue clean - all pushed to PostgreSQL)';
+  }
+}
+
+async function refreshStaging() {
+  try {
+    const res = await fetch('/api/staging/status');
+    const s = await res.json();
+    updateStagingDisplay(s);
+  } catch (_) {}
+}
+
+// 6. Fetch Status & Stats
 async function refreshStatus() {
   try {
     const res = await fetch('/api/status');
     const data = await res.json();
+
+    // User auth
+    if (data.user) {
+      setUserLoggedIn(data.user);
+    }
+
+    // Staging stats
+    if (data.staging) {
+      updateStagingDisplay(data.staging);
+    }
 
     // App Version
     if (data.version) {
@@ -351,7 +490,7 @@ async function refreshStats() {
   } catch (_) {}
 }
 
-// 6. Button Event Listeners
+// 7. Button Event Listeners
 btnStartOffers.addEventListener('click', async () => {
   const skipToday = chkSkipTodayOffer.checked;
   const res = await fetch('/api/offers/start', {
@@ -364,6 +503,7 @@ btnStartOffers.addEventListener('click', async () => {
     setOfferUiState(true);
   } else {
     alert(data.error);
+    if (res.status === 401) checkAuth();
   }
 });
 
@@ -392,6 +532,7 @@ btnStartPrices.addEventListener('click', async () => {
     setPriceUiState(true);
   } else {
     alert(data.error);
+    if (res.status === 401) checkAuth();
   }
 });
 
@@ -408,7 +549,10 @@ btnRunFullPipeline.addEventListener('click', async () => {
   if (confirm('Start Full Pipeline? This will scrape Flipkart Opted-In Offers, sync the catalog, and scrape customer selling prices.')) {
     const res = await fetch('/api/pipeline/start', { method: 'POST' });
     const data = await res.json();
-    if (!data.success) alert(data.error);
+    if (!data.success) {
+      alert(data.error);
+      if (res.status === 401) checkAuth();
+    }
   }
 });
 
@@ -416,7 +560,8 @@ btnOpenLoginWindow.addEventListener('click', async () => {
   btnOpenLoginWindow.disabled = true;
   btnOpenLoginWindow.innerText = 'Launching Chrome...';
   try {
-    await fetch('/api/login/open', { method: 'POST' });
+    const res = await fetch('/api/login/open', { method: 'POST' });
+    if (res.status === 401) checkAuth();
   } finally {
     setTimeout(() => {
       btnOpenLoginWindow.disabled = false;
@@ -440,6 +585,23 @@ btnSaveScheduler.addEventListener('click', async () => {
   if (data.success) {
     alert('Scheduler settings saved successfully!');
     refreshStatus();
+  } else if (res.status === 401) {
+    checkAuth();
+  }
+});
+
+btnFlushStaging.addEventListener('click', async () => {
+  stagingFeedback.innerText = 'Pushing pending files to PostgreSQL...';
+  stagingFeedback.style.color = '#38bdf8';
+  try {
+    const res = await fetch('/api/staging/flush', { method: 'POST' });
+    const data = await res.json();
+    stagingFeedback.innerText = `✓ Flushed ${data.flushed || 0} batch(es) to DB and cleaned disk!`;
+    stagingFeedback.style.color = '#22c55e';
+    refreshStaging();
+  } catch (err) {
+    stagingFeedback.innerText = `✗ Failed: ${err.message}`;
+    stagingFeedback.style.color = '#ef4444';
   }
 });
 
@@ -462,7 +624,7 @@ btnTestDb.addEventListener('click', async () => {
   }
 });
 
-// 7. GitHub Releases Auto-Updater Client
+// 8. GitHub Releases Auto-Updater Client
 async function checkForGitHubUpdates() {
   updateCheckStatus.innerText = 'Checking GitHub Releases API...';
   try {
@@ -474,11 +636,9 @@ async function checkForGitHubUpdates() {
       updateCheckStatus.innerText = `Update found: ${data.releaseName} (${data.releaseTag})`;
       updateCheckStatus.style.color = '#22c55e';
 
-      // Show top banner
       updateBanner.classList.remove('hidden');
       updateVersionLabel.innerText = `${data.releaseName} is ready to download from GitHub Releases.`;
 
-      // Fill modal details
       modalReleaseName.innerText = data.releaseName;
       modalReleaseTag.innerText = data.releaseTag;
       modalReleaseDate.innerText = new Date(data.publishedAt).toLocaleDateString();
@@ -539,11 +699,14 @@ async function startDownloadUpdate() {
 }
 
 // Init
+checkAuth();
 setupEventSource();
 refreshStatus();
 refreshStats();
+refreshStaging();
 setInterval(refreshStatus, 8000);
 setInterval(refreshStats, 15000);
+setInterval(refreshStaging, 20000);
 
 // Auto-check GitHub updates after 4 seconds
 setTimeout(checkForGitHubUpdates, 4000);

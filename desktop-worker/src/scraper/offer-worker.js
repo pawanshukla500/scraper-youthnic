@@ -5,6 +5,7 @@ const fs = require('fs');
 const path = require('path');
 const db = require('../db/db-client');
 const browserService = require('./browser-service');
+const stagingManager = require('../staging/staging-manager');
 
 // Import existing robust scraper modules
 const rootSrc = path.resolve(__dirname, '..', '..', '..', 'src');
@@ -238,7 +239,10 @@ class OfferWorker extends EventEmitter {
 
           const offerForDb = { ...offer, offerId: finalOfferId };
 
-          // Upsert offer + listings transaction
+          // Stage data on local PC first — kept safe until confirmed pushed to DB
+          const staged = stagingManager.stageOfferData(offerForDb.offerId, this.currentJobId, offerForDb, listings);
+
+          // Upsert offer + listings transaction into PostgreSQL
           await db.withTransaction(async (client) => {
             // Upsert offer
             await client.query(
@@ -346,8 +350,11 @@ class OfferWorker extends EventEmitter {
             }
           });
 
+          // Confirmed committed in PostgreSQL: safely remove staging file from PC
+          stagingManager.commitOfferStaging(staged.jsonPath, staged.csvPath);
+
           await db.query(`UPDATE scrape_jobs SET processed = $1 WHERE id = $2`, [currentNum, this.currentJobId]);
-          this.log('info', `Saved ${count} listing(s) for offer ${offer.offerId} to database.`);
+          this.log('info', `Saved ${count} listing(s) for offer ${offer.offerId} to database (local staging removed).`);
         } catch (err) {
           this.log('error', `Failed offer ${offer.offerId}: ${err.message}`);
         }

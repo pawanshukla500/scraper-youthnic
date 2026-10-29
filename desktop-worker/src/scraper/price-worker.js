@@ -3,6 +3,7 @@
 const EventEmitter = require('events');
 const db = require('../db/db-client');
 const browserService = require('./browser-service');
+const stagingManager = require('../staging/staging-manager');
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -184,6 +185,9 @@ class PriceWorker extends EventEmitter {
       this.log('info', 'Connecting to database and validating price schema...');
       await db.ensureSchema();
 
+      // Flush any unpushed staging files from prior interrupted runs
+      await stagingManager.flushPendingStagedData((m) => this.log('info', m));
+
       // 1. Sync catalog from offer_listings into unique_listings
       this.log('info', 'Synchronizing unique listings from offer_listings...');
       await db.query(`
@@ -318,7 +322,16 @@ class PriceWorker extends EventEmitter {
         if (this.shouldAbort) break;
 
         const validItems = batchResults.filter(Boolean);
+
+        // Stage batch on local PC disk first — kept safe until pushed to DB
+        const stagedBatchPath = stagingManager.stagePriceBatch(this.currentJobId, b + 1, scrapeDate, validItems);
+
+        // Flush batch into PostgreSQL
         const flushed = await this.flushBatch(validItems, scrapeDate);
+
+        // Confirmed committed in PostgreSQL: safely remove staging file from PC
+        stagingManager.commitPriceBatchStaging(stagedBatchPath);
+
         cumulativeOk += flushed.ok;
         cumulativeFail += flushed.fail;
         totalProcessed += validItems.length;
