@@ -168,9 +168,9 @@ class OfferWorker extends EventEmitter {
       this.log('info', 'Seller session active! Syncing session cookies to VPS...');
       await browserService.syncSessionCookies(page, (m) => this.log('info', m));
 
-      // 4. Open Promotions Tab
+      // 4. Navigate to Promotions on active tab
       this.log('info', `Navigating to Opted-In Ongoing Promotions: ${PROMO_URL}`);
-      const scrapePage = await this.activeBrowser.newPage();
+      const scrapePage = page;
       await scrapePage.bringToFront();
 
       try {
@@ -295,11 +295,24 @@ class OfferWorker extends EventEmitter {
               ]
             );
 
+            // Deduplicate listings before chunking to prevent ON CONFLICT DO UPDATE batch collisions
+            const seenKeys = new Set();
+            const uniqueListings = [];
+            for (const row of (listings || [])) {
+              const sku = row.sku || 'UNKNOWN';
+              const lid = row.listing_id || row.fsn || `sku:${sku}`;
+              const key = `${lid}|${sku}`;
+              if (!seenKeys.has(key)) {
+                seenKeys.add(key);
+                uniqueListings.push(row);
+              }
+            }
+
             // Upsert listings in chunks
-            if (listings && listings.length > 0) {
+            if (uniqueListings.length > 0) {
               const CHUNK = 50;
-              for (let c = 0; c < listings.length; c += CHUNK) {
-                const chunk = listings.slice(c, c + CHUNK);
+              for (let c = 0; c < uniqueListings.length; c += CHUNK) {
+                const chunk = uniqueListings.slice(c, c + CHUNK);
 
                 // offer_listings
                 const vals1 = [];

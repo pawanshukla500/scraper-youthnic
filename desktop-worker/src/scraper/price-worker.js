@@ -58,6 +58,13 @@ function parsePriceFromHtml(body) {
   const mPrice = /"price"\s*:\s*(\d+)/.exec(body);
   if (mPrice && Number(mPrice[1]) > 0) return Number(mPrice[1]);
 
+  // 5. Fallback HTML currency symbol pattern
+  const mCurrency = /₹\s*([0-9,]+)/.exec(body);
+  if (mCurrency) {
+    const n = Number(mCurrency[1].replace(/,/g, ''));
+    if (n > 0 && n < 10000000) return n;
+  }
+
   return null;
 }
 
@@ -446,4 +453,6 @@ class PriceWorker extends EventEmitter {
   }
 }
 
-module.exports = new PriceWorker();
+const priceWorkerInstance = new PriceWorker();
+priceWorkerInstance.parsePriceFromHtml = parsePriceFromHtml;
+module.exports = priceWorkerInstance;
