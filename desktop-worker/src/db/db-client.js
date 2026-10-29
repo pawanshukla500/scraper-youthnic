@@ -4,14 +4,20 @@ const { Pool } = require('pg');
 const fs = require('fs');
 const path = require('path');
 
-const configPath = path.resolve(__dirname, '..', '..', 'worker-config.json');
-
 function loadConfig() {
-  try {
-    if (fs.existsSync(configPath)) {
-      return JSON.parse(fs.readFileSync(configPath, 'utf8'));
+  const candidates = [
+    path.resolve(__dirname, '..', '..', 'worker-config.json'),
+    path.resolve(__dirname, '..', '..', '..', 'worker-config.json'),
+    path.resolve(__dirname, '..', 'worker-config.json'),
+    path.resolve(process.cwd(), 'worker-config.json'),
+  ];
+  for (const c of candidates) {
+    if (fs.existsSync(c)) {
+      try {
+        return JSON.parse(fs.readFileSync(c, 'utf8'));
+      } catch (_) {}
     }
-  } catch (_) {}
+  }
   return {
     databaseUrl: process.env.DATABASE_URL || 'postgresql://pawanshukla:Xchange4SQL%24@200.141.1.119:5433/scapingtoo'
   };

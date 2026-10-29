@@ -1,12 +1,34 @@
 'use strict';
 
 const EventEmitter = require('events');
+const https = require('https');
 const db = require('../db/db-client');
 const browserService = require('./browser-service');
 const stagingManager = require('../staging/staging-manager');
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function fetchProductHttp(url) {
+  return new Promise((resolve, reject) => {
+    const req = https.get(url, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
+        'Accept-Language': 'en-US,en;q=0.9',
+        'Cache-Control': 'no-cache',
+        'Pragma': 'no-cache'
+      },
+      timeout: 12000
+    }, (res) => {
+      let data = '';
+      res.on('data', chunk => data += chunk);
+      res.on('end', () => resolve({ statusCode: res.statusCode, body: data }));
+    });
+    req.on('error', reject);
+    req.on('timeout', () => { req.destroy(); reject(new Error('Timeout')); });
+  });
 }
 
 function buildProductUrl(fsn, listingId) {
@@ -20,24 +42,22 @@ function buildProductUrl(fsn, listingId) {
 
 function parsePriceFromHtml(body) {
   if (!body) return null;
-  // 1. JSON-LD Schema price
-  const mSchema = /"price"\s*:\s*(\d+(?:\.\d+)?)\s*,\s*"priceCurrency"\s*:\s*"INR"/i.exec(body);
-  if (mSchema) {
-    const p = Number(mSchema[1]);
-    if (Number.isFinite(p) && p > 0) return p;
-  }
-  // 2. Flipkart internal FSP (Flipkart Selling Price)
+  // 1. Flipkart internal FSP (Flipkart Selling Price)
   const mFsp = /"fsp"\s*:\s*(\d+)/.exec(body);
-  if (mFsp) {
-    const p = Number(mFsp[1]);
-    if (Number.isFinite(p) && p > 0) return p;
-  }
-  // 3. Final price
+  if (mFsp && Number(mFsp[1]) > 0) return Number(mFsp[1]);
+
+  // 2. Final price
   const mFinal = /"finalPrice"\s*:\s*(\d+)/.exec(body);
-  if (mFinal) {
-    const p = Number(mFinal[1]);
-    if (Number.isFinite(p) && p > 0) return p;
-  }
+  if (mFinal && Number(mFinal[1]) > 0) return Number(mFinal[1]);
+
+  // 3. JSON-LD Schema price
+  const mSchema = /"price"\s*:\s*(\d+(?:\.\d+)?)\s*,\s*"priceCurrency"\s*:\s*"INR"/i.exec(body);
+  if (mSchema && Number(mSchema[1]) > 0) return Number(mSchema[1]);
+
+  // 4. Generic price key
+  const mPrice = /"price"\s*:\s*(\d+)/.exec(body);
+  if (mPrice && Number(mPrice[1]) > 0) return Number(mPrice[1]);
+
   return null;
 }
 
@@ -85,6 +105,24 @@ class PriceWorker extends EventEmitter {
 
   async scrapeOneListing(page, row) {
     const url = buildProductUrl(row.fsn, row.listing_id);
+
+    // 1. Fast Layer: High-speed direct HTTP GET (bypasses Akamai headless block, zero RAM/CPU load)
+    try {
+      const resp = await fetchProductHttp(url);
+      if (resp.statusCode === 200 && resp.body && resp.body.length > 5000) {
+        const price = parsePriceFromHtml(resp.body);
+        if (price != null) {
+          return { ok: true, price };
+        }
+        if (/currently unavailable|out of stock|sold out|item is unavailable/i.test(resp.body)) {
+          return { ok: false, status: 'unavailable', error: 'OUT_OF_STOCK' };
+        }
+      }
+    } catch (_) {
+      // Fallback to browser below
+    }
+
+    // 2. Secondary Layer: Headless Chromium evaluation
     try {
       await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 25000 });
       const html = await page.content();

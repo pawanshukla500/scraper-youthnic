@@ -8,7 +8,18 @@ const browserService = require('./browser-service');
 const stagingManager = require('../staging/staging-manager');
 
 // Import existing robust scraper modules
-const rootSrc = path.resolve(__dirname, '..', '..', '..', 'src');
+function findRootSrc() {
+  const candidates = [
+    path.resolve(__dirname, '..', '..', '..', 'src'),
+    path.resolve(__dirname, '..', '..', 'src'),
+    path.resolve(process.cwd(), 'src'),
+  ];
+  for (const c of candidates) {
+    if (fs.existsSync(path.join(c, 'config.js'))) return c;
+  }
+  return candidates[0];
+}
+const rootSrc = findRootSrc();
 const config = require(path.join(rootSrc, 'config'));
 const { collectOfferRows, dismissFlipkartOverlays } = require(path.join(rootSrc, 'scraper', 'offers-list'));
 const { scrapeOfferDetails, cleanupDownloadDir } = require(path.join(rootSrc, 'scraper', 'offer-details'));

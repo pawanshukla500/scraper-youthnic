@@ -30,13 +30,13 @@ New-Item -ItemType Directory -Path $DataDir -Force | Out-Null
 New-Item -ItemType Directory -Path $StagingOffersDir -Force | Out-Null
 New-Item -ItemType Directory -Path $StagingPricesDir -Force | Out-Null
 
-# 2. Compile Native Windows Launcher Executable (.exe)
-Write-Host "[*] Compiling Flipkart-Scraper-Worker.exe..." -ForegroundColor Cyan
+# 2. Compile Native Windows Desktop Application (.exe)
+Write-Host "[*] Compiling Flipkart-Scraper-Worker.exe with .NET WinForms GUI..." -ForegroundColor Cyan
 $CscPath = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
-$SourceCs = Join-Path $ScriptDir "desktop-worker\FlipkartWorkerLauncher.cs"
+$SourceCs = Join-Path $ScriptDir "desktop-worker\FlipkartScraperDesktopApp.cs"
 $TargetExe = Join-Path $TargetDir "Flipkart-Scraper-Worker.exe"
 
-& $CscPath /target:winexe /optimize+ /platform:anycpu /out:$TargetExe $SourceCs
+& $CscPath /target:winexe /optimize+ /platform:anycpu /r:System.dll /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Data.dll /r:System.Web.Extensions.dll /out:$TargetExe $SourceCs
 if ($LASTEXITCODE -ne 0) {
     throw "CSC compilation failed with code $LASTEXITCODE"
 }

@@ -4,7 +4,23 @@ const fs = require('fs');
 const path = require('path');
 const db = require('../db/db-client');
 
-const baseStagingDir = path.resolve(__dirname, '..', '..', 'data', 'staging');
+function resolveDataDir() {
+  if (process.env.WORKER_DATA_DIR && fs.existsSync(process.env.WORKER_DATA_DIR)) {
+    return process.env.WORKER_DATA_DIR;
+  }
+  const candidates = [
+    path.resolve(__dirname, '..', '..', 'data'),
+    path.resolve(__dirname, '..', '..', '..', 'data'),
+    path.resolve(process.cwd(), 'data'),
+  ];
+  for (const c of candidates) {
+    if (fs.existsSync(c)) return c;
+  }
+  return candidates[0];
+}
+
+const baseDataDir = resolveDataDir();
+const baseStagingDir = path.join(baseDataDir, 'staging');
 const offersStagingDir = path.join(baseStagingDir, 'offers');
 const pricesStagingDir = path.join(baseStagingDir, 'prices');
 

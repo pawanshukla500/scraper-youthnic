@@ -6,7 +6,23 @@ const crypto = require('crypto');
 const bcrypt = require('bcryptjs');
 const db = require('../db/db-client');
 
-const tokenFilePath = path.resolve(__dirname, '..', '..', 'data', 'auth-token.json');
+function resolveDataDir() {
+  if (process.env.WORKER_DATA_DIR && fs.existsSync(process.env.WORKER_DATA_DIR)) {
+    return process.env.WORKER_DATA_DIR;
+  }
+  const candidates = [
+    path.resolve(__dirname, '..', '..', 'data'),
+    path.resolve(__dirname, '..', '..', '..', 'data'),
+    path.resolve(process.cwd(), 'data'),
+  ];
+  for (const c of candidates) {
+    if (fs.existsSync(c)) return c;
+  }
+  return candidates[0];
+}
+
+const baseDataDir = resolveDataDir();
+const tokenFilePath = path.join(baseDataDir, 'auth-token.json');
 const SECRET_KEY = process.env.SESSION_SECRET || 'flipkart-desktop-worker-auth-secret-key-32b#';
 
 function signPayload(payloadStr) {

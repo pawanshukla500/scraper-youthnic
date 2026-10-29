@@ -1,11 +1,47 @@
 'use strict';
 
-const express = require('express');
-const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
+const http = require('http');
 
+// 1. Resolve worker-config.json robustly before loading any modules
+function findConfig() {
+  const candidates = [
+    path.resolve(__dirname, '..', 'worker-config.json'),
+    path.resolve(__dirname, '..', '..', 'worker-config.json'),
+    path.resolve(process.cwd(), 'worker-config.json'),
+    path.resolve(__dirname, 'worker-config.json')
+  ];
+  for (const c of candidates) {
+    if (fs.existsSync(c)) {
+      try {
+        return { path: c, data: JSON.parse(fs.readFileSync(c, 'utf8')) };
+      } catch (_) {}
+    }
+  }
+  return { path: candidates[0], data: { version: '1.0.0', port: 48291 } };
+}
+
+const resolvedConfig = findConfig();
+const initialConfig = resolvedConfig.data;
+let configPath = resolvedConfig.path;
+
+// 2. Populate environment variables before requiring any scraper modules
+if (!process.env.DATABASE_URL) {
+  process.env.DATABASE_URL = initialConfig.databaseUrl || 'postgresql://pawanshukla:Xchange4SQL%24@200.141.1.119:5433/scapingtoo';
+}
+if (!process.env.FLIPKART_EMAIL) {
+  process.env.FLIPKART_EMAIL = 'seller@local';
+}
+if (!process.env.FLIPKART_PASSWORD) {
+  process.env.FLIPKART_PASSWORD = 'local';
+}
+if (!process.env.DESKTOP_PORT && initialConfig.port) {
+  process.env.DESKTOP_PORT = String(initialConfig.port);
+}
+
+const express = require('express');
 const db = require('./db/db-client');
 const browserService = require('./scraper/browser-service');
 const offerWorker = require('./scraper/offer-worker');
@@ -21,15 +57,10 @@ const server = http.createServer(app);
 app.use(express.json());
 app.use(express.static(path.join(__dirname, 'ui')));
 
-const configPath = path.resolve(__dirname, '..', 'worker-config.json');
-
 function getConfig() {
-  try {
-    if (fs.existsSync(configPath)) {
-      return JSON.parse(fs.readFileSync(configPath, 'utf8'));
-    }
-  } catch (_) {}
-  return { version: '1.0.0', port: 48291 };
+  const cfg = findConfig();
+  configPath = cfg.path;
+  return cfg.data;
 }
 
 function saveConfig(data) {
