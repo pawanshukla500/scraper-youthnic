@@ -44,7 +44,7 @@ function detectChromePath() {
 function resolveScrapeDb(envUrl, fallback) {
   const u = (envUrl || '').trim();
   if (!u) return fallback;
-  if (process.platform === 'win32' && (u.includes('127.0.0.1:5432') || u.includes('localhost:5432'))) {
+  if ((u.includes('127.0.0.1:5432') || u.includes('localhost:5432')) && (process.platform === 'win32' || process.env.RENDER || process.env.IS_RENDER || process.env.K_SERVICE)) {
     return fallback;
   }
   return u;
