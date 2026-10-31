@@ -144,6 +144,16 @@ function requireMyntraScrapeAccess(req, res, next) {
   return next();
 }
 
+function requireDownloadAccess(req, res, next) {
+  if (req.user?.role === 'admin' || req.headers['x-api-key'] || (req.headers.authorization && req.headers.authorization === `Bearer ${config.scraperApiKey}`)) {
+    return next();
+  }
+  if (req.user?.access?.can_download === false) {
+    return res.status(403).json({ error: 'Data download is not permitted for your account.' });
+  }
+  return next();
+}
+
 function parseCsvList(value) {
   if (Array.isArray(value)) {
     return value.flatMap((item) => parseCsvList(item));
@@ -177,6 +187,9 @@ router.post('/scrape', requireScrapeAdmin, async (req, res) => {
         [triggeredBy]
       );
       const jobId = insertRes.rows[0].id;
+      try {
+        await db.query(`NOTIFY job_queue_events, '${JSON.stringify({ table: 'scrape_jobs', id: jobId, status: 'queued' })}'`);
+      } catch (_) {}
       return res.status(202).json({
         ok: true,
         jobId,
@@ -582,9 +595,10 @@ async function queryExportRows({ date, offerId, q, newOnly }) {
   return attachDaySellingPrices(rows);
 }
 
-router.get('/export/listings.xlsx', async (req, res) => {
+router.get('/export/listings.xlsx', requireDownloadAccess, async (req, res) => {
   try {
-    const date = (req.query.date || '').trim() || null;
+    const rawDate = (req.query.date || '').trim();
+    const date = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(rawDate) ? rawDate : null;
     const offerId = (req.query.offer_id || '').trim() || null;
     const q = (req.query.q || '').trim() || null;
     const newOnly = req.query.new === '1';
@@ -594,7 +608,7 @@ router.get('/export/listings.xlsx', async (req, res) => {
       ? await buildNewListingsWorkbook(rows)
       : await buildListingsWorkbook(rows);
 
-    const stamp = date || new Date().toISOString().slice(0, 10);
+    const stamp = (date || new Date().toISOString().slice(0, 10)).replace(/[^0-9-]/g, '');
     const name = newOnly
       ? `flipkart-new-listings-${stamp}.xlsx`
       : `flipkart-listings-${stamp}.xlsx`;
@@ -642,6 +656,9 @@ router.post('/price-scrape', requireScrapeAdmin, async (req, res) => {
         [triggeredBy]
       );
       const jobId = insertRes.rows[0].id;
+      try {
+        await db.query(`NOTIFY job_queue_events, '${JSON.stringify({ table: 'price_scrape_jobs', id: jobId, status: 'queued' })}'`);
+      } catch (_) {}
       return res.status(202).json({
         ok: true,
         jobId,
@@ -768,6 +785,9 @@ router.post('/recall-scrape', requireScrapeAdmin, requireRecallAccess, async (re
         [triggeredBy]
       );
       const jobId = insertRes.rows[0].id;
+      try {
+        await db.query(`NOTIFY job_queue_events, '${JSON.stringify({ table: 'recall_scrape_jobs', id: jobId, status: 'queued' })}'`);
+      } catch (_) {}
       return res.status(202).json({
         ok: true,
         jobId,
@@ -799,7 +819,18 @@ router.post('/recall-otp', requireScrapeAdmin, requireRecallAccess, async (req, 
   try {
     const { jobId, code } = req.body || {};
     if (!jobId || !code) return res.status(400).json({ error: 'jobId and code are required' });
-    recallJobManager.submitOtp(Number(jobId), String(code).trim());
+    const cleanOtp = String(code).trim();
+    // Local delivery for jobs running in this process...
+    try {
+      recallJobManager.submitOtp(Number(jobId), cleanOtp);
+    } catch (_) {}
+    // ...plus a relay row so a DESKTOP-claimed run (different process)
+    // can pick the code up via its OTP relay poller.
+    try {
+      await db.query('INSERT INTO recall_otp_relay (job_id, code) VALUES ($1, $2)', [Number(jobId), cleanOtp]);
+    } catch (relayErr) {
+      logger.warn({ err: relayErr.message }, 'recall OTP relay insert failed');
+    }
     res.json({ ok: true });
   } catch (err) {
     res.status(err.status || 500).json({ error: err.message });
@@ -871,7 +902,11 @@ router.post('/listings-active/start', requireAuth, requireScrapeAdmin, async (re
       triggeredBy: req.user?.email || req.ip || 'ui',
       force,
     });
-    res.json({ ok: true, jobId, status: 'queued' });
+    try {
+      const offerDb = require('../db/offerDb');
+      await offerDb.query(`NOTIFY job_queue_events, '${JSON.stringify({ table: 'active_listing_jobs', id: jobId, status: 'queued' })}'`);
+    } catch (_) {}
+    res.json({ ok: true, jobId, status: 'queued', message: 'Active Listings scrape queued for Desktop Worker!' });
   } catch (err) {
     res.status(err.status || 500).json({ ok: false, error: err.message, jobId: err.jobId || null });
   }
@@ -944,7 +979,7 @@ router.get('/listings-active/preview', requireAuth, async (req, res) => {
   res.json(preview || { image: null });
 });
 
-router.get('/export/active-listings.xlsx', requireAuth, async (req, res) => {
+router.get('/export/active-listings.xlsx', requireAuth, requireDownloadAccess, async (req, res) => {
   try {
     await offerDb.ensureSchema();
 
@@ -1089,7 +1124,7 @@ router.get('/export/active-listings.xlsx', requireAuth, async (req, res) => {
   }
 });
 
-router.get('/export/active-listings-monthly.xlsx', requireAuth, async (req, res) => {
+router.get('/export/active-listings-monthly.xlsx', requireAuth, requireDownloadAccess, async (req, res) => {
   try {
     await offerDb.ensureSchema();
 
@@ -1305,7 +1340,7 @@ router.post('/maintenance/cleanup-logs', requireScrapeAdmin, async (req, res) =>
   }
 });
 
-router.get('/export/selling-prices.xlsx', async (req, res) => {
+router.get('/export/selling-prices.xlsx', requireDownloadAccess, async (req, res) => {
   try {
     await priceDb.ensureSchema();
     const from = (req.query.from || '').trim();
@@ -1404,7 +1439,11 @@ router.post('/myntra/scrape', requireScrapeAdmin, requireMyntraScrapeAccess, asy
       sendWeeklyReport: req.body?.sendWeeklyReport === true || req.body?.sendWeeklyReport === '1',
       force,
     });
-    res.status(202).json({ jobId, status: 'queued' });
+    try {
+      const myntraDb = require('../db/myntraDb');
+      await myntraDb.query(`NOTIFY job_queue_events, '${JSON.stringify({ table: 'myntra_scrape_jobs', id: jobId, status: 'queued' })}'`);
+    } catch (_) {}
+    res.status(202).json({ jobId, status: 'queued', message: 'Myntra scrape queued for Desktop Worker!' });
   } catch (err) {
     const status = err.code === 'ALREADY_RUNNING' ? 409 : 500;
     res.status(status).json({ error: err.message });
@@ -1433,7 +1472,7 @@ router.get('/myntra/jobs/:id', async (req, res) => {
   }
 });
 
-router.get('/export/myntra-report.xlsx', async (req, res) => {
+router.get('/export/myntra-report.xlsx', requireDownloadAccess, async (req, res) => {
   try {
     const { buildMyntraAnalysis } = require('../scraper/myntra/analysis');
     const { buildMyntraReportWorkbook } = require('../utils/xlsx');
@@ -1482,11 +1521,16 @@ router.post('/amazon/asin-scraper/start', requireScrapeAdmin, async (req, res) =
       force: Boolean(force),
     });
 
+    try {
+      const amazonAsinDb = require('../db/amazonAsinDb');
+      await amazonAsinDb.query(`NOTIFY job_queue_events, '${JSON.stringify({ table: 'amazon_asin_scrape_jobs', id: jobId, status: 'queued' })}'`);
+    } catch (_) {}
     res.status(202).json({
       ok: true,
       jobId,
       count: parsedAsins.length,
-      status: 'running',
+      status: 'queued',
+      message: 'Amazon ASIN scrape queued! Desktop Worker will execute this locally on your PC.',
     });
   } catch (err) {
     const status = err.status || (err.code === 'ALREADY_RUNNING' ? 409 : 500);
@@ -1539,7 +1583,7 @@ router.get('/amazon/asin-scraper/jobs/:id', async (req, res) => {
   }
 });
 
-router.get('/amazon/asin-scraper/jobs/:id/export.xlsx', async (req, res) => {
+router.get('/amazon/asin-scraper/jobs/:id/export.xlsx', requireDownloadAccess, async (req, res) => {
   try {
     const amazonAsinJobManager = require('../jobs/amazonAsinJobManager');
     const { buildAmazonAsinScrapeWorkbook } = require('../utils/xlsx');
@@ -1565,7 +1609,7 @@ router.get('/amazon/asin-scraper/jobs/:id/export.xlsx', async (req, res) => {
   }
 });
 
-router.get('/amazon/asin-scraper/jobs/:id/export.csv', async (req, res) => {
+router.get('/amazon/asin-scraper/jobs/:id/export.csv', requireDownloadAccess, async (req, res) => {
   try {
     const amazonAsinJobManager = require('../jobs/amazonAsinJobManager');
     const jobId = Number(req.params.id);
@@ -1734,7 +1778,7 @@ router.get('/amazon/categories', async (_req, res) => {
   }
 });
 
-router.get('/export/amazon-top50.xlsx', async (req, res) => {
+router.get('/export/amazon-top50.xlsx', requireDownloadAccess, async (req, res) => {
   try {
     const amazonDb = require('../db/amazonDb');
     const { buildAmazonTop50Workbook } = require('../utils/xlsx');
@@ -1796,7 +1840,7 @@ router.get('/export/amazon-top50.xlsx', async (req, res) => {
   }
 });
 
-router.get('/export/amazon-bsr-momentum.xlsx', async (req, res) => {
+router.get('/export/amazon-bsr-momentum.xlsx', requireDownloadAccess, async (req, res) => {
   try {
     const amazonDb = require('../db/amazonDb');
     const { loadDayRows, prevDate } = require('../scraper/amazon/analysis');
@@ -1878,7 +1922,11 @@ router.post('/reviews/start', requireReviewScrapeAccess, async (req, res) => {
       force,
       purgePrevious,
     });
-    res.status(202).json({ jobId, status: 'queued', identifiers });
+    try {
+      const reviewsDb = require('../db/reviewsDb');
+      await reviewsDb.query(`NOTIFY job_queue_events, '${JSON.stringify({ table: 'review_scrape_jobs', id: jobId, status: 'queued' })}'`);
+    } catch (_) {}
+    res.status(202).json({ jobId, status: 'queued', identifiers, message: 'Reviews scrape queued for Desktop Worker!' });
   } catch (err) {
     logger.warn({ err: err.message }, 'reviews start failed');
     res.status(err.status || 500).json({ error: err.message, jobId: err.jobId || null });
@@ -2024,6 +2072,44 @@ router.get('/reviews/snapshots/:marketplace/:identifier', async (req, res) => {
     res.json({ snapshots });
   } catch (err) {
     res.status(500).json({ error: err.message });
+  }
+});
+
+router.get('/desktop-worker/status', async (req, res) => {
+  try {
+    const db = require('../db');
+    const priceDb = require('../db/priceDb');
+    const [offers, prices, recalls, activeListings, amazon, myntra, reviews] = await Promise.all([
+      db.query('SELECT id, status, started_at, finished_at, triggered_by FROM scrape_jobs ORDER BY id DESC LIMIT 1').catch(() => ({ rows: [] })),
+      priceDb.query('SELECT id, status, started_at, finished_at, triggered_by FROM price_scrape_jobs ORDER BY id DESC LIMIT 1').catch(() => ({ rows: [] })),
+      db.query('SELECT id, status, started_at, finished_at, triggered_by FROM recall_scrape_jobs ORDER BY id DESC LIMIT 1').catch(() => ({ rows: [] })),
+      db.query('SELECT id, status, started_at, finished_at, triggered_by FROM active_listing_jobs ORDER BY id DESC LIMIT 1').catch(() => ({ rows: [] })),
+      db.query('SELECT id, status, started_at, finished_at, triggered_by FROM amazon_asin_scrape_jobs ORDER BY id DESC LIMIT 1').catch(() => ({ rows: [] })),
+      db.query('SELECT id, status, started_at, finished_at, triggered_by FROM myntra_scrape_jobs ORDER BY id DESC LIMIT 1').catch(() => ({ rows: [] })),
+      db.query('SELECT id, status, started_at, finished_at, triggered_by FROM review_scrape_jobs ORDER BY id DESC LIMIT 1').catch(() => ({ rows: [] }))
+    ]);
+
+    const anyRunning = [
+      offers.rows[0], prices.rows[0], recalls.rows[0], activeListings.rows[0],
+      amazon.rows[0], myntra.rows[0], reviews.rows[0]
+    ].some((j) => j && j.status === 'running');
+
+    res.json({
+      ok: true,
+      queueActive: true,
+      anyRunning,
+      latestJobs: {
+        offers: offers.rows[0] || null,
+        prices: prices.rows[0] || null,
+        recalls: recalls.rows[0] || null,
+        activeListings: activeListings.rows[0] || null,
+        amazon: amazon.rows[0] || null,
+        myntra: myntra.rows[0] || null,
+        reviews: reviews.rows[0] || null
+      }
+    });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err.message });
   }
 });
 

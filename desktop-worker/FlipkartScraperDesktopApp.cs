@@ -522,7 +522,7 @@ namespace FlipkartScraperDesktop
             lblDb.AutoSize = true;
 
             _txtDbUrl = new TextBox();
-            _txtDbUrl.Text = "postgresql://pawanshukla:Xchange4SQL%24@200.141.1.119:5433/scapingtoo";
+            _txtDbUrl.Text = "postgresql://user:password@host:port/database";
             _txtDbUrl.Size = new Size(650, 25);
             _txtDbUrl.Location = new Point(30, 95);
             _txtDbUrl.BackColor = Color.FromArgb(30, 41, 59);
@@ -672,8 +672,12 @@ namespace FlipkartScraperDesktop
                 psi.RedirectStandardOutput = true;
                 psi.RedirectStandardError = true;
 
-                // Explicit environment variables
-                psi.EnvironmentVariables["DATABASE_URL"] = "postgresql://pawanshukla:Xchange4SQL%24@200.141.1.119:5433/scapingtoo";
+                // Pass environment variables if configured externally
+                string envDbUrl = Environment.GetEnvironmentVariable("DATABASE_URL");
+                if (!string.IsNullOrEmpty(envDbUrl))
+                {
+                    psi.EnvironmentVariables["DATABASE_URL"] = envDbUrl;
+                }
                 psi.EnvironmentVariables["DESKTOP_PORT"] = DefaultPort.ToString();
                 psi.EnvironmentVariables["FLIPKART_EMAIL"] = "seller@local";
                 psi.EnvironmentVariables["FLIPKART_PASSWORD"] = "local";
@@ -1006,7 +1010,7 @@ namespace FlipkartScraperDesktop
             TextBox txtE = new TextBox() { Location = new Point(25, 45), Width = 350, BackColor = Color.FromArgb(30, 41, 59), ForeColor = Color.White, Text = "returnorders@vbexports.co.in" };
 
             Label lblP = new Label() { Text = "Password:", Location = new Point(25, 85), AutoSize = true, ForeColor = Color.White };
-            TextBox txtP = new TextBox() { Location = new Point(25, 110), Width = 350, PasswordChar = '●', BackColor = Color.FromArgb(30, 41, 59), ForeColor = Color.White, Text = "Xchange4SCAPER$" };
+            TextBox txtP = new TextBox() { Location = new Point(25, 110), Width = 350, PasswordChar = '●', BackColor = Color.FromArgb(30, 41, 59), ForeColor = Color.White, Text = "" };
 
             Button btnSubmit = new Button() { Text = "Authenticate & Remember (90 Days)", Location = new Point(25, 160), Width = 350, Height = 36, FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(16, 185, 129), ForeColor = Color.White };
 

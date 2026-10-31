@@ -314,6 +314,13 @@ class PriceWorker extends EventEmitter {
         this.currentJobId = jobRes.rows[0].id;
         this.log('info', `Registered Price Scrape Job #${this.currentJobId} on PostgreSQL.`);
       }
+
+      if (this.shouldAbort) {
+        if (this.currentJobId) {
+          await db.query(`UPDATE price_scrape_jobs SET status = 'cancelled', finished_at = now() WHERE id = $1`, [this.currentJobId]);
+        }
+        return;
+      }
       await this.appendDbLog('info', `Starting price scrape: total=${totalPending}, workers=${workers}, batchSize=${batchSize}`);
 
       // 4. Launch lightweight browser instance

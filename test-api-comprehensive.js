@@ -4,7 +4,7 @@ const http = require('http');
 const { Pool } = require('pg');
 
 const BASE_URL = 'http://127.0.0.1:48291';
-const DB_URL = 'postgresql://pawanshukla:Xchange4SQL%24@200.141.1.119:5433/scapingtoo';
+const DB_URL = 'postgresql://user:password@localhost:5432/flipkart_scraper';
 const pool = new Pool({ connectionString: DB_URL });
 
 function request(method, path, body = null, headers = {}) {

@@ -2,7 +2,7 @@
 
 const { Pool } = require('pg');
 
-const connStr = process.env.DATABASE_URL || 'postgresql://pawanshukla:Xchange4SQL%24@200.141.1.119:5433/scapingtoo';
+const connStr = process.env.DATABASE_URL || 'process.env.DATABASE_URL || 'postgresql://postgres:postgres@localhost:5432/flipkart_scraper'';
 const pool = new Pool({
   connectionString: connStr,
   connectionTimeoutMillis: 10000,

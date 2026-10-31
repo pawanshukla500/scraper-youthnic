@@ -41,6 +41,15 @@ function detectChromePath() {
   return process.env.PUPPETEER_EXECUTABLE_PATH || '/usr/bin/google-chrome-stable';
 }
 
+function resolveScrapeDb(envUrl, fallback) {
+  const u = (envUrl || '').trim();
+  if (!u) return fallback;
+  if (process.platform === 'win32' && (u.includes('127.0.0.1:5432') || u.includes('localhost:5432'))) {
+    return fallback;
+  }
+  return u;
+}
+
 const config = {
   port: Number(process.env.PORT || 8080),
   nodeEnv: process.env.NODE_ENV || 'production',
@@ -58,13 +67,9 @@ const config = {
    * Neon (or any always-on Postgres) for overnight price scrape.
    * When unset, price tables use DATABASE_URL.
    */
-  priceDatabaseUrl: (process.env.PRICE_DATABASE_URL || process.env.NEON_DATABASE_URL || '').trim() || null,
+  priceDatabaseUrl: resolveScrapeDb(process.env.PRICE_DATABASE_URL || process.env.NEON_DATABASE_URL, process.env.DATABASE_URL),
   /** Neon for offer scrape — defaults to same URL as PRICE_DATABASE_URL / DATABASE_URL */
-  offerDatabaseUrl:
-    (process.env.OFFER_DATABASE_URL ||
-      process.env.PRICE_DATABASE_URL ||
-      process.env.NEON_DATABASE_URL ||
-      '').trim() || null,
+  offerDatabaseUrl: resolveScrapeDb(process.env.OFFER_DATABASE_URL || process.env.PRICE_DATABASE_URL || process.env.NEON_DATABASE_URL, process.env.DATABASE_URL),
   flipkartEmail: process.env.FLIPKART_EMAIL,
   flipkartPassword: process.env.FLIPKART_PASSWORD,
   puppeteerExecutablePath: detectChromePath(),

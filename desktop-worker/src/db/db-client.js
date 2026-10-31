@@ -19,7 +19,7 @@ function loadConfig() {
     }
   }
   return {
-    databaseUrl: process.env.DATABASE_URL || 'postgresql://pawanshukla:Xchange4SQL%24@200.141.1.119:5433/scapingtoo'
+    databaseUrl: process.env.DATABASE_URL || 'postgresql://postgres:postgres@localhost:5432/flipkart_scraper'
   };
 }
 

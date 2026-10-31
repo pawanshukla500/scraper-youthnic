@@ -105,6 +105,13 @@ class OfferWorker extends EventEmitter {
         this.log('info', `Registered Scrape Job #${this.currentJobId} on PostgreSQL.`);
       }
 
+      if (this.shouldAbort) {
+        if (this.currentJobId) {
+          await db.query(`UPDATE scrape_jobs SET status = 'cancelled', finished_at = now() WHERE id = $1`, [this.currentJobId]);
+        }
+        return;
+      }
+
       // 2. Prepare Download Directory
       const downloadDir = path.resolve(__dirname, '..', '..', 'data', 'downloads');
       fs.mkdirSync(downloadDir, { recursive: true });
@@ -138,17 +145,41 @@ class OfferWorker extends EventEmitter {
         ],
       });
 
+      if (this.shouldAbort) {
+        if (this.activeBrowser) {
+          try { await this.activeBrowser.close(); } catch (_) {}
+          this.activeBrowser = null;
+        }
+        if (this.currentJobId) {
+          await db.query(`UPDATE scrape_jobs SET status = 'cancelled', finished_at = now() WHERE id = $1`, [this.currentJobId]).catch(() => {});
+        }
+        this.isRunning = false;
+        return;
+      }
+
       const pages = await this.activeBrowser.pages();
       const page = pages[0] || (await this.activeBrowser.newPage());
+
+      // Restore persistent cookies and localStorage from application storage before navigating
+      this.log('info', 'Restoring persistent Flipkart session cookies from application storage...');
+      await browserService.restoreSessionCookies(page, (m) => this.log('info', m));
 
       this.log('info', 'Navigating to Flipkart Seller Hub to verify login...');
       await page.goto('https://seller.flipkart.com', { waitUntil: 'domcontentloaded', timeout: 60000 });
       await sleep(3000);
 
       const loggedIn = await browserService.checkIsLoggedIn(page);
-      if (!loggedIn) {
-        this.log('warn', 'Seller is not logged in. Waiting up to 10 minutes for user to log in...');
+      if (loggedIn) {
+        this.log('info', 'Flipkart Seller session validated and active! Syncing fresh cookies...');
+        await browserService.syncSessionCookies(page, (m) => this.log('info', m));
+      } else {
+        this.log('info', 'Seller session not active. Initiating automatic human-like seller login...');
         this.emit('need_login');
+        try {
+          await browserService.performHumanLogin(page, (msg) => this.log('info', msg));
+        } catch (err) {
+          this.log('warn', `Auto-login attempt note: ${err.message}`);
+        }
         const loginWaitStart = Date.now();
         let authed = false;
         while (Date.now() - loginWaitStart < 600000) {
@@ -161,8 +192,10 @@ class OfferWorker extends EventEmitter {
           await sleep(3000);
         }
         if (!authed) {
-          throw new Error('Login timed out. Please log in to Flipkart Seller Hub first.');
+          throw new Error('Login timed out. Please complete login on Flipkart Seller Hub.');
         }
+        this.log('info', 'Flipkart Seller Hub Login Confirmed! Persisting fresh session cookies...');
+        await browserService.syncSessionCookies(page, (msg) => this.log('info', msg));
       }
 
       this.log('info', 'Seller session active! Syncing session cookies to VPS...');
@@ -440,7 +473,8 @@ class OfferWorker extends EventEmitter {
     } catch (err) {
       this.log('error', `Offer Scraper Fatal Error: ${err.message}`);
       if (this.currentJobId) {
-        await db.query(`UPDATE scrape_jobs SET status = 'failed', error_message = $1, finished_at = now() WHERE id = $2`, [err.message, this.currentJobId]).catch(() => {});
+        const finalStatus = (this.shouldAbort || /aborted|closed by user/i.test(err.message)) ? 'cancelled' : 'failed';
+        await db.query(`UPDATE scrape_jobs SET status = $1, error_message = $2, finished_at = now() WHERE id = $3`, [finalStatus, err.message, this.currentJobId]).catch(() => {});
       }
       this.emit('error', err);
     } finally {
@@ -449,6 +483,7 @@ class OfferWorker extends EventEmitter {
         this.activeBrowser = null;
       }
       this.isRunning = false;
+      this.currentJobId = null;
     }
   }
 }

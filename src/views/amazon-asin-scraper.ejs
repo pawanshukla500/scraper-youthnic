@@ -1,4 +1,9 @@
 <%- include('partials/header') %>
+<%
+  const _activeJob = typeof activeJob !== 'undefined' ? activeJob : null;
+  const _latestJob = typeof latestJob !== 'undefined' ? latestJob : null;
+  const _displayJob = _activeJob || _latestJob;
+%>
 
 <div class="panel">
   <%- include('partials/tabs-amazon', { activeTab: 'asin-scraper' }) %>
@@ -116,24 +121,24 @@
   </div>
 
   <!-- Live Progress & Results Panel -->
-  <div id="live-progress-card" style="<%= (activeJob || latestJob) ? 'display:block;' : 'display:none;' %> background:var(--card-bg, #ffffff); border:1px solid var(--border); border-radius:10px; padding:1.25rem; margin-bottom:1.5rem; box-shadow:0 1px 3px rgba(0,0,0,0.04);">
+  <div id="live-progress-card" style="<%= _displayJob ? 'display:block;' : 'display:none;' %> background:var(--card-bg, #ffffff); border:1px solid var(--border); border-radius:10px; padding:1.25rem; margin-bottom:1.5rem; box-shadow:0 1px 3px rgba(0,0,0,0.04);">
     <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:1rem; margin-bottom:1rem;">
       <div style="display:flex; align-items:center; gap:0.75rem;">
         <h2 style="margin:0; font-size:1.15rem; font-weight:700;">
-          Job #<span id="stat-job-id"><%= (activeJob || latestJob)?.id || '-' %></span>
+          Job #<span id="stat-job-id"><%= _displayJob?.id || '-' %></span>
         </h2>
-        <span id="badge-job-status" class="tag" style="text-transform:uppercase; font-size:0.75rem; font-weight:700; padding:0.25rem 0.6rem; border-radius:4px; <%= (activeJob?.status === 'running') ? 'background:#e0e7ff; color:#3730a3;' : ((activeJob || latestJob)?.status === 'completed') ? 'background:#dcfce7; color:#166534;' : 'background:#fee2e2; color:#991b1b;' %>">
-          <%= (activeJob || latestJob)?.status || 'QUEUED' %>
+        <span id="badge-job-status" class="tag" style="text-transform:uppercase; font-size:0.75rem; font-weight:700; padding:0.25rem 0.6rem; border-radius:4px; <%= (activeJob?.status === 'running') ? 'background:#e0e7ff; color:#3730a3;' : (_displayJob?.status === 'completed') ? 'background:#dcfce7; color:#166534;' : 'background:#fee2e2; color:#991b1b;' %>">
+          <%= _displayJob?.status || 'QUEUED' %>
         </span>
       </div>
 
       <!-- Prominent Download Buttons -->
       <div style="display:flex; align-items:center; gap:0.5rem;">
-        <a id="btn-export-excel" href="/api/amazon/asin-scraper/jobs/<%= (activeJob || latestJob)?.id %>/export.xlsx" class="btn" style="background:#10b981; color:#ffffff; text-decoration:none; font-weight:600; font-size:0.88rem; padding:0.5rem 1rem; border-radius:6px; display:inline-flex; align-items:center; gap:0.4rem; box-shadow:0 1px 2px rgba(16,185,129,0.2);">
+        <a id="btn-export-excel" href="/api/amazon/asin-scraper/jobs/<%= _displayJob?.id %>/export.xlsx" class="btn" style="background:#10b981; color:#ffffff; text-decoration:none; font-weight:600; font-size:0.88rem; padding:0.5rem 1rem; border-radius:6px; display:inline-flex; align-items:center; gap:0.4rem; box-shadow:0 1px 2px rgba(16,185,129,0.2);">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
           Download Excel (.xlsx)
         </a>
-        <a id="btn-export-csv" href="/api/amazon/asin-scraper/jobs/<%= (activeJob || latestJob)?.id %>/export.csv" class="btn ghost" style="text-decoration:none; font-size:0.82rem; padding:0.5rem 0.85rem; border-radius:6px;">
+        <a id="btn-export-csv" href="/api/amazon/asin-scraper/jobs/<%= _displayJob?.id %>/export.csv" class="btn ghost" style="text-decoration:none; font-size:0.82rem; padding:0.5rem 0.85rem; border-radius:6px;">
           CSV
         </a>
         <button type="button" id="btn-toggle-logs" class="btn ghost" style="font-size:0.82rem; padding:0.5rem 0.85rem; border-radius:6px;">
@@ -146,11 +151,11 @@
     <div style="margin-bottom:1.25rem;">
       <div style="display:flex; justify-content:space-between; font-size:0.82rem; margin-bottom:0.35rem;">
         <span id="stat-progress-text" style="font-weight:600;">
-          Progress: <span id="stat-processed"><%= (activeJob || latestJob)?.processed || 0 %></span> / <span id="stat-total"><%= (activeJob || latestJob)?.total || 0 %></span> ASINs
+          Progress: <span id="stat-processed"><%= _displayJob?.processed || 0 %></span> / <span id="stat-total"><%= _displayJob?.total || 0 %></span> ASINs
         </span>
         <span id="stat-percent" style="font-weight:700; color:var(--brand, #2563EB);">
-          <% const pTotal = (activeJob || latestJob)?.total || 0; %>
-          <% const pDone = (activeJob || latestJob)?.processed || 0; %>
+          <% const pTotal = _displayJob?.total || 0; %>
+          <% const pDone = _displayJob?.processed || 0; %>
           <%= pTotal > 0 ? Math.round((pDone / pTotal) * 100) : 0 %>%
         </span>
       </div>
@@ -163,15 +168,15 @@
     <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(140px, 1fr)); gap:0.75rem; margin-bottom:1rem;">
       <div style="background:var(--bg, #f8fafc); border:1px solid var(--border); border-radius:8px; padding:0.75rem 1rem;">
         <div class="muted" style="font-size:0.72rem; text-transform:uppercase; font-weight:700; letter-spacing:0.04em;">Total ASINs</div>
-        <div id="stat-card-total" style="font-size:1.35rem; font-weight:700; margin-top:0.2rem;"><%= (activeJob || latestJob)?.total || 0 %></div>
+        <div id="stat-card-total" style="font-size:1.35rem; font-weight:700; margin-top:0.2rem;"><%= _displayJob?.total || 0 %></div>
       </div>
       <div style="background:var(--bg, #f8fafc); border:1px solid var(--border); border-radius:8px; padding:0.75rem 1rem;">
         <div class="muted" style="font-size:0.72rem; text-transform:uppercase; font-weight:700; letter-spacing:0.04em; color:#166534;">Scraped OK</div>
-        <div id="stat-card-ok" style="font-size:1.35rem; font-weight:700; color:#10b981; margin-top:0.2rem;"><%= (activeJob || latestJob)?.ok_count || 0 %></div>
+        <div id="stat-card-ok" style="font-size:1.35rem; font-weight:700; color:#10b981; margin-top:0.2rem;"><%= _displayJob?.ok_count || 0 %></div>
       </div>
       <div style="background:var(--bg, #f8fafc); border:1px solid var(--border); border-radius:8px; padding:0.75rem 1rem;">
         <div class="muted" style="font-size:0.72rem; text-transform:uppercase; font-weight:700; letter-spacing:0.04em; color:#991b1b;">Failed</div>
-        <div id="stat-card-fail" style="font-size:1.35rem; font-weight:700; color:#ef4444; margin-top:0.2rem;"><%= (activeJob || latestJob)?.fail_count || 0 %></div>
+        <div id="stat-card-fail" style="font-size:1.35rem; font-weight:700; color:#ef4444; margin-top:0.2rem;"><%= _displayJob?.fail_count || 0 %></div>
       </div>
       <div style="background:var(--bg, #f8fafc); border:1px solid var(--border); border-radius:8px; padding:0.75rem 1rem;">
         <div class="muted" style="font-size:0.72rem; text-transform:uppercase; font-weight:700; letter-spacing:0.04em;">In Stock</div>
@@ -407,7 +412,7 @@
   var statusFilter = document.getElementById('table-status-filter');
   var countVisibleItems = document.getElementById('count-visible-items');
 
-  var currentJobId = <%= (activeJob?.id || latestJob?.id || 'null') %>;
+  var currentJobId = <%= (_displayJob?.id || 'null') %>;
   var isJobRunning = <%= (activeJob && activeJob.status === 'running') ? 'true' : 'false' %>;
   var pollTimer = null;
   var lastLogId = 0;

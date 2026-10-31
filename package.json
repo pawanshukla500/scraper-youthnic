@@ -10,6 +10,8 @@
     "test:admin-ui": "node scripts/test-admin-views.js",
     "test:recall": "node scripts/test-recall-files.js",
     "start": "node src/index.js",
+    "local": "run.bat",
+    "local:stop": "stop.bat",
     "dev": "node --watch src/index.js",
     "local:vps": "powershell -ExecutionPolicy Bypass -File scripts/start-local-vps.ps1",
     "migrate": "node scripts/run-migration.js",

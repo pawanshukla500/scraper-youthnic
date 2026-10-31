@@ -99,6 +99,8 @@
   </div>
 </section>
 
+<%- include('partials/worker-status') %>
+
 <!-- Visual Analytics Grid: Donut Breakdown + 7-Day Velocity Area Chart -->
 <section class="dash-analytics-grid">
   <!-- Chart 1: Offer Status Donut Breakdown -->
@@ -155,6 +157,165 @@
       <span>Last 7 calendar days snapshot</span>
       <span>PostgreSQL Timeseries Engine</span>
     </div>
+  </div>
+</section>
+
+
+<!-- Desktop Worker & Local PC Compute Center -->
+<section class="panel" style="margin-bottom:1.25rem;border:2px solid #0D9488;background:linear-gradient(180deg, #F0FDFA 0%, var(--panel, #ffffff) 100%);border-radius:14px;box-shadow:0 4px 15px rgba(13,148,136,0.08);padding:1.25rem 1.4rem;">
+  <div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:1rem;margin-bottom:1.1rem;">
+    <div style="display:flex;align-items:center;gap:0.85rem;">
+      <div style="background:#0D9488;color:#fff;width:46px;height:46px;border-radius:12px;display:flex;align-items:center;justify-content:center;font-size:1.45rem;box-shadow:0 2px 8px rgba(13,148,136,0.35);">
+        💻
+      </div>
+      <div>
+        <div style="display:flex;align-items:center;gap:0.6rem;flex-wrap:wrap;">
+          <h2 style="margin:0;font-size:1.2rem;font-weight:700;color:#134E4A;">Desktop Worker &amp; Local PC Compute Hub</h2>
+          <span class="badge" id="hub-worker-badge" style="font-size:0.75rem;background:#ccfbf1;color:#0f766e;border:1px solid #99f6e4;padding:0.25rem 0.65rem;display:inline-flex;align-items:center;gap:0.35rem;">
+            <span style="width:7px;height:7px;border-radius:50%;background:#10b981;display:inline-block;"></span>
+            Checking Local PC...
+          </span>
+        </div>
+        <p class="muted" style="margin:0.25rem 0 0;font-size:0.86rem;color:#475569;">
+          Trigger browser automation directly from this Web Dashboard. Jobs are claimed in real-time via PostgreSQL (<code>job_queue_events</code>) and executed locally on your PC by <code>run.bat</code>, using your local Chrome/Edge compute without VPS IP restrictions.
+        </p>
+      </div>
+    </div>
+    <div style="display:flex;align-items:center;gap:0.5rem;">
+      <button type="button" class="btn ghost" id="btn-hub-refresh-status" style="font-size:0.82rem;padding:0.35rem 0.75rem;">
+        🔄 Refresh Status
+      </button>
+    </div>
+  </div>
+
+  <!-- Live Feedback Alert Banner -->
+  <div id="hub-feedback-banner" style="display:none;background:#0F172A;color:#F8FAFC;padding:0.85rem 1.1rem;border-radius:10px;font-size:0.86rem;margin-bottom:1rem;border-left:4px solid #10B981;">
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.75rem;">
+      <div id="hub-feedback-msg" style="display:flex;align-items:center;gap:0.5rem;">
+        <span>🚀</span>
+        <span>Scraping job queued for Desktop Worker...</span>
+      </div>
+      <a id="hub-feedback-link" href="#" class="btn" style="background:#0D9488;color:#fff;padding:0.35rem 0.85rem;font-size:0.8rem;border-radius:6px;text-decoration:none;font-weight:600;">
+        Open Live Console &rarr;
+      </a>
+    </div>
+  </div>
+
+  <!-- 7 One-Click Scraper Triggers -->
+  <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(230px, 1fr));gap:0.85rem;">
+    
+    <!-- Flipkart Offers -->
+    <div style="background:#fff;border:1px solid #ccfbf1;border-radius:10px;padding:0.95rem;box-shadow:0 1px 3px rgba(0,0,0,0.03);display:flex;flex-direction:column;justify-content:space-between;">
+      <div>
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <strong style="font-size:0.92rem;color:#0f766e;">Flipkart Offers</strong>
+          <span style="font-size:1.1rem;">🏷️</span>
+        </div>
+        <p class="muted" style="font-size:0.78rem;margin:0.3rem 0 0.85rem;color:#64748b;">
+          Promotions, ongoing discount tiers &amp; eligible SKU catalog.
+        </p>
+      </div>
+      <button type="button" class="btn hub-run-btn" data-type="offers" style="width:100%;background:#0F766E;color:#fff;font-weight:600;font-size:0.82rem;padding:0.45rem;border-radius:6px;cursor:pointer;border:none;">
+        ⚡ Run Offers Scrape
+      </button>
+    </div>
+
+    <!-- Flipkart Prices -->
+    <div style="background:#fff;border:1px solid #bfdbfe;border-radius:10px;padding:0.95rem;box-shadow:0 1px 3px rgba(0,0,0,0.03);display:flex;flex-direction:column;justify-content:space-between;">
+      <div>
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <strong style="font-size:0.92rem;color:#1e40af;">Selling Prices</strong>
+          <span style="font-size:1.1rem;">💰</span>
+        </div>
+        <p class="muted" style="font-size:0.78rem;margin:0.3rem 0 0.85rem;color:#64748b;">
+          Consumer selling price daily scrape (4 concurrent workers).
+        </p>
+      </div>
+      <button type="button" class="btn hub-run-btn" data-type="prices" style="width:100%;background:#2563EB;color:#fff;font-weight:600;font-size:0.82rem;padding:0.45rem;border-radius:6px;cursor:pointer;border:none;">
+        ⚡ Run Price Scrape
+      </button>
+    </div>
+
+    <!-- Active Listings -->
+    <div style="background:#fff;border:1px solid #fde68a;border-radius:10px;padding:0.95rem;box-shadow:0 1px 3px rgba(0,0,0,0.03);display:flex;flex-direction:column;justify-content:space-between;">
+      <div>
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <strong style="font-size:0.92rem;color:#92400e;">Active Listings</strong>
+          <span style="font-size:1.1rem;">📦</span>
+        </div>
+        <p class="muted" style="font-size:0.78rem;margin:0.3rem 0 0.85rem;color:#64748b;">
+          Seller Hub active catalog, system stock &amp; bank settlement.
+        </p>
+      </div>
+      <button type="button" class="btn hub-run-btn" data-type="active-listings" style="width:100%;background:#D97706;color:#fff;font-weight:600;font-size:0.82rem;padding:0.45rem;border-radius:6px;cursor:pointer;border:none;">
+        ⚡ Run Active Listings
+      </button>
+    </div>
+
+    <!-- FBF Recalls -->
+    <div style="background:#fff;border:1px solid #a7f3d0;border-radius:10px;padding:0.95rem;box-shadow:0 1px 3px rgba(0,0,0,0.03);display:flex;flex-direction:column;justify-content:space-between;">
+      <div>
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <strong style="font-size:0.92rem;color:#065f46;">FBF Recalls</strong>
+          <span style="font-size:1.1rem;">🔄</span>
+        </div>
+        <p class="muted" style="font-size:0.78rem;margin:0.3rem 0 0.85rem;color:#64748b;">
+          Recall files download &amp; automated Google Sheet sync.
+        </p>
+      </div>
+      <button type="button" class="btn hub-run-btn" data-type="recalls" style="width:100%;background:#059669;color:#fff;font-weight:600;font-size:0.82rem;padding:0.45rem;border-radius:6px;cursor:pointer;border:none;">
+        ⚡ Run FBF Recalls
+      </button>
+    </div>
+
+    <!-- Amazon ASINs -->
+    <div style="background:#fff;border:1px solid #c7d2fe;border-radius:10px;padding:0.95rem;box-shadow:0 1px 3px rgba(0,0,0,0.03);display:flex;flex-direction:column;justify-content:space-between;">
+      <div>
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <strong style="font-size:0.92rem;color:#3730a3;">Amazon ASIN Scraper</strong>
+          <span style="font-size:1.1rem;">🛒</span>
+        </div>
+        <p class="muted" style="font-size:0.78rem;margin:0.3rem 0 0.85rem;color:#64748b;">
+          Batch ASIN extractor, buybox winner &amp; rating tracking.
+        </p>
+      </div>
+      <a href="/amazon/asin-scraper" class="btn" style="width:100%;background:#4F46E5;color:#fff;font-weight:600;font-size:0.82rem;padding:0.45rem;border-radius:6px;cursor:pointer;border:none;text-align:center;text-decoration:none;box-sizing:border-box;">
+        ⚡ Open ASIN Scraper
+      </a>
+    </div>
+
+    <!-- Myntra Catalog -->
+    <div style="background:#fff;border:1px solid #fbcfe8;border-radius:10px;padding:0.95rem;box-shadow:0 1px 3px rgba(0,0,0,0.03);display:flex;flex-direction:column;justify-content:space-between;">
+      <div>
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <strong style="font-size:0.92rem;color:#9d174d;">Myntra Catalog</strong>
+          <span style="font-size:1.1rem;">👗</span>
+        </div>
+        <p class="muted" style="font-size:0.78rem;margin:0.3rem 0 0.85rem;color:#64748b;">
+          Top-10 pages category popularity &amp; weekly report.
+        </p>
+      </div>
+      <button type="button" class="btn hub-run-btn" data-type="myntra" style="width:100%;background:#DB2777;color:#fff;font-weight:600;font-size:0.82rem;padding:0.45rem;border-radius:6px;cursor:pointer;border:none;">
+        ⚡ Run Myntra Scrape
+      </button>
+    </div>
+
+    <!-- Reviews Intel -->
+    <div style="background:#fff;border:1px solid #e9d5ff;border-radius:10px;padding:0.95rem;box-shadow:0 1px 3px rgba(0,0,0,0.03);display:flex;flex-direction:column;justify-content:space-between;">
+      <div>
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <strong style="font-size:0.92rem;color:#6b21a8;">Reviews Intel</strong>
+          <span style="font-size:1.1rem;">⭐</span>
+        </div>
+        <p class="muted" style="font-size:0.78rem;margin:0.3rem 0 0.85rem;color:#64748b;">
+          Flipkart &amp; Amazon day-wise reviews &amp; sentiment.
+        </p>
+      </div>
+      <a href="/reviews" class="btn" style="width:100%;background:#7C3AED;color:#fff;font-weight:600;font-size:0.82rem;padding:0.45rem;border-radius:6px;cursor:pointer;border:none;text-align:center;text-decoration:none;box-sizing:border-box;">
+        ⚡ Open Reviews Intel
+      </a>
+    </div>
+
   </div>
 </section>
 
@@ -531,6 +692,105 @@
       });
     }
   }
+
+
+  // Local PC Compute Hub Controller
+  (function initComputeHub() {
+    var badge = document.getElementById('hub-worker-badge');
+    var refreshBtn = document.getElementById('btn-hub-refresh-status');
+    var banner = document.getElementById('hub-feedback-banner');
+    var msg = document.getElementById('hub-feedback-msg');
+    var link = document.getElementById('hub-feedback-link');
+
+    async function checkStatus() {
+      if (!badge) return;
+      try {
+        var localRes = await fetch('http://127.0.0.1:48291/api/status', { signal: AbortSignal.timeout(1200) });
+        if (localRes.ok) {
+          var d = await localRes.json();
+          badge.className = 'badge ok';
+          badge.innerHTML = '<span style="width:7px;height:7px;border-radius:50%;background:#10b981;display:inline-block;"></span> 🟢 Local PC Worker Online (Port 48291)';
+          return;
+        }
+      } catch (_) {}
+
+      try {
+        var serverRes = await fetch('/api/desktop-worker/status');
+        var data = await serverRes.json();
+        if (data.ok) {
+          badge.className = 'badge info';
+          badge.innerHTML = '<span style="width:7px;height:7px;border-radius:50%;background:#0284c7;display:inline-block;"></span> ⚡ Queue Active · Waiting for run.bat';
+        }
+      } catch (e) {
+        badge.className = 'badge muted';
+        badge.textContent = 'PostgreSQL Event Queue';
+      }
+    }
+
+    if (refreshBtn) refreshBtn.addEventListener('click', checkStatus);
+    checkStatus();
+
+    document.querySelectorAll('.hub-run-btn').forEach(function(b) {
+      b.addEventListener('click', async function() {
+        var type = b.getAttribute('data-type');
+        var origText = b.innerHTML;
+        b.disabled = true;
+        b.textContent = 'Submitting...';
+
+        if (banner) {
+          banner.style.display = 'block';
+          msg.innerHTML = '<span>⏳</span> <span>Submitting ' + type + ' scrape job to Desktop Worker queue...</span>';
+        }
+
+        try {
+          var url = '/api/scrape';
+          var body = { triggeredBy: 'dashboard-hub' };
+          var targetView = '/offers/live';
+
+          if (type === 'offers') {
+            url = '/api/scrape';
+            targetView = '/offers/live';
+          } else if (type === 'prices') {
+            url = '/api/price-scrape';
+            targetView = '/prices/live';
+          } else if (type === 'active-listings') {
+            url = '/api/listings-active/start';
+            targetView = '/listings/active';
+          } else if (type === 'recalls') {
+            url = '/api/recall-scrape';
+            targetView = '/recalls';
+          } else if (type === 'myntra') {
+            url = '/api/myntra/scrape';
+            body = { categoryIds: ['kurta-set'], force: true };
+            targetView = '/myntra/scrape';
+          }
+
+          var res = await fetch(url, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body)
+          });
+          var data = await res.json();
+
+          if (res.ok && (data.jobId || data.ok)) {
+            var jobId = data.jobId || '';
+            msg.innerHTML = '<span>🎉</span> <span><strong>Job #' + jobId + ' Triggered!</strong> Desktop Worker on your local PC claimed this job and is now running locally.</span>';
+            link.href = targetView;
+            link.style.display = 'inline-block';
+            b.textContent = '✅ Triggered!';
+          } else {
+            msg.innerHTML = '<span>⚠️</span> <span>Error: ' + (data.error || 'Failed to queue job') + '</span>';
+            b.innerHTML = origText;
+            b.disabled = false;
+          }
+        } catch (err) {
+          msg.innerHTML = '<span>❌</span> <span>Network error: ' + err.message + '</span>';
+          b.innerHTML = origText;
+          b.disabled = false;
+        }
+      });
+    });
+  })();
 
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', initCharts);

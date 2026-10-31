@@ -752,6 +752,27 @@
     .badge.error, .badge.unavailable { background: #FEE2E2; color: var(--err); }
     .badge.ok { background: #DCFCE7; color: var(--ok); }
 
+    .worker-strip {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+      gap: 0.75rem;
+    }
+    .worker-card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 0.85rem 0.95rem;
+      box-shadow: var(--shadow);
+    }
+    .pulse-dot {
+      width: 7px; height: 7px; border-radius: 50%;
+      background: currentColor; display: inline-block;
+      animation: pulseAnimation 1.6s ease-in-out infinite;
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .pulse-dot { animation: none; }
+    }
+
     .stats {
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
@@ -1764,6 +1785,11 @@
       <span>System Live</span>
     </div>
 
+        <!-- Desktop Worker Quick Trigger Button -->
+    <button type="button" class="btn" id="btn-topbar-quick-scrape" style="background:#0F766E;color:#fff;font-size:0.82rem;font-weight:600;padding:0.35rem 0.85rem;border-radius:20px;display:inline-flex;align-items:center;gap:0.4rem;border:none;cursor:pointer;box-shadow:0 1px 3px rgba(15,118,110,0.25);margin-right:0.4rem;" title="Open Desktop Worker & Local PC Scraper Launcher">
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon></svg>
+      <span>⚡ Run Scraper (Local PC)</span>
+    </button>
     <button type="button" class="btn ghost theme-toggle" id="btn-theme-toggle" aria-label="Toggle theme" style="padding:0.35rem; margin-right:0.2rem; border-radius:50%; width: 34px; height: 34px; display: inline-flex; align-items: center; justify-content: center; line-height: 1;">
       <span class="ico-sun" style="display:none;">
         <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -1807,4 +1833,293 @@
     </form>
   </header>
 <% } %>
+
+  <!-- Modal: Desktop Worker & Local PC Scraper Launcher -->
+  <div id="quick-scrape-modal" style="display:none;position:fixed;top:0;left:0;right:0;bottom:0;background:rgba(15,23,42,0.65);backdrop-filter:blur(4px);z-index:99999;align-items:center;justify-content:center;padding:1rem;">
+    <div style="background:var(--panel, #fff);border:1px solid var(--border, #e2e8f0);border-radius:16px;max-width:760px;width:100%;max-height:90vh;overflow-y:auto;box-shadow:0 20px 40px rgba(0,0,0,0.2);padding:1.5rem;position:relative;">
+      
+      <!-- Modal Header -->
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;border-bottom:1px solid var(--border, #e2e8f0);padding-bottom:1rem;margin-bottom:1.25rem;">
+        <div style="display:flex;align-items:center;gap:0.75rem;">
+          <div style="background:#0F766E;color:#fff;width:40px;height:40px;border-radius:10px;display:flex;align-items:center;justify-content:center;font-size:1.3rem;">💻</div>
+          <div>
+            <h3 style="margin:0;font-size:1.2rem;font-weight:700;color:var(--text, #0f172a);">Run Scraper via Desktop Worker</h3>
+            <p class="muted" style="margin:0.2rem 0 0;font-size:0.83rem;color:var(--muted, #64748b);">
+              Executes locally on your PC (port 48291) using local Chrome/Edge compute &amp; IP.
+            </p>
+          </div>
+        </div>
+        <button type="button" id="btn-close-scrape-modal" style="background:transparent;border:none;font-size:1.4rem;cursor:pointer;color:var(--muted, #64748b);padding:0.2rem 0.5rem;border-radius:6px;">✕</button>
+      </div>
+
+      <!-- Live Worker Status Banner -->
+      <div id="modal-worker-status-banner" style="background:var(--accent-soft, #f0fdfa);border:1px solid #ccfbf1;padding:0.75rem 1rem;border-radius:8px;display:flex;justify-content:space-between;align-items:center;margin-bottom:1.25rem;font-size:0.85rem;">
+        <div style="display:flex;align-items:center;gap:0.5rem;">
+          <span style="width:9px;height:9px;border-radius:50%;background:#10b981;display:inline-block;box-shadow:0 0 0 3px rgba(16,185,129,0.2);"></span>
+          <strong style="color:#0f766e;">Desktop Worker Bridge:</strong>
+          <span id="modal-worker-status-text" style="color:#334155;">Connecting to local queue...</span>
+        </div>
+        <span class="mono" style="font-size:0.78rem;color:#0f766e;font-weight:600;">Queue: SKIP LOCKED</span>
+      </div>
+
+      <!-- Scraper Action Grid -->
+      <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(320px, 1fr));gap:0.85rem;margin-bottom:1.25rem;">
+        
+        <!-- 1. Flipkart Offers -->
+        <div style="border:1px solid var(--border, #e2e8f0);border-radius:10px;padding:0.9rem;background:var(--bg, #f8fafc);display:flex;flex-direction:column;justify-content:space-between;">
+          <div>
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.25rem;">
+              <strong style="font-size:0.92rem;">Flipkart Seller Hub Offers</strong>
+              <span class="badge" style="font-size:0.72rem;background:#ccfbf1;color:#0f766e;">Promotions</span>
+            </div>
+            <p class="muted" style="margin:0 0 0.75rem;font-size:0.8rem;color:#64748b;">
+              Syncs ongoing opted-in campaign cards, CSVs, and SKU eligibility catalog.
+            </p>
+          </div>
+          <div style="display:flex;gap:0.4rem;">
+            <button type="button" class="btn btn-quick-run" data-action="offers" style="flex:1;background:#0F766E;color:#fff;font-size:0.82rem;padding:0.45rem;border-radius:6px;cursor:pointer;font-weight:600;">
+              ⚡ Run Offers Scrape
+            </button>
+            <a href="/offers/live" class="btn ghost" style="font-size:0.78rem;padding:0.45rem 0.65rem;border-radius:6px;text-decoration:none;">View</a>
+          </div>
+        </div>
+
+        <!-- 2. Flipkart Selling Prices -->
+        <div style="border:1px solid var(--border, #e2e8f0);border-radius:10px;padding:0.9rem;background:var(--bg, #f8fafc);display:flex;flex-direction:column;justify-content:space-between;">
+          <div>
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.25rem;">
+              <strong style="font-size:0.92rem;">Flipkart Customer Selling Prices</strong>
+              <span class="badge" style="font-size:0.72rem;background:#dbeafe;color:#1e40af;">4 Workers</span>
+            </div>
+            <p class="muted" style="margin:0 0 0.75rem;font-size:0.8rem;color:#64748b;">
+              Scrapes consumer buying prices for unique listings across catalog.
+            </p>
+          </div>
+          <div style="display:flex;gap:0.4rem;">
+            <button type="button" class="btn btn-quick-run" data-action="prices" style="flex:1;background:#2563EB;color:#fff;font-size:0.82rem;padding:0.45rem;border-radius:6px;cursor:pointer;font-weight:600;">
+              ⚡ Run Price Scrape
+            </button>
+            <a href="/prices/live" class="btn ghost" style="font-size:0.78rem;padding:0.45rem 0.65rem;border-radius:6px;text-decoration:none;">View</a>
+          </div>
+        </div>
+
+        <!-- 3. Flipkart Active Listings -->
+        <div style="border:1px solid var(--border, #e2e8f0);border-radius:10px;padding:0.9rem;background:var(--bg, #f8fafc);display:flex;flex-direction:column;justify-content:space-between;">
+          <div>
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.25rem;">
+              <strong style="font-size:0.92rem;">Flipkart Active Listings</strong>
+              <span class="badge" style="font-size:0.72rem;background:#fef3c7;color:#92400e;">Stock &amp; Settlement</span>
+            </div>
+            <p class="muted" style="margin:0 0 0.75rem;font-size:0.8rem;color:#64748b;">
+              Downloads seller active listings, tracking system stock count and bank settlements.
+            </p>
+          </div>
+          <div style="display:flex;gap:0.4rem;">
+            <button type="button" class="btn btn-quick-run" data-action="active-listings" style="flex:1;background:#D97706;color:#fff;font-size:0.82rem;padding:0.45rem;border-radius:6px;cursor:pointer;font-weight:600;">
+              ⚡ Run Active Listings
+            </button>
+            <a href="/listings/active" class="btn ghost" style="font-size:0.78rem;padding:0.45rem 0.65rem;border-radius:6px;text-decoration:none;">View</a>
+          </div>
+        </div>
+
+        <!-- 4. FBF Recalls -->
+        <div style="border:1px solid var(--border, #e2e8f0);border-radius:10px;padding:0.9rem;background:var(--bg, #f8fafc);display:flex;flex-direction:column;justify-content:space-between;">
+          <div>
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.25rem;">
+              <strong style="font-size:0.92rem;">Flipkart FBF Recalls</strong>
+              <span class="badge" style="font-size:0.72rem;background:#ecfdf5;color:#047857;">Sheets Sync</span>
+            </div>
+            <p class="muted" style="margin:0 0 0.75rem;font-size:0.8rem;color:#64748b;">
+              Downloads completed recall files and syncs line items to Google Sheets.
+            </p>
+          </div>
+          <div style="display:flex;gap:0.4rem;">
+            <button type="button" class="btn btn-quick-run" data-action="recalls" style="flex:1;background:#059669;color:#fff;font-size:0.82rem;padding:0.45rem;border-radius:6px;cursor:pointer;font-weight:600;">
+              ⚡ Run FBF Recall Scrape
+            </button>
+            <a href="/recalls" class="btn ghost" style="font-size:0.78rem;padding:0.45rem 0.65rem;border-radius:6px;text-decoration:none;">View</a>
+          </div>
+        </div>
+
+        <!-- 5. Amazon ASIN Scraper -->
+        <div style="border:1px solid var(--border, #e2e8f0);border-radius:10px;padding:0.9rem;background:var(--bg, #f8fafc);display:flex;flex-direction:column;justify-content:space-between;">
+          <div>
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.25rem;">
+              <strong style="font-size:0.92rem;">Amazon ASIN Scraper</strong>
+              <span class="badge" style="font-size:0.72rem;background:#e0e7ff;color:#3730a3;">Multi-worker</span>
+            </div>
+            <p class="muted" style="margin:0 0 0.75rem;font-size:0.8rem;color:#64748b;">
+              Scrapes title, price, buybox, seller, ratings, and stock status for ASINs.
+            </p>
+          </div>
+          <div style="display:flex;gap:0.4rem;">
+            <a href="/amazon/asin-scraper" class="btn" style="flex:1;background:#4F46E5;color:#fff;font-size:0.82rem;padding:0.45rem;border-radius:6px;cursor:pointer;font-weight:600;text-align:center;text-decoration:none;">
+              ⚡ Open ASIN Scraper
+            </a>
+          </div>
+        </div>
+
+        <!-- 6. Myntra Scraper -->
+        <div style="border:1px solid var(--border, #e2e8f0);border-radius:10px;padding:0.9rem;background:var(--bg, #f8fafc);display:flex;flex-direction:column;justify-content:space-between;">
+          <div>
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.25rem;">
+              <strong style="font-size:0.92rem;">Myntra Catalog Scrape</strong>
+              <span class="badge" style="font-size:0.72rem;background:#fce7f3;color:#9d174d;">Category Rank</span>
+            </div>
+            <p class="muted" style="margin:0 0 0.75rem;font-size:0.8rem;color:#64748b;">
+              Top-10 pages popularity rank, product metadata, and weekly email analytics.
+            </p>
+          </div>
+          <div style="display:flex;gap:0.4rem;">
+            <button type="button" class="btn btn-quick-run" data-action="myntra" style="flex:1;background:#DB2777;color:#fff;font-size:0.82rem;padding:0.45rem;border-radius:6px;cursor:pointer;font-weight:600;">
+              ⚡ Run Myntra Scrape
+            </button>
+            <a href="/myntra/scrape" class="btn ghost" style="font-size:0.78rem;padding:0.45rem 0.65rem;border-radius:6px;text-decoration:none;">View</a>
+          </div>
+        </div>
+
+        <!-- 7. Reviews & Ratings -->
+        <div style="border:1px solid var(--border, #e2e8f0);border-radius:10px;padding:0.9rem;background:var(--bg, #f8fafc);display:flex;flex-direction:column;justify-content:space-between;">
+          <div>
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.25rem;">
+              <strong style="font-size:0.92rem;">Reviews &amp; Sentiment Intel</strong>
+              <span class="badge" style="font-size:0.72rem;background:#f3e8ff;color:#6b21a8;">Public</span>
+            </div>
+            <p class="muted" style="margin:0 0 0.75rem;font-size:0.8rem;color:#64748b;">
+              Amazon &amp; Flipkart customer review extraction, 5★-1★ distribution &amp; velocity.
+            </p>
+          </div>
+          <div style="display:flex;gap:0.4rem;">
+            <a href="/reviews" class="btn" style="flex:1;background:#7C3AED;color:#fff;font-size:0.82rem;padding:0.45rem;border-radius:6px;cursor:pointer;font-weight:600;text-align:center;text-decoration:none;">
+              ⚡ Open Reviews Scraper
+            </a>
+          </div>
+        </div>
+
+      </div>
+
+      <!-- Action Feedback Area -->
+      <div id="modal-feedback-box" style="display:none;background:#1e293b;color:#f8fafc;padding:0.85rem 1rem;border-radius:8px;font-size:0.85rem;margin-bottom:0.5rem;">
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <div id="modal-feedback-text">Executing scrape on Desktop Worker...</div>
+          <a id="modal-feedback-link" href="#" class="btn" style="background:#0F766E;color:#fff;padding:0.3rem 0.65rem;font-size:0.78rem;border-radius:4px;text-decoration:none;">View Live Progress &rarr;</a>
+        </div>
+      </div>
+
+    </div>
+  </div>
+
+  <script>
+  (function() {
+    var modal = document.getElementById('quick-scrape-modal');
+    var openBtn = document.getElementById('btn-topbar-quick-scrape');
+    var closeBtn = document.getElementById('btn-close-scrape-modal');
+    var statusText = document.getElementById('modal-worker-status-text');
+    var feedbackBox = document.getElementById('modal-feedback-box');
+    var feedbackText = document.getElementById('modal-feedback-text');
+    var feedbackLink = document.getElementById('modal-feedback-link');
+
+    if (openBtn && modal) {
+      openBtn.addEventListener('click', function() {
+        modal.style.display = 'flex';
+        checkWorkerStatus();
+      });
+    }
+
+    if (closeBtn && modal) {
+      closeBtn.addEventListener('click', function() {
+        modal.style.display = 'none';
+      });
+    }
+
+    if (modal) {
+      modal.addEventListener('click', function(e) {
+        if (e.target === modal) modal.style.display = 'none';
+      });
+    }
+
+    async function checkWorkerStatus() {
+      if (!statusText) return;
+      try {
+        var localRes = await fetch('http://127.0.0.1:48291/api/status', { signal: AbortSignal.timeout(1200) });
+        if (localRes.ok) {
+          statusText.innerHTML = '<span style="color:#059669;font-weight:700;">🟢 Desktop App Online (Port 48291)</span> — ready for local Chrome compute!';
+          return;
+        }
+      } catch (_) {}
+
+      try {
+        var serverRes = await fetch('/api/desktop-worker/status');
+        var data = await serverRes.json();
+        if (data.ok) {
+          statusText.innerHTML = '<span style="color:#0d9488;font-weight:600;">⚡ Cloud Queue Active</span> — Local Desktop Worker will claim instantly via <code>run.bat</code>.';
+        }
+      } catch (err) {
+        statusText.textContent = 'PostgreSQL event queue ready.';
+      }
+    }
+
+    document.querySelectorAll('.btn-quick-run').forEach(function(btn) {
+      btn.addEventListener('click', async function() {
+        var action = btn.getAttribute('data-action');
+        var origText = btn.innerHTML;
+        btn.disabled = true;
+        btn.textContent = 'Submitting...';
+
+        if (feedbackBox) {
+          feedbackBox.style.display = 'block';
+          feedbackText.textContent = 'Submitting ' + action + ' scrape job to Desktop Worker queue...';
+        }
+
+        try {
+          var url = '/api/scrape';
+          var body = { triggeredBy: 'ui-quick-modal' };
+          var targetView = '/offers/live';
+
+          if (action === 'offers') {
+            url = '/api/scrape';
+            targetView = '/offers/live';
+          } else if (action === 'prices') {
+            url = '/api/price-scrape';
+            targetView = '/prices/live';
+          } else if (action === 'active-listings') {
+            url = '/api/listings-active/start';
+            targetView = '/listings/active';
+          } else if (action === 'recalls') {
+            url = '/api/recall-scrape';
+            targetView = '/recalls';
+          } else if (action === 'myntra') {
+            url = '/api/myntra/scrape';
+            body = { categoryIds: ['kurta-set'], force: true };
+            targetView = '/myntra/scrape';
+          }
+
+          var res = await fetch(url, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body)
+          });
+          var data = await res.json();
+
+          if (res.ok && (data.jobId || data.ok)) {
+            var jobId = data.jobId || '';
+            feedbackText.innerHTML = '🎉 <strong>Job #' + jobId + ' Triggered!</strong> Desktop Worker claimed this job and is now running locally on your PC.';
+            feedbackLink.href = targetView;
+            feedbackLink.style.display = 'inline-block';
+            btn.textContent = '✅ Triggered!';
+          } else {
+            feedbackText.textContent = 'Error: ' + (data.error || 'Failed to queue job');
+            btn.innerHTML = origText;
+            btn.disabled = false;
+          }
+        } catch (err) {
+          feedbackText.textContent = 'Network error: ' + err.message;
+          btn.innerHTML = origText;
+          btn.disabled = false;
+        }
+      });
+    });
+  })();
+  </script>
+
   <div class="main">

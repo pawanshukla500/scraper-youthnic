@@ -1,0 +1,34 @@
+<%
+// Worker status strip: one card per scraping family.
+// Expects `workerStatus`: [{ name, state, detail, lastRun, duration }]
+// state: 'running' | 'scheduled' | 'paused' | 'failed' | 'idle' | 'offline'
+const workers = typeof workerStatus !== 'undefined' && Array.isArray(workerStatus) ? workerStatus : [];
+const stateBadge = { running: 'running', scheduled: 'queued', paused: 'awaiting_otp', failed: 'failed', idle: 'ok', offline: 'cancelled' };
+const stateLabel = { running: 'Running', scheduled: 'Scheduled', paused: 'Paused', failed: 'Failed', idle: 'Completed', offline: 'Offline' };
+%>
+<section class="panel" aria-label="Worker status">
+  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem;margin-bottom:0.85rem">
+    <h2 style="margin:0;font-size:1.05rem">Worker status</h2>
+    <a href="/monitor/activity" class="btn ghost" style="font-size:0.8rem">Execution history</a>
+  </div>
+  <% if (!workers.length) { %>
+    <p class="muted" style="margin:0">No worker activity recorded yet.</p>
+  <% } %>
+  <div class="worker-strip">
+    <% workers.forEach(function(w) { %>
+      <div class="worker-card">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem">
+          <strong style="font-size:0.85rem"><%= w.name %></strong>
+          <span class="badge <%= stateBadge[w.state] || 'cancelled' %>">
+            <% if (w.state === 'running') { %><span class="pulse-dot" aria-hidden="true"></span><% } %>
+            <%= stateLabel[w.state] || w.state %>
+          </span>
+        </div>
+        <div class="muted" style="font-size:0.75rem;margin-top:0.45rem"><%= w.detail || '—' %></div>
+        <div class="mono muted" style="font-size:0.72rem;margin-top:0.2rem">
+          Last: <%= w.lastRun || '—' %><%= w.duration ? ' · ' + w.duration : '' %>
+        </div>
+      </div>
+    <% }) %>
+  </div>
+</section>

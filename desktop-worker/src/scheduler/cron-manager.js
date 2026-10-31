@@ -1,36 +1,212 @@
 'use strict';
 
+/**
+ * Desktop background scheduler.
+ *
+ * Each scraping task (offers, prices, recall, activeListings, amazon,
+ * myntra, reviews) has its own persistent schedule: enabled flag, daily
+ * time (HH:MM), and active weekdays. Schedules live in worker-config.json,
+ * are restored on start, survive dashboard disconnects, and launch the real
+ * desktop workers - never frontend timers.
+ *
+ * Timezone: schedule times are interpreted in the configured IANA timezone
+ * (default Asia/Kolkata). Status responses include the resolved offset so
+ * the UI can display scheduled vs actual times consistently.
+ */
+
 const EventEmitter = require('events');
 const fs = require('fs');
 const path = require('path');
 const offerWorker = require('../scraper/offer-worker');
 const priceWorker = require('../scraper/price-worker');
+const recallWorker = require('../scraper/recall-worker');
+const activeListingsWorker = require('../scraper/active-listings-worker');
+const amazonWorker = require('../scraper/amazon-worker');
+const myntraWorker = require('../scraper/myntra-worker');
+const reviewsWorker = require('../scraper/reviews-worker');
 
 const configPath = path.resolve(__dirname, '..', '..', 'worker-config.json');
 
-function loadConfig() {
+const TASK_NAMES = ['offers', 'prices', 'recall', 'activeListings', 'amazon', 'myntra', 'reviews'];
+
+const DEFAULT_TIMES = {
+  offers: '09:00',
+  prices: '11:00',
+  recall: '23:00',
+  activeListings: '06:00',
+  amazon: '06:00',
+  myntra: '01:00',
+  reviews: '08:00',
+};
+
+function defaultTaskState(name, enabled) {
+  return {
+    enabled,
+    time: DEFAULT_TIMES[name],
+    days: [0, 1, 2, 3, 4, 5, 6],
+    lastRunDate: null,
+    lastResult: null,
+    lastDurationMs: null,
+  };
+}
+
+function loadRawConfig() {
   try {
     if (fs.existsSync(configPath)) {
-      const cfg = JSON.parse(fs.readFileSync(configPath, 'utf8'));
-      return cfg.scheduler || {};
+      return JSON.parse(fs.readFileSync(configPath, 'utf8')).scheduler || {};
     }
   } catch (_) {}
+  return {};
+}
+
+/** Merge stored config with defaults; keeps legacy offerTime/priceTime working. */
+function normalizeConfig(raw) {
+  const src = raw || {};
+  const stored = (src.tasks && typeof src.tasks === 'object' ? src.tasks : {});
+  const tasks = {};
+  for (const name of TASK_NAMES) {
+    const t = (stored[name] && typeof stored[name] === 'object' ? stored[name] : {});
+    const legacyTime =
+      name === 'offers' ? src.offerTime : name === 'prices' ? src.priceTime : undefined;
+    tasks[name] = {
+      enabled:
+        typeof t.enabled === 'boolean'
+          ? t.enabled
+          : name === 'offers' || name === 'prices'
+            ? src.enabled !== false
+            : false,
+      time: typeof t.time === 'string' && /^\d{2}:\d{2}$/.test(t.time) ? t.time : legacyTime || DEFAULT_TIMES[name],
+      days: Array.isArray(t.days) && t.days.length ? t.days.filter((d) => d >= 0 && d <= 6) : [0, 1, 2, 3, 4, 5, 6],
+      lastRunDate: typeof t.lastRunDate === 'string' ? t.lastRunDate : null,
+      lastResult: typeof t.lastResult === 'string' ? t.lastResult : null,
+      lastDurationMs: typeof t.lastDurationMs === 'number' ? t.lastDurationMs : null,
+    };
+  }
   return {
-    enabled: true,
-    offerTime: '09:00',
-    priceTime: '11:00',
-    intervalHours: 0,
-    autoResume: true
+    enabled: src.enabled !== false,
+    timezone: typeof src.timezone === 'string' && src.timezone ? src.timezone : 'Asia/Kolkata',
+    intervalHours: Number(src.intervalHours) || 0,
+    autoResume: src.autoResume !== false,
+    tasks,
   };
+}
+
+function tzParts(date, timeZone) {
+  try {
+    const fmt = new Intl.DateTimeFormat('en-CA', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      weekday: 'short',
+      hour12: false,
+    });
+    const parts = Object.fromEntries(fmt.formatToParts(date).map((p) => [p.type, p.value]));
+    const weekday = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 }[parts.weekday];
+    return {
+      dateStr: `${parts.year}-${parts.month}-${parts.day}`,
+      timeStr: `${parts.hour === '24' ? '00' : parts.hour}:${parts.minute}`,
+      weekday: weekday == null ? date.getDay() : weekday,
+    };
+  } catch (_) {
+    const pad = (n) => String(n).padStart(2, '0');
+    return {
+      dateStr: `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`,
+      timeStr: `${pad(date.getHours())}:${pad(date.getMinutes())}`,
+      weekday: date.getDay(),
+    };
+  }
+}
+
+function tzOffsetLabel(timeZone) {
+  try {
+    const fmt = new Intl.DateTimeFormat('en', { timeZone, timeZoneName: 'shortOffset' });
+    const part = fmt.formatToParts(new Date()).find((p) => p.type === 'timeZoneName');
+    return part ? `${timeZone} (${part.value})` : timeZone;
+  } catch (_) {
+    return timeZone;
+  }
+}
+
+/**
+ * Pure due-task computation (exported for tests): which enabled tasks match
+ * the current minute, weekday, and have not run yet today.
+ */
+function computeDueTasks(config, now = new Date()) {
+  if (!config || config.enabled === false) return [];
+  const { dateStr, timeStr, weekday } = tzParts(now, config.timezone);
+  return TASK_NAMES.filter((name) => {
+    const t = config.tasks[name];
+    if (!t || !t.enabled) return false;
+    if (!t.days.includes(weekday)) return false;
+    if (t.time !== timeStr) return false;
+    if (t.lastRunDate === dateStr) return false;
+    return true;
+  });
+}
+
+function nextRunFor(task, config, now = new Date()) {
+  if (!task.enabled) return null;
+  const [h, m] = task.time.split(':').map(Number);
+  for (let ahead = 0; ahead < 8; ahead += 1) {
+    const probe = new Date(now.getTime() + ahead * 24 * 60 * 60 * 1000);
+    const parts = tzParts(probe, config.timezone);
+    if (!task.days.includes(parts.weekday)) continue;
+    // Reconstruct the scheduled instant in a tz-naive but stable way: find
+    // the next wall-clock occurrence by stepping minutes forward.
+    const candidate = new Date(now.getTime() + ahead * 24 * 60 * 60 * 1000);
+    candidate.setHours(h, m, 0, 0);
+    if (ahead === 0 && candidate <= now) continue;
+    if (ahead === 0 && task.lastRunDate === parts.dateStr) continue;
+    return candidate;
+  }
+  return null;
+}
+
+const WORKERS = {
+  offers: () => offerWorker,
+  prices: () => priceWorker,
+  recall: () => recallWorker,
+  activeListings: () => activeListingsWorker,
+  amazon: () => amazonWorker,
+  myntra: () => myntraWorker,
+  reviews: () => reviewsWorker,
+};
+
+function defaultRunArgs(name) {
+  switch (name) {
+    case 'offers':
+      return { skipToday: true };
+    case 'prices':
+      return { forceAll: false, workers: 3, batchSize: 60 };
+    case 'amazon':
+      return { asins: [], options: {} };
+    case 'myntra':
+      return {};
+    case 'reviews':
+      return {};
+    default:
+      return { triggeredBy: 'desktop-scheduler' };
+  }
+}
+
+function anyWorkerRunning() {
+  return Object.values(WORKERS).some((get) => {
+    try {
+      return get().isRunning;
+    } catch (_) {
+      return false;
+    }
+  });
 }
 
 class CronManager extends EventEmitter {
   constructor() {
     super();
-    this.config = loadConfig();
+    this.config = normalizeConfig(loadRawConfig());
     this.timer = null;
-    this.lastOfferRunDate = null;
-    this.lastPriceRunDate = null;
     this.isPipelineRunning = false;
   }
 
@@ -40,13 +216,33 @@ class CronManager extends EventEmitter {
     console.log(`[SCHEDULER] [${level.toUpperCase()}] ${message}`);
   }
 
+  persist() {
+    try {
+      const full = fs.existsSync(configPath) ? JSON.parse(fs.readFileSync(configPath, 'utf8')) : {};
+      full.scheduler = {
+        ...(full.scheduler && typeof full.scheduler === 'object' ? full.scheduler : {}),
+        enabled: this.config.enabled,
+        timezone: this.config.timezone,
+        intervalHours: this.config.intervalHours,
+        autoResume: this.config.autoResume,
+        offerTime: this.config.tasks.offers.time,
+        priceTime: this.config.tasks.prices.time,
+        tasks: this.config.tasks,
+      };
+      fs.writeFileSync(configPath, JSON.stringify(full, null, 2), 'utf8');
+    } catch (err) {
+      this.log('warn', `Could not persist scheduler config: ${err.message}`);
+    }
+  }
+
   start() {
     this.stop();
-    this.log('info', `Scheduler started. Automated daily trigger: Offers @ ${this.config.offerTime || '09:00'}, Prices @ ${this.config.priceTime || '11:00'}.`);
-    
+    const enabled = TASK_NAMES.filter((n) => this.config.tasks[n].enabled).join(', ') || 'none';
+    this.log('info', `Scheduler started (${this.config.timezone}). Enabled tasks: ${enabled}.`);
+    this.recoverMissedRuns();
     // Check every 30 seconds
-    this.timer = setInterval(() => this.checkSchedule(), 30000);
-    this.checkSchedule();
+    this.timer = setInterval(() => this.checkSchedule().catch(() => {}), 30000);
+    this.checkSchedule().catch(() => {});
   }
 
   stop() {
@@ -57,98 +253,174 @@ class CronManager extends EventEmitter {
     }
   }
 
+  /** Catch-up: tasks whose time already passed today run once at startup. */
+  recoverMissedRuns() {
+    if (!this.config.enabled) return;
+    const now = new Date();
+    const { dateStr, timeStr, weekday } = tzParts(now, this.config.timezone);
+    for (const name of TASK_NAMES) {
+      const t = this.config.tasks[name];
+      if (!t.enabled || !t.days.includes(weekday) || t.lastRunDate === dateStr) continue;
+      if (t.time < timeStr) {
+        this.log('info', `Missed schedule detected for ${name} (${t.time} ${this.config.timezone}) - queueing catch-up run.`);
+        t.lastRunDate = dateStr;
+        this.launchTask(name, 'scheduler-catchup').catch(() => {});
+        break; // one at a time; the tick picks up the rest
+      }
+    }
+    this.persist();
+  }
+
   updateConfig(newSchedulerConfig) {
-    this.config = { ...this.config, ...newSchedulerConfig };
-    this.log('info', `Scheduler config updated: Enabled=${this.config.enabled}, Offers=${this.config.offerTime}, Prices=${this.config.priceTime}`);
+    const incoming = newSchedulerConfig || {};
+    if (typeof incoming.enabled === 'boolean') this.config.enabled = incoming.enabled;
+    if (typeof incoming.timezone === 'string' && incoming.timezone) this.config.timezone = incoming.timezone;
+    if (incoming.intervalHours != null) this.config.intervalHours = Number(incoming.intervalHours) || 0;
+    if (typeof incoming.autoResume === 'boolean') this.config.autoResume = incoming.autoResume;
+    // Legacy flat fields
+    if (incoming.offerTime) this.config.tasks.offers.time = incoming.offerTime;
+    if (incoming.priceTime) this.config.tasks.prices.time = incoming.priceTime;
+    if (incoming.tasks && typeof incoming.tasks === 'object') {
+      for (const name of TASK_NAMES) {
+        const t = incoming.tasks[name];
+        if (!t || typeof t !== 'object') continue;
+        const cur = this.config.tasks[name];
+        if (typeof t.enabled === 'boolean') cur.enabled = t.enabled;
+        if (typeof t.time === 'string' && /^\d{2}:\d{2}$/.test(t.time)) {
+          if (t.time !== cur.time) cur.lastRunDate = null; // reschedule
+          cur.time = t.time;
+        }
+        if (Array.isArray(t.days) && t.days.length) cur.days = t.days.filter((d) => d >= 0 && d <= 6);
+      }
+    }
+    this.persist();
+    this.log('info', `Scheduler config updated. Enabled tasks: ${this.enabledTaskNames().join(', ') || 'none'}.`);
     this.emit('config_updated', this.getStatus());
+  }
+
+  enabledTaskNames() {
+    if (!this.config.enabled) return [];
+    return TASK_NAMES.filter((n) => this.config.tasks[n].enabled);
   }
 
   getNextRunTimes() {
     const now = new Date();
-    const parseTime = (timeStr) => {
-      const [h, m] = (timeStr || '09:00').split(':').map(Number);
-      const d = new Date(now);
-      d.setHours(h, m, 0, 0);
-      if (d <= now) {
-        d.setDate(d.getDate() + 1);
-      }
-      return d;
-    };
-
-    const nextOffer = parseTime(this.config.offerTime || '09:00');
-    const nextPrice = parseTime(this.config.priceTime || '11:00');
-
+    const out = {};
     const formatDiff = (target) => {
+      if (!target) return 'paused';
       const diffMs = target.getTime() - Date.now();
       if (diffMs <= 0) return 'Due now';
       const hours = Math.floor(diffMs / (1000 * 60 * 60));
       const mins = Math.floor((diffMs % (1000 * 60 * 60)) / (1000 * 60));
+      if (hours >= 24) return `${Math.floor(hours / 24)}d ${hours % 24}h`;
       return `${hours}h ${mins}m`;
     };
-
-    return {
-      nextOfferRun: nextOffer.toISOString(),
-      nextOfferIn: formatDiff(nextOffer),
-      nextPriceRun: nextPrice.toISOString(),
-      nextPriceIn: formatDiff(nextPrice),
-    };
+    for (const name of TASK_NAMES) {
+      const next = this.config.enabled ? nextRunFor(this.config.tasks[name], this.config, now) : null;
+      const key = name[0].toUpperCase() + name.slice(1);
+      out[`next${key}Run`] = next ? next.toISOString() : null;
+      out[`next${key}In`] = formatDiff(next);
+    }
+    // Legacy aliases for the existing desktop UI
+    out.nextOfferRun = out.nextOffersRun;
+    out.nextOfferIn = out.nextOffersIn;
+    out.nextPriceRun = out.nextPricesRun;
+    out.nextPriceIn = out.nextPricesIn;
+    return out;
   }
 
   getStatus() {
     const times = this.getNextRunTimes();
+    const tasks = {};
+    for (const name of TASK_NAMES) {
+      const t = this.config.tasks[name];
+      const key = name[0].toUpperCase() + name.slice(1);
+      tasks[name] = { ...t, nextRun: times[`next${key}Run`], nextIn: times[`next${key}In`] };
+    }
     return {
       enabled: Boolean(this.config.enabled),
-      offerTime: this.config.offerTime || '09:00',
-      priceTime: this.config.priceTime || '11:00',
+      timezone: this.config.timezone,
+      timezoneLabel: tzOffsetLabel(this.config.timezone),
+      offerTime: this.config.tasks.offers.time,
+      priceTime: this.config.tasks.prices.time,
       intervalHours: this.config.intervalHours || 0,
       autoResume: Boolean(this.config.autoResume),
       ...times,
-      lastOfferRunDate: this.lastOfferRunDate,
-      lastPriceRunDate: this.lastPriceRunDate,
-      isPipelineRunning: this.isPipelineRunning
+      tasks,
+      lastOfferRunDate: this.config.tasks.offers.lastRunDate,
+      lastPriceRunDate: this.config.tasks.prices.lastRunDate,
+      isPipelineRunning: this.isPipelineRunning,
+      anyWorkerRunning: anyWorkerRunning(),
     };
   }
 
-  async checkSchedule() {
-    if (!this.config.enabled || this.isPipelineRunning) return;
-
-    const now = new Date();
-    const currentHours = String(now.getHours()).padStart(2, '0');
-    const currentMins = String(now.getMinutes()).padStart(2, '0');
-    const currentTimeStr = `${currentHours}:${currentMins}`;
-    const todayDateStr = now.toISOString().slice(0, 10);
-
-    // 1. Check Offer Scrape Trigger
-    const targetOfferTime = this.config.offerTime || '09:00';
-    if (currentTimeStr === targetOfferTime && this.lastOfferRunDate !== todayDateStr) {
-      if (!offerWorker.isRunning && !priceWorker.isRunning) {
-        this.lastOfferRunDate = todayDateStr;
-        this.log('info', `Scheduled trigger: Starting daily Offer Scraper at ${currentTimeStr}...`);
-        try {
-          await offerWorker.run({ skipToday: true });
-        } catch (err) {
-          this.log('error', `Scheduled offer scrape failed: ${err.message}`);
-        }
-      }
+  async launchTask(name, triggeredBy = 'desktop-scheduler') {
+    const worker = WORKERS[name]();
+    if (!worker) throw new Error(`Unknown scheduled task: ${name}`);
+    if (worker.isRunning) {
+      this.log('warn', `Scheduled ${name} run skipped - already running.`);
+      return { status: 'skipped', reason: 'already-running' };
     }
-
-    // 2. Check Price Scrape Trigger
-    const targetPriceTime = this.config.priceTime || '11:00';
-    if (currentTimeStr === targetPriceTime && this.lastPriceRunDate !== todayDateStr) {
-      if (!offerWorker.isRunning && !priceWorker.isRunning) {
-        this.lastPriceRunDate = todayDateStr;
-        this.log('info', `Scheduled trigger: Starting daily Price Scraper at ${currentTimeStr}...`);
-        try {
-          await priceWorker.run({ forceAll: false, workers: 3, batchSize: 60 });
-        } catch (err) {
-          this.log('error', `Scheduled price scrape failed: ${err.message}`);
-        }
-      }
+    if (anyWorkerRunning()) {
+      this.log('warn', `Scheduled ${name} run deferred - another worker is active.`);
+      return { status: 'deferred', reason: 'worker-busy' };
+    }
+    const startedAt = Date.now();
+    this.log('info', `Scheduled trigger: starting ${name} scraper...`);
+    try {
+      const args = { ...defaultRunArgs(name), triggeredBy };
+      if (name !== 'offers' && name !== 'prices') args.triggeredBy = triggeredBy;
+      await worker.run(args);
+      const durationMs = Date.now() - startedAt;
+      this.config.tasks[name].lastResult = 'success';
+      this.config.tasks[name].lastDurationMs = durationMs;
+      this.log('info', `Scheduled ${name} scrape finished in ${Math.round(durationMs / 1000)}s.`);
+      this.persist();
+      this.emit('task_complete', { task: name, durationMs });
+      return { status: 'success', durationMs };
+    } catch (err) {
+      const durationMs = Date.now() - startedAt;
+      this.config.tasks[name].lastResult = `failed: ${err.message}`;
+      this.config.tasks[name].lastDurationMs = durationMs;
+      this.log('error', `Scheduled ${name} scrape failed: ${err.message}`);
+      this.persist();
+      this.emit('task_error', { task: name, message: err.message });
+      throw err;
     }
   }
 
+  async checkSchedule(now = new Date()) {
+    if (!this.config.enabled || this.isPipelineRunning) return;
+    const due = computeDueTasks(this.config, now);
+    if (!due.length) return;
+    for (const name of due) {
+      // Claim the slot before launching so a slow worker start cannot double-fire.
+      const { dateStr } = tzParts(now, this.config.timezone);
+      if (this.config.tasks[name].lastRunDate === dateStr) continue;
+      this.config.tasks[name].lastRunDate = dateStr;
+      this.persist();
+      try {
+        await this.launchTask(name);
+      } catch (_) {
+        /* already logged */
+      }
+      break; // one launch per tick; remaining due tasks follow on later ticks
+    }
+  }
+
+  async runTaskManually(name, triggeredBy = 'desktop-manual') {
+    if (!WORKERS[name]) throw new Error(`Unknown task: ${name}`);
+    if (this.isPipelineRunning || anyWorkerRunning() || WORKERS[name]().isRunning) {
+      throw new Error('A scrape task is already active.');
+    }
+    const { dateStr } = tzParts(new Date(), this.config.timezone);
+    this.config.tasks[name].lastRunDate = dateStr;
+    this.persist();
+    return this.launchTask(name, triggeredBy);
+  }
+
   async runFullPipelineManually() {
-    if (this.isPipelineRunning || offerWorker.isRunning || priceWorker.isRunning) {
+    if (this.isPipelineRunning || anyWorkerRunning()) {
       throw new Error('A scrape task is already active.');
     }
 
@@ -175,3 +447,6 @@ class CronManager extends EventEmitter {
 }
 
 module.exports = new CronManager();
+module.exports.computeDueTasks = computeDueTasks;
+module.exports.normalizeConfig = normalizeConfig;
+module.exports.nextRunFor = nextRunFor;

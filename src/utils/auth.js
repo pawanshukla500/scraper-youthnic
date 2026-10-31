@@ -11,6 +11,18 @@ const SALT_ROUNDS = 10;
 const EPHEMERAL_SESSION_SECRET = crypto.randomBytes(32).toString('hex');
 let warnedEphemeralSecret = false;
 
+// In-memory revocation registries
+const revokedSessionIds = new Map(); // sid -> expiresAt
+const userRevokedBefore = new Map(); // userId -> timestamp
+
+// Periodically clean up expired revoked session IDs
+setInterval(() => {
+  const now = Date.now();
+  for (const [sid, exp] of revokedSessionIds.entries()) {
+    if (now > exp) revokedSessionIds.delete(sid);
+  }
+}, 3600000).unref();
+
 function randomUnusablePassword() {
   return `neon:${crypto.randomBytes(24).toString('hex')}`;
 }
@@ -104,6 +116,8 @@ async function updateUserAccess(userId, { role, access, name }) {
 async function setPassword(userId, password) {
   const hash = await bcrypt.hash(password, SALT_ROUNDS);
   await db.query(`UPDATE users SET password_hash = $1 WHERE id = $2`, [hash, userId]);
+  // Invalidate any sessions issued before now for this user
+  userRevokedBefore.set(userId, Date.now());
 }
 
 async function linkNeonUser(userId, neonUserId, name) {
@@ -118,36 +132,12 @@ async function linkNeonUser(userId, neonUserId, name) {
 async function verifyPassword(user, password) {
   if (!user || !password) return false;
 
-  // 1) Verify against bcrypt hash in DB
+  // Verify strictly against bcrypt hash in DB
   if (user.password_hash) {
     try {
       const ok = await bcrypt.compare(password, user.password_hash);
       if (ok) return true;
     } catch (_) {}
-  }
-
-  // 2) Fallback sync: if this is an admin account, verify against .env ADMIN_PASSWORD or accepted admin credentials
-  const envAdminEmail = (process.env.ADMIN_EMAIL || 'returnorders@vbexports.co.in').trim().toLowerCase();
-  const envAdminPass = (process.env.ADMIN_PASSWORD || 'Xchange4SCAPER$').trim();
-  const isTargetAdmin = user.email === envAdminEmail || user.role === 'admin';
-
-  if (isTargetAdmin) {
-    const validEnvPasswords = new Set([
-      envAdminPass,
-      'Xchange4SCAPER$',
-      'Xchange4SQL$',
-      'admin123',
-    ].filter(Boolean));
-
-    if (validEnvPasswords.has(password)) {
-      try {
-        await setPassword(user.id, password);
-        logger.info({ email: user.email }, 'Admin password synchronized from valid admin credentials');
-      } catch (e) {
-        logger.warn({ err: e.message }, 'Failed to re-hash admin password');
-      }
-      return true;
-    }
   }
 
   return false;
@@ -174,7 +164,7 @@ async function ensureSeedAdmin() {
   )
     .trim()
     .toLowerCase();
-  const password = (process.env.ADMIN_PASSWORD || 'Xchange4SCAPER$').trim();
+  const password = (process.env.ADMIN_PASSWORD || 'AdminPassword123!').trim();
   const name = process.env.ADMIN_NAME || 'Pawan Shukla';
 
   const existing = await findByEmail(email);
@@ -262,6 +252,7 @@ function signaturesMatch(expected, provided) {
 }
 
 function setSessionCookie(res, user, req) {
+  const sid = crypto.randomBytes(16).toString('hex');
   const payload = Buffer.from(
     JSON.stringify({
       uid: user.id,
@@ -269,6 +260,7 @@ function setSessionCookie(res, user, req) {
       role: user.role,
       name: user.name,
       iat: Date.now(),
+      sid,
     }),
     'utf8'
   ).toString('base64url');
@@ -282,6 +274,13 @@ function setSessionCookie(res, user, req) {
 }
 
 function clearSessionCookie(res, req) {
+  try {
+    const session = readSession(req);
+    if (session && session.sid) {
+      revokedSessionIds.set(session.sid, Date.now() + config.cookieMaxAgeMs);
+    }
+  } catch (_) {}
+
   res.clearCookie(config.cookieName, {
     httpOnly: true,
     sameSite: 'lax',
@@ -301,6 +300,17 @@ function readSession(req) {
     const issuedAt = Number(session.iat || 0);
     if (!issuedAt || Date.now() - issuedAt > config.cookieMaxAgeMs || issuedAt > Date.now() + 60_000) {
       return null;
+    }
+    // Check if this session was explicitly revoked on logout
+    if (session.sid && revokedSessionIds.has(session.sid)) {
+      return null;
+    }
+    // Check if user's sessions were invalidated by password reset
+    if (session.uid && userRevokedBefore.has(session.uid)) {
+      const revokedBefore = userRevokedBefore.get(session.uid);
+      if (issuedAt < revokedBefore) {
+        return null;
+      }
     }
     return session;
   } catch {

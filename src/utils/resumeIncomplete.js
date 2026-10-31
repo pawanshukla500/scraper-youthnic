@@ -7,6 +7,8 @@
 
 const logger = require('./logger');
 
+const PROCESS_START_TIME = new Date();
+
 async function markOrphanedOfferJobs() {
   const offerDb = require('../db/offerDb');
   const { rowCount } = await offerDb.query(
@@ -14,7 +16,9 @@ async function markOrphanedOfferJobs() {
      SET status = 'failed',
          error_message = COALESCE(error_message, 'Interrupted — process restarted'),
          finished_at = COALESCE(finished_at, now())
-     WHERE status IN ('queued', 'running', 'awaiting_otp', 'cancelling')`
+     WHERE status IN ('queued', 'running', 'awaiting_otp', 'cancelling')
+       AND (started_at IS NULL OR started_at < $1)`,
+    [PROCESS_START_TIME]
   );
   return rowCount || 0;
 }
@@ -27,7 +31,9 @@ async function markOrphanedPriceJobs() {
      SET status = 'failed',
          error_message = COALESCE(error_message, 'Interrupted — process restarted'),
          finished_at = COALESCE(finished_at, now())
-     WHERE status IN ('queued', 'running', 'awaiting_otp')`
+     WHERE status IN ('queued', 'running', 'awaiting_otp')
+       AND (started_at IS NULL OR started_at < $1)`,
+    [PROCESS_START_TIME]
   );
   return rowCount || 0;
 }
@@ -40,7 +46,9 @@ async function markOrphanedActiveListingJobs() {
      SET status = 'failed',
          error_message = COALESCE(error_message, 'Interrupted — process restarted'),
          finished_at = COALESCE(finished_at, now())
-     WHERE status IN ('queued', 'running', 'awaiting_otp')`
+     WHERE status IN ('queued', 'running', 'awaiting_otp')
+       AND (started_at IS NULL OR started_at < $1)`,
+    [PROCESS_START_TIME]
   );
   return rowCount || 0;
 }

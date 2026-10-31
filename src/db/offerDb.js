@@ -354,6 +354,25 @@ CREATE INDEX IF NOT EXISTS idx_active_metrics_listing_date ON active_listing_dai
 CREATE INDEX IF NOT EXISTS idx_active_metrics_date_prices ON active_listing_daily_metrics(metric_date, bank_settlement, selling_price);
 CREATE INDEX IF NOT EXISTS idx_active_catalog_sku_listing ON active_listing_catalog(sku, listing_id);
 CREATE INDEX IF NOT EXISTS idx_active_catalog_fsn_listing ON active_listing_catalog(fsn, listing_id);
+CREATE TABLE IF NOT EXISTS flipkart_rate_cards (
+  fsn          TEXT NOT NULL,
+  fulfillment  TEXT NOT NULL CHECK (fulfillment IN ('seller', 'fbf')),
+  section      TEXT NOT NULL CHECK (section IN ('commission', 'fixed_fee', 'reverse_shipping_fee', 'collection_fee', 'pick_pack')),
+  rows_json    JSONB NOT NULL DEFAULT '[]'::jsonb,
+  scraped_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (fsn, fulfillment, section)
+);
+CREATE INDEX IF NOT EXISTS idx_rate_cards_fsn ON flipkart_rate_cards(fsn);
+CREATE INDEX IF NOT EXISTS idx_rate_cards_scraped ON flipkart_rate_cards(scraped_at DESC);
+CREATE TABLE IF NOT EXISTS recall_otp_relay (
+  id         SERIAL PRIMARY KEY,
+  job_id     INTEGER NOT NULL,
+  code       TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  consumed_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_recall_otp_relay_open ON recall_otp_relay(job_id) WHERE consumed_at IS NULL;
 `;
 
 let schemaReady = false;

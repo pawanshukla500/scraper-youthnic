@@ -80,8 +80,17 @@ async function resolveProxy(proxyStr) {
   const raw = proxyStr.trim();
   if (!raw) return null;
 
-  // Check if this is an IPCook or similar proxy generation API link
-  if (/^https?:\/\/.*ipcook\.com\/api\/dynamic\/genips/i.test(raw) || /^https?:\/\/.*\/api\/dynamic\/genips/i.test(raw)) {
+  // Check if this is an official IPCook proxy generation API link
+  let isDynamicIpCook = false;
+  try {
+    const parsedUrl = new URL(raw);
+    const host = parsedUrl.hostname.toLowerCase();
+    if ((host === 'ipcook.com' || host.endsWith('.ipcook.com')) && parsedUrl.pathname.toLowerCase().includes('/api/dynamic/genips')) {
+      isDynamicIpCook = true;
+    }
+  } catch (_) {}
+
+  if (isDynamicIpCook) {
     try {
       logger.info({ url: raw.replace(/sign=[^&]+/, 'sign=***') }, 'Resolving proxy from dynamic IPCook API link');
       const res = await fetch(raw, { signal: AbortSignal.timeout(12000) });

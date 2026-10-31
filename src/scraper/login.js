@@ -46,6 +46,29 @@ async function openBrowser() {
   return launchBrowser({ persistent: true, profileName: 'chrome-seller-profile' });
 }
 
+/**
+ * Seller Hub is an SPA behind a proxy - hydration can take a while and
+ * occasionally stalls on an empty shell. Wait for real content, reloading
+ * once if the page never hydrates, before looking for login controls.
+ */
+async function waitForPageContent(page, timeoutMs = 45_000) {
+  const start = Date.now();
+  let reloaded = false;
+  while (Date.now() - start < timeoutMs) {
+    const len = await page
+      .evaluate(() => (document.body ? (document.body.innerText || '').length : 0))
+      .catch(() => 0);
+    if (len > 200) return true;
+    if (!reloaded && Date.now() - start > 15_000) {
+      reloaded = true;
+      logger.info('Seller page did not hydrate - reloading once');
+      await page.reload({ waitUntil: 'domcontentloaded', timeout: 60_000 }).catch(() => null);
+    }
+    await sleep(1000);
+  }
+  return false;
+}
+
 async function clickButtonByText(page, texts) {
   const wanted = texts.map((t) => t.toLowerCase());
   const handle = await page.evaluateHandle((labels) => {
@@ -316,7 +339,11 @@ async function requestOtpIfNeeded(page, waitForOtpCallback) {
  * Exact element: <button data-testid="button" class="...">Login</button>
  */
 async function openLoginModal(page) {
-  if (await waitForAnySelector(page, USERNAME_SELECTORS, 1500)) return true;
+  if (await waitForPageContent(page)) {
+    if (await waitForAnySelector(page, USERNAME_SELECTORS, 1500)) return true;
+  } else {
+    logger.warn('Seller page had no readable content after reload - continuing anyway');
+  }
 
   const handle = await page.evaluateHandle(() => {
     const isExactLogin = (el) => {
@@ -399,132 +426,200 @@ async function openLoginModal(page) {
 /**
  * Full login flow: open Login → email → Next → password → Login → optional OTP.
  */
-async function loginToDashboard(page, { email, password, waitForOtpCallback, onCaptchaCallback }) {
-  logger.info({ email }, 'Starting Flipkart seller login');
+// Module-level single-flight guard: login steps must never overlap.
+// A human does exactly one thing at a time; so does this flow.
+let stepRunning = false;
 
-  await page.goto(config.sellerHomeUrl, { waitUntil: 'networkidle2', timeout: 90_000 }).catch(() =>
-    page.goto(config.sellerHomeUrl, { waitUntil: 'domcontentloaded', timeout: 60_000 })
-  );
-  await humanPause(1500);
+async function lookAround() {
+  // A calm beat between actions: no page interaction at all.
+  await sleep(rand(800, 1600));
+}
 
-  const opened = await openLoginModal(page);
-  if (!opened) {
-    throw new Error('Could not open Flipkart login modal — Login button / username field not found');
+async function runStepsSequentially(steps, ctx) {
+  if (stepRunning) {
+    throw new Error('Login steps already in progress (overlap prevented)');
   }
-  await humanPause();
-
-  const emailOk = await typeInto(page, USERNAME_SELECTORS, email, 15_000);
-  if (!emailOk) {
-    throw new Error('Could not find Flipkart email/username field');
-  }
-
-  await clickButtonByText(page, ['next']);
-  await humanPause();
-
-  const passSel = await waitForAnySelector(page, PASSWORD_SELECTORS, 25_000);
-  if (!passSel) {
-    await page.keyboard.press('Enter');
-    await humanPause();
-    const retry = await waitForAnySelector(page, PASSWORD_SELECTORS, 15_000);
-    if (!retry) throw new Error('Could not find Flipkart password field');
-  }
-
-  const passOk = await typeInto(page, PASSWORD_SELECTORS, password, 10_000);
-  if (!passOk) {
-    throw new Error('Could not find Flipkart password field');
-  }
-
-  // Submit Login inside the auth modal (target submit element below password field)
-  const submitCoords = await page.evaluate(() => {
-    const pwd = document.querySelector("input[name='password'], input[type='password']");
-    if (!pwd) return null;
-    const pwdRect = pwd.getBoundingClientRect();
-    const candidates = Array.from(document.querySelectorAll('button, [role="button"], div, span, input[type="submit"]'));
-    const blueBtn = candidates.find((el) => {
-      const t = (el.innerText || el.value || '').replace(/\s+/g, ' ').trim();
-      const r = el.getBoundingClientRect();
-      return (
-        /^login$/i.test(t) &&
-        r.top > pwdRect.bottom &&
-        r.top < pwdRect.bottom + 250 &&
-        r.width > 100 &&
-        r.height >= 25
-      );
-    });
-    if (blueBtn) {
-      const r = blueBtn.getBoundingClientRect();
-      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
-    }
-    return null;
-  }).catch(() => null);
-
-  if (submitCoords) {
-    const cursor = getHumanCursor(page);
-    if (cursor && cursor.clickAt) {
-      await cursor.clickAt(submitCoords.x, submitCoords.y);
-    } else {
-      await page.mouse.move(submitCoords.x, submitCoords.y, { steps: 5 });
-      await humanPause(200);
-      await page.mouse.click(submitCoords.x, submitCoords.y, { delay: 50 });
-    }
-  } else {
-    await page.keyboard.press('Enter');
-  }
-  await humanPause(2000);
-
-  let state = await waitForDashboard(page, { timeoutMs: 45_000 });
-
-  if (state === 'CAPTCHA') {
-    try {
-      const { attemptAutoSolve } = require('../utils/captchaSolver');
-      const autoSolved = await attemptAutoSolve(page);
-      if (autoSolved) {
-        await humanPause(2500);
-        state = await waitForDashboard(page, { timeoutMs: 15000 });
+  stepRunning = true;
+  try {
+    for (const step of steps) {
+      logger.info(`Login step: ${step.name}`);
+      try {
+        await step.run(ctx);
+      } catch (err) {
+        throw new Error(`Login failed at step "${step.name}": ${err.message}`);
       }
-    } catch (_) {}
-    if (state === 'CAPTCHA' && onCaptchaCallback) {
-      state = await onCaptchaCallback({ page });
+      await lookAround();
     }
-    if (state === 'CAPTCHA') {
-      throw new Error('Flipkart Seller Hub session has expired and login requires CAPTCHA on the VPS. Please solve on the Live Preview or import fresh session cookies in Settings.');
-    }
+  } finally {
+    stepRunning = false;
   }
+  return ctx;
+}
 
-  if (state === 'OTP_REQUIRED') {
-    if (!waitForOtpCallback) {
-      throw new Error('OTP required but no waitForOtpCallback provided');
-    }
-    state = await requestOtpIfNeeded(page, waitForOtpCallback);
-  }
+async function loginToDashboard(page, { email, password, waitForOtpCallback, onCaptchaCallback }) {
+  logger.info({ email }, 'Starting Flipkart seller login (calm human-paced flow)');
+  const ctx = { page, email, password, waitForOtpCallback, onCaptchaCallback, state: 'UNKNOWN' };
 
-  if (state === 'CAPTCHA') {
-    if (onCaptchaCallback) {
-      state = await onCaptchaCallback({ page });
-    }
-    if (state === 'CAPTCHA') {
-      throw new Error('CAPTCHA detected after OTP. Please solve on the Live Preview or import fresh session cookies in Settings.');
-    }
-  }
-
-  if (state !== 'DASHBOARD') {
-    // Try landing on dashboard URL once more
-    await page
-      .goto('https://seller.flipkart.com/index.html#dashboard', {
-        waitUntil: 'domcontentloaded',
-        timeout: 60_000,
-      })
-      .catch(() => {});
-    await humanPause(2000);
-    state = await waitForDashboard(page, { timeoutMs: 20_000 });
-  }
-
-  if (state !== 'DASHBOARD') {
-    throw new Error(`Login did not reach dashboard (state=${state}, url=${page.url()})`);
-  }
+  await runStepsSequentially(
+    [
+      {
+        name: 'open-homepage',
+        run: async () => {
+          await page.goto(config.sellerHomeUrl, { waitUntil: 'domcontentloaded', timeout: 60_000 }).catch(() =>
+            page.goto(config.sellerHomeUrl, { waitUntil: 'domcontentloaded', timeout: 60_000 })
+          );
+          const rendered = await waitForPageContent(page);
+          if (!rendered) throw new Error('seller homepage never rendered readable content');
+        },
+      },
+      {
+        name: 'check-existing-session',
+        run: async () => {
+          ctx.state = await waitForDashboard(page, { timeoutMs: 8_000 });
+          if (ctx.state === 'DASHBOARD') ctx.alreadyLoggedIn = true;
+        },
+      },
+      {
+        name: 'open-login',
+        run: async () => {
+          if (ctx.alreadyLoggedIn) return;
+          const opened = await openLoginModal(page);
+          if (!opened) throw new Error('login modal did not open (no Login button / username field)');
+        },
+      },
+      {
+        name: 'enter-email',
+        run: async () => {
+          if (ctx.alreadyLoggedIn) return;
+          const ok = await typeInto(page, USERNAME_SELECTORS, email, 15_000);
+          if (!ok) throw new Error('email field not found');
+          const typed = await page
+            .$eval('input[type="email"], input[type="text"], input:not([type])', (el) => el.value || '')
+            .catch(() => '');
+          if (!typed.includes('@')) throw new Error('email was not accepted by the field');
+        },
+      },
+      {
+        name: 'go-to-password',
+        run: async () => {
+          if (ctx.alreadyLoggedIn) return;
+          let passSel = null;
+          for (let attempt = 0; attempt < 3 && !passSel; attempt += 1) {
+            if (attempt === 0) {
+              await clickButtonByText(page, ['next']);
+            } else if (attempt === 1) {
+              await page.keyboard.press('Enter');
+            } else {
+              await clickButtonByText(page, ['next']);
+              await lookAround();
+              await page.keyboard.press('Enter').catch(() => null);
+            }
+            await lookAround();
+            passSel = await waitForAnySelector(page, PASSWORD_SELECTORS, 20_000);
+          }
+          if (!passSel) throw new Error('password step never appeared after Next');
+        },
+      },
+      {
+        name: 'enter-password',
+        run: async () => {
+          if (ctx.alreadyLoggedIn) return;
+          const ok = await typeInto(page, PASSWORD_SELECTORS, password, 10_000);
+          if (!ok) throw new Error('password field not found');
+          const len = await page
+            .$eval("input[name='password'], input[type='password']", (el) => (el.value || '').length)
+            .catch(() => 0);
+          if (len < 4) throw new Error('password was not accepted by the field');
+        },
+      },
+      {
+        name: 'submit',
+        run: async () => {
+          if (ctx.alreadyLoggedIn) return;
+          const submitCoords = await page
+            .evaluate(() => {
+              const pwd = document.querySelector("input[name='password'], input[type='password']");
+              if (!pwd) return null;
+              const pwdRect = pwd.getBoundingClientRect();
+              const candidates = Array.from(
+                document.querySelectorAll('button, [role="button"], div, span, input[type="submit"]')
+              );
+              const loginBtn = candidates.find((el) => {
+                const t = (el.innerText || el.value || '').replace(/\s+/g, ' ').trim();
+                const r = el.getBoundingClientRect();
+                return /^login$/i.test(t) && r.top > pwdRect.bottom && r.top < pwdRect.bottom + 250 && r.width > 100 && r.height >= 25;
+              });
+              if (!loginBtn) return null;
+              const r = loginBtn.getBoundingClientRect();
+              return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+            })
+            .catch(() => null);
+          if (submitCoords) {
+            const cursor = getHumanCursor(page);
+            if (cursor && cursor.clickAt) {
+              await cursor.clickAt(submitCoords.x, submitCoords.y);
+            } else {
+              await page.mouse.move(submitCoords.x, submitCoords.y, { steps: 8 });
+              await lookAround();
+              await page.mouse.click(submitCoords.x, submitCoords.y, { delay: 80 });
+            }
+          } else {
+            await page.keyboard.press('Enter');
+          }
+          // Calm settle: poll for a state change instead of hammering.
+          ctx.state = await waitForDashboard(page, { timeoutMs: 60_000 });
+        },
+      },
+      {
+        name: 'settle-auth',
+        run: async () => {
+          if (ctx.alreadyLoggedIn) {
+            ctx.state = 'DASHBOARD';
+            return;
+          }
+          let state = ctx.state;
+          if (state === 'CAPTCHA') {
+            try {
+              const { attemptAutoSolve } = require('../utils/captchaSolver');
+              if (await attemptAutoSolve(page)) {
+                await lookAround();
+                state = await waitForDashboard(page, { timeoutMs: 20_000 });
+              }
+            } catch (_) {}
+            if (state === 'CAPTCHA' && onCaptchaCallback) {
+              state = await onCaptchaCallback({ page });
+            }
+            if (state === 'CAPTCHA') {
+              throw new Error(
+                'Seller Hub demands a CAPTCHA. Solve it in the desktop app Session tab (visible browser), then retry — the persisted session is reused automatically.'
+              );
+            }
+          }
+          if (state === 'OTP_REQUIRED') {
+            if (!waitForOtpCallback) throw new Error('OTP required but no handler was provided');
+            state = await requestOtpIfNeeded(page, waitForOtpCallback);
+          }
+          if (state === 'CAPTCHA') {
+            if (onCaptchaCallback) state = await onCaptchaCallback({ page });
+            if (state === 'CAPTCHA') throw new Error('CAPTCHA appeared after OTP — solve it in the desktop app Session tab, then retry.');
+          }
+          if (state !== 'DASHBOARD') {
+            await page
+              .goto('https://seller.flipkart.com/index.html#dashboard', { waitUntil: 'domcontentloaded', timeout: 60_000 })
+              .catch(() => {});
+            await lookAround();
+            state = await waitForDashboard(page, { timeoutMs: 20_000 });
+          }
+          if (state !== 'DASHBOARD') throw new Error(`dashboard never loaded (state=${state}, url=${page.url()})`);
+          ctx.state = state;
+        },
+      },
+    ],
+    ctx
+  );
 
   logger.info('Login successful — dashboard loaded');
-  return state;
+  return ctx.state;
 }
 
 module.exports = {
@@ -533,7 +628,10 @@ module.exports = {
   waitForDashboard,
   requestOtpIfNeeded,
   openLoginModal,
+  waitForPageContent,
   humanPause,
   hasHeaderLoginButton,
   hasLoginModal,
+  runStepsSequentially,
+  lookAround,
 };

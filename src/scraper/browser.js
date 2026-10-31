@@ -230,7 +230,10 @@ async function launchBrowser({ headlessOverride = null, extraArgs = [], persiste
 
   const settings = require('../utils/settings');
   const dbProxy = await settings.getSetting('seller_proxy_url').catch(() => null);
-  const proxy = dbProxy || process.env.SELLER_PROXY_URL || process.env.PROXY_URL;
+  // SCRAPER_NO_PROXY=1 runs the browser on the direct connection (no proxy).
+  // Useful on a trusted residential IP where datacenter proxies raise bot scores.
+  const noProxy = process.env.SCRAPER_NO_PROXY === '1';
+  const proxy = noProxy ? null : dbProxy || process.env.SELLER_PROXY_URL || process.env.PROXY_URL;
   let proxyAuth = null;
   let hasProxy = false;
   if (proxy) {

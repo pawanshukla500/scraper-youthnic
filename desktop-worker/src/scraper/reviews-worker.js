@@ -1,0 +1,144 @@
+'use strict';
+
+const EventEmitter = require('events');
+const path = require('path');
+const fs = require('fs');
+const db = require('../db/db-client');
+
+function findRootSrc() {
+  const candidates = [
+    path.resolve(__dirname, '..', '..', '..', 'src'),
+    path.resolve(__dirname, '..', '..', 'src'),
+    path.resolve(process.cwd(), 'src'),
+  ];
+  for (const c of candidates) {
+    if (fs.existsSync(path.join(c, 'scraper', 'reviews', 'runner.js'))) return c;
+  }
+  return candidates[0];
+}
+
+const rootSrc = findRootSrc();
+const { runReviewScrape, cleanIdentifiers } = require(path.join(rootSrc, 'scraper', 'reviews', 'runner'));
+
+class ReviewsWorker extends EventEmitter {
+  constructor() {
+    super();
+    this.isRunning = false;
+    this.shouldAbort = false;
+    this.currentJobId = null;
+  }
+
+  log(level, message) {
+    const entry = { level, message, timestamp: new Date().toISOString() };
+    this.emit('log', entry);
+    console.log(`[REVIEWS WORKER] [${level.toUpperCase()}] ${message}`);
+  }
+
+  async stop() {
+    if (!this.isRunning) return;
+    this.log('warn', 'Reviews scraping cancellation requested...');
+    this.shouldAbort = true;
+    if (this.currentJobId) {
+      try {
+        await db.query(
+          `UPDATE review_scrape_jobs SET status = 'cancelled', finished_at = now() WHERE id = $1`,
+          [this.currentJobId]
+        );
+      } catch (_) {}
+    }
+    this.isRunning = false;
+    this.emit('cancelled');
+  }
+
+  async run({
+    marketplace = 'flipkart',
+    identifiers = [],
+    lookbackDays = 20,
+    maxPages = 10,
+    purgePrevious = false,
+    triggeredBy = 'desktop-worker',
+    existingJobId = null
+  } = {}) {
+    if (this.isRunning) {
+      throw new Error('Reviews scraper is already running.');
+    }
+
+    this.isRunning = true;
+    this.shouldAbort = false;
+
+    try {
+      this.log('info', 'Connecting to database and validating Reviews schema...');
+      await db.ensureSchema();
+
+      let mp = String(marketplace || 'flipkart').toLowerCase();
+      let targetIds = Array.isArray(identifiers) ? identifiers : [];
+
+      if (existingJobId) {
+        this.currentJobId = Number(existingJobId);
+        const jobRow = await db.query(
+          `SELECT marketplace, identifiers, lookback_days, max_pages FROM review_scrape_jobs WHERE id = $1`,
+          [this.currentJobId]
+        );
+        if (jobRow.rows.length) {
+          const r = jobRow.rows[0];
+          mp = r.marketplace || mp;
+          targetIds = r.identifiers || targetIds;
+          lookbackDays = r.lookback_days || lookbackDays;
+          maxPages = r.max_pages || maxPages;
+        }
+        this.log('info', `Claimed existing Reviews Job #${this.currentJobId} (${mp}).`);
+      } else {
+        const cleaned = cleanIdentifiers(targetIds, mp);
+        const insertRes = await db.query(
+          `INSERT INTO review_scrape_jobs
+             (marketplace, status, identifiers, total, processed, ok_count, fail_count, lookback_days, max_pages, triggered_by)
+           VALUES ($1, 'running', $2::jsonb, 0, 0, 0, 0, $3, $4, $5)
+           RETURNING id`,
+          [mp, JSON.stringify(cleaned), lookbackDays, maxPages, triggeredBy]
+        );
+        this.currentJobId = insertRes.rows[0].id;
+        targetIds = cleaned;
+        this.log('info', `Registered new Reviews Job #${this.currentJobId} (${mp}).`);
+      }
+
+      if (this.shouldAbort) {
+        if (this.currentJobId) {
+          await db.query(`UPDATE review_scrape_jobs SET status = 'cancelled', finished_at = now() WHERE id = $1`, [this.currentJobId]);
+        }
+        return { status: 'cancelled' };
+      }
+
+      this.log('info', `Starting Reviews scrape for ${targetIds.length} ${mp} product identifier(s)...`);
+
+      const outcome = await runReviewScrape({
+        jobId: this.currentJobId,
+        marketplace: mp,
+        identifiers: targetIds,
+        lookbackDays,
+        maxPages,
+        purgePrevious
+      });
+
+      this.log('success', `Reviews scrape completed successfully.`);
+      this.emit('complete', outcome);
+      return outcome;
+    } catch (err) {
+      this.log('error', `Reviews scraper error: ${err.message}`);
+      if (this.currentJobId) {
+        try {
+          await db.query(
+            `UPDATE review_scrape_jobs SET status = 'failed', error_message = $1, finished_at = now() WHERE id = $2`,
+            [err.message, this.currentJobId]
+          );
+        } catch (_) {}
+      }
+      this.emit('error', err);
+      throw err;
+    } finally {
+      this.isRunning = false;
+      this.currentJobId = null;
+    }
+  }
+}
+
+module.exports = new ReviewsWorker();

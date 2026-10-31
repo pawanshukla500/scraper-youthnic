@@ -94,6 +94,12 @@
           <td class="muted"><%= j.triggered_by || '--' %></td>
           <td class="mono"><%= fmtDate(j.started_at) %></td>
         </tr>
+        <% if ((j.status === 'failed' || j.status === 'cancelled') && j.error_message) { %>
+          <tr>
+            <td></td>
+            <td colspan="6" style="font-size:0.78rem;color:var(--err)">↳ <%= j.error_message %></td>
+          </tr>
+        <% } %>
       <% }) %>
     </tbody>
   </table>

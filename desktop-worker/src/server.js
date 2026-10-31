@@ -29,7 +29,7 @@ let configPath = resolvedConfig.path;
 
 // 2. Populate environment variables before requiring any scraper modules
 if (!process.env.DATABASE_URL) {
-  process.env.DATABASE_URL = initialConfig.databaseUrl || 'postgresql://pawanshukla:Xchange4SQL%24@200.141.1.119:5433/scapingtoo';
+  process.env.DATABASE_URL = initialConfig.databaseUrl || process.env.DATABASE_URL || 'postgresql://postgres:postgres@localhost:5432/flipkart_scraper';
 }
 if (!process.env.FLIPKART_EMAIL) {
   process.env.FLIPKART_EMAIL = 'seller@local';
@@ -47,6 +47,10 @@ const browserService = require('./scraper/browser-service');
 const offerWorker = require('./scraper/offer-worker');
 const priceWorker = require('./scraper/price-worker');
 const recallWorker = require('./scraper/recall-worker');
+const activeListingsWorker = require('./scraper/active-listings-worker');
+const amazonWorker = require('./scraper/amazon-worker');
+const myntraWorker = require('./scraper/myntra-worker');
+const reviewsWorker = require('./scraper/reviews-worker');
 const cronManager = require('./scheduler/cron-manager');
 const githubUpdater = require('./updater/github-updater');
 const authService = require('./auth/auth-service');
@@ -54,6 +58,41 @@ const stagingManager = require('./staging/staging-manager');
 
 const app = express();
 const server = http.createServer(app);
+
+// Loopback origin and host validation to protect local daemon from malicious web pages
+app.use((req, res, next) => {
+  const origin = req.headers.origin;
+  if (origin) {
+    try {
+      const parsedOrigin = new URL(origin);
+      const host = parsedOrigin.hostname;
+      if (host !== '127.0.0.1' && host !== 'localhost') {
+        return res.status(403).json({ error: 'Cross-origin access from external web domains is forbidden.' });
+      }
+    } catch (_) {
+      return res.status(403).json({ error: 'Invalid Origin header.' });
+    }
+  }
+
+  const hostHeader = req.headers.host;
+  if (hostHeader) {
+    const hostOnly = hostHeader.split(':')[0].toLowerCase();
+    if (hostOnly !== '127.0.0.1' && hostOnly !== 'localhost') {
+      return res.status(403).json({ error: 'Invalid Host header for local desktop worker.' });
+    }
+  }
+
+  if (origin) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    if (req.method === 'OPTIONS') {
+      return res.sendStatus(204);
+    }
+  }
+
+  next();
+});
 
 app.use(express.json());
 app.use(express.static(path.join(__dirname, 'ui')));
@@ -116,6 +155,50 @@ recallWorker.on('complete', (c) => {
 recallWorker.on('error', (err) => {
   addLog('Recall', 'error', `FBF Recall Scrape Failed: ${err.message}`);
   broadcastSSE('recall_error', { message: err.message });
+});
+
+// Active Listings Worker Events
+activeListingsWorker.on('log', (e) => addLog('ActiveListings', e.level, e.message));
+activeListingsWorker.on('complete', (c) => {
+  addLog('ActiveListings', 'success', 'Flipkart Active Listings Scrape completed.');
+  broadcastSSE('active_listings_complete', c);
+});
+activeListingsWorker.on('error', (err) => {
+  addLog('ActiveListings', 'error', `Active Listings Scrape Failed: ${err.message}`);
+  broadcastSSE('active_listings_error', { message: err.message });
+});
+
+// Amazon Worker Events
+amazonWorker.on('log', (e) => addLog('Amazon', e.level, e.message));
+amazonWorker.on('complete', (c) => {
+  addLog('Amazon', 'success', `Amazon ASIN Scrape Completed: ${c.count || 0} ASIN(s).`);
+  broadcastSSE('amazon_complete', c);
+});
+amazonWorker.on('error', (err) => {
+  addLog('Amazon', 'error', `Amazon ASIN Scrape Failed: ${err.message}`);
+  broadcastSSE('amazon_error', { message: err.message });
+});
+
+// Myntra Worker Events
+myntraWorker.on('log', (e) => addLog('Myntra', e.level, e.message));
+myntraWorker.on('complete', (c) => {
+  addLog('Myntra', 'success', 'Myntra Scrape completed.');
+  broadcastSSE('myntra_complete', c);
+});
+myntraWorker.on('error', (err) => {
+  addLog('Myntra', 'error', `Myntra Scrape Failed: ${err.message}`);
+  broadcastSSE('myntra_error', { message: err.message });
+});
+
+// Reviews Worker Events
+reviewsWorker.on('log', (e) => addLog('Reviews', e.level, e.message));
+reviewsWorker.on('complete', (c) => {
+  addLog('Reviews', 'success', 'Reviews Scrape completed.');
+  broadcastSSE('reviews_complete', c);
+});
+reviewsWorker.on('error', (err) => {
+  addLog('Reviews', 'error', `Reviews Scrape Failed: ${err.message}`);
+  broadcastSSE('reviews_error', { message: err.message });
 });
 
 cronManager.on('log', (e) => addLog('Scheduler', e.level, e.message));
@@ -191,22 +274,117 @@ async function checkRemotePendingJobs() {
         });
       }
     }
+
+    // 4. Pending/Queued Active Listings Scrapes
+    if (!activeListingsWorker.isRunning) {
+      const claimActive = await db.query(`
+        UPDATE active_listing_jobs
+        SET status = 'running', started_at = now()
+        WHERE id = (
+          SELECT id FROM active_listing_jobs
+          WHERE status IN ('queued', 'pending')
+          ORDER BY id ASC
+          LIMIT 1
+          FOR UPDATE SKIP LOCKED
+        )
+        RETURNING id, triggered_by
+      `);
+      if (claimActive.rows.length > 0) {
+        const job = claimActive.rows[0];
+        addLog('Queue', 'info', `[INSTANT TRIGGER] Claimed queued Active Listings Job #${job.id}. Starting desktop scrape...`);
+        activeListingsWorker.run({ existingJobId: job.id, triggeredBy: job.triggered_by || 'web-dashboard' }).catch(err => {
+          addLog('ActiveListings', 'error', `Remote Active Listings job failed: ${err.message}`);
+        });
+      }
+    }
+
+    // 5. Pending/Queued Amazon ASIN Scrapes
+    if (!amazonWorker.isRunning) {
+      const claimAmazon = await db.query(`
+        UPDATE amazon_asin_scrape_jobs
+        SET status = 'running', started_at = now()
+        WHERE id = (
+          SELECT id FROM amazon_asin_scrape_jobs
+          WHERE status IN ('queued', 'pending')
+          ORDER BY id ASC
+          LIMIT 1
+          FOR UPDATE SKIP LOCKED
+        )
+        RETURNING id, asins, options, triggered_by
+      `);
+      if (claimAmazon.rows.length > 0) {
+        const job = claimAmazon.rows[0];
+        addLog('Queue', 'info', `[INSTANT TRIGGER] Claimed queued Amazon ASIN Job #${job.id}. Starting desktop scrape...`);
+        amazonWorker.run({ existingJobId: job.id, asins: job.asins, options: job.options, triggeredBy: job.triggered_by || 'web-dashboard' }).catch(err => {
+          addLog('Amazon', 'error', `Remote Amazon ASIN job failed: ${err.message}`);
+        });
+      }
+    }
+
+    // 6. Pending/Queued Reviews Scrapes
+    if (!reviewsWorker.isRunning) {
+      const claimReviews = await db.query(`
+        UPDATE review_scrape_jobs
+        SET status = 'running', started_at = now()
+        WHERE id = (
+          SELECT id FROM review_scrape_jobs
+          WHERE status IN ('queued', 'pending')
+          ORDER BY id ASC
+          LIMIT 1
+          FOR UPDATE SKIP LOCKED
+        )
+        RETURNING id, marketplace, identifiers, lookback_days, max_pages, triggered_by
+      `);
+      if (claimReviews.rows.length > 0) {
+        const job = claimReviews.rows[0];
+        addLog('Queue', 'info', `[INSTANT TRIGGER] Claimed queued Reviews Job #${job.id} (${job.marketplace}). Starting desktop scrape...`);
+        reviewsWorker.run({ existingJobId: job.id, marketplace: job.marketplace, identifiers: job.identifiers, lookbackDays: job.lookback_days, maxPages: job.max_pages, triggeredBy: job.triggered_by || 'web-dashboard' }).catch(err => {
+          addLog('Reviews', 'error', `Remote Reviews job failed: ${err.message}`);
+        });
+      }
+    }
+
+    // 7. Pending/Queued Myntra Scrapes
+    if (!myntraWorker.isRunning) {
+      const claimMyntra = await db.query(`
+        UPDATE myntra_scrape_jobs
+        SET status = 'running', started_at = now()
+        WHERE id = (
+          SELECT id FROM myntra_scrape_jobs
+          WHERE status IN ('queued', 'pending')
+          ORDER BY id ASC
+          LIMIT 1
+          FOR UPDATE SKIP LOCKED
+        )
+        RETURNING id, start_url, category_id, category_ids, max_pages, max_products, delay_ms, triggered_by
+      `);
+      if (claimMyntra.rows.length > 0) {
+        const job = claimMyntra.rows[0];
+        addLog('Queue', 'info', `[INSTANT TRIGGER] Claimed queued Myntra Job #${job.id}. Starting desktop scrape...`);
+        myntraWorker.run({ existingJobId: job.id, startUrl: job.start_url, categoryIds: job.category_ids, maxPages: job.max_pages, maxProducts: job.max_products, delayMs: job.delay_ms, triggeredBy: job.triggered_by || 'web-dashboard' }).catch(err => {
+          addLog('Myntra', 'error', `Remote Myntra job failed: ${err.message}`);
+        });
+      }
+    }
   } catch (err) {
     // DB might be temporarily reconnecting
   }
 }
 
 // Start PostgreSQL LISTEN on channel "job_queue_events" (<50ms instant trigger)
-db.startQueueListener(
-  (event) => {
-    addLog('Queue', 'info', `[NOTIFY] Instant event on table "${event.table}" for Job #${event.id} (Status: ${event.status})`);
-    checkRemotePendingJobs();
-  },
-  (level, msg) => addLog('Queue', level, msg)
-);
+// Skipped in verification mode (DESKTOP_NO_AUTOSTART=1) so probes never claim jobs.
+if (process.env.DESKTOP_NO_AUTOSTART !== '1') {
+  db.startQueueListener(
+    (event) => {
+      addLog('Queue', 'info', `[NOTIFY] Instant event on table "${event.table}" for Job #${event.id} (Status: ${event.status})`);
+      checkRemotePendingJobs();
+    },
+    (level, msg) => addLog('Queue', level, msg)
+  );
 
-// Fallback interval (runs every 15 seconds as a safety net against network blips)
-setInterval(checkRemotePendingJobs, 15000);
+  // Fallback interval (runs every 15 seconds as a safety net against network blips)
+  setInterval(checkRemotePendingJobs, 15000);
+}
 
 // Server-Sent Events (SSE) Clients
 const sseClients = new Set();
@@ -236,6 +414,11 @@ app.get('/api/events', (req, res) => {
   res.write(`event: initial_state\ndata: ${JSON.stringify({
     offerRunning: offerWorker.isRunning,
     priceRunning: priceWorker.isRunning,
+    recallRunning: recallWorker.isRunning,
+    activeListingsRunning: activeListingsWorker.isRunning,
+    amazonRunning: amazonWorker.isRunning,
+    myntraRunning: myntraWorker.isRunning,
+    reviewsRunning: reviewsWorker.isRunning,
     user: authService.getSavedUser(),
     staging: stagingManager.getStagingStats(),
     logs: logBuffer.slice(-50)
@@ -302,6 +485,11 @@ app.get('/api/status', async (req, res) => {
     browserPath: browserService.resolveBrowserPath(),
     offerRunning: offerWorker.isRunning,
     priceRunning: priceWorker.isRunning,
+    recallRunning: recallWorker.isRunning,
+    activeListingsRunning: activeListingsWorker.isRunning,
+    amazonRunning: amazonWorker.isRunning,
+    myntraRunning: myntraWorker.isRunning,
+    reviewsRunning: reviewsWorker.isRunning,
     pipelineRunning: cronManager.isPipelineRunning,
     scheduler: cronManager.getStatus(),
     system: {
@@ -382,6 +570,21 @@ app.post('/api/login/open', requireAuth, async (req, res) => {
   res.json({ success: true, message: 'Login window launched.' });
 });
 
+app.post('/api/login/auto', requireAuth, async (req, res) => {
+  addLog('Session', 'info', 'Starting automated Flipkart Seller login with human typing cadence...');
+  browserService.launchLoginWindow({
+    onStatus: (msg) => addLog('Session', 'info', msg)
+  }).then((result) => {
+    broadcastSSE('login_update', result);
+    if (result.loggedIn) {
+      addLog('Session', 'success', 'Automated seller login succeeded and session saved!');
+    }
+  }).catch((err) => {
+    addLog('Session', 'error', `Auto-login error: ${err.message}`);
+  });
+  res.json({ success: true, message: 'Automated human seller login started.' });
+});
+
 app.get('/api/login/status', async (req, res) => {
   const status = await browserService.checkSavedLoginState();
   res.json(status);
@@ -397,6 +600,57 @@ app.post('/api/recalls/start', requireAuth, async (req, res) => {
   res.json({ success: true, message: 'FBF Recall scraper started.' });
 });
 
+// 7c. Active Listings Controls
+app.post('/api/active-listings/start', requireAuth, async (req, res) => {
+  if (activeListingsWorker.isRunning) return res.status(400).json({ error: 'Active listings scraper is already running.' });
+  activeListingsWorker.run({ triggeredBy: req.user?.email || 'desktop-manual' }).catch(() => {});
+  res.json({ success: true, message: 'Active listings scraper started.' });
+});
+
+app.post('/api/active-listings/stop', requireAuth, async (req, res) => {
+  await activeListingsWorker.stop();
+  res.json({ success: true, message: 'Active listings scraper stopped.' });
+});
+
+// 7d. Amazon Scraper Controls
+app.post('/api/amazon/start', requireAuth, async (req, res) => {
+  if (amazonWorker.isRunning) return res.status(400).json({ error: 'Amazon scraper is already running.' });
+  const { asins = [], mode = 'browser', workers = 2 } = req.body || {};
+  amazonWorker.run({ asins, options: { mode, workers }, triggeredBy: req.user?.email || 'desktop-manual' }).catch(() => {});
+  res.json({ success: true, message: 'Amazon scraper started.' });
+});
+
+app.post('/api/amazon/stop', requireAuth, async (req, res) => {
+  await amazonWorker.stop();
+  res.json({ success: true, message: 'Amazon scraper stopped.' });
+});
+
+// 7e. Myntra Scraper Controls
+app.post('/api/myntra/start', requireAuth, async (req, res) => {
+  if (myntraWorker.isRunning) return res.status(400).json({ error: 'Myntra scraper is already running.' });
+  const { startUrl, categoryIds, maxPages, maxProducts, delayMs } = req.body || {};
+  myntraWorker.run({ startUrl, categoryIds, maxPages, maxProducts, delayMs, triggeredBy: req.user?.email || 'desktop-manual' }).catch(() => {});
+  res.json({ success: true, message: 'Myntra scraper started.' });
+});
+
+app.post('/api/myntra/stop', requireAuth, async (req, res) => {
+  await myntraWorker.stop();
+  res.json({ success: true, message: 'Myntra scraper stopped.' });
+});
+
+// 7f. Reviews Scraper Controls
+app.post('/api/reviews/start', requireAuth, async (req, res) => {
+  if (reviewsWorker.isRunning) return res.status(400).json({ error: 'Reviews scraper is already running.' });
+  const { marketplace = 'flipkart', identifiers = [], lookbackDays = 20, maxPages = 10, purgePrevious = false } = req.body || {};
+  reviewsWorker.run({ marketplace, identifiers, lookbackDays, maxPages, purgePrevious, triggeredBy: req.user?.email || 'desktop-manual' }).catch(() => {});
+  res.json({ success: true, message: 'Reviews scraper started.' });
+});
+
+app.post('/api/reviews/stop', requireAuth, async (req, res) => {
+  await reviewsWorker.stop();
+  res.json({ success: true, message: 'Reviews scraper stopped.' });
+});
+
 app.post('/api/recalls/stop', requireAuth, async (req, res) => {
   await recallWorker.stop();
   res.json({ success: true, message: 'FBF Recall scraper stopped.' });
@@ -406,18 +660,36 @@ app.get('/api/recalls/status', (req, res) => {
   res.json({ isRunning: recallWorker.isRunning, currentJobId: recallWorker.currentJobId });
 });
 
+app.post('/api/recalls/otp', requireAuth, (req, res) => {
+  const { jobId, code } = req.body || {};
+  try {
+    const outcome = recallWorker.submitOtp(jobId, code);
+    addLog('Recall', 'success', `OTP submitted for FBF Recall Job #${outcome.jobId} from desktop UI.`);
+    res.json({ success: true, ...outcome });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
 // 8. Scheduler API
 app.get('/api/scheduler', (req, res) => {
   res.json(cronManager.getStatus());
 });
 
 app.post('/api/scheduler', requireAuth, (req, res) => {
-  const { enabled, offerTime, priceTime, intervalHours, autoResume } = req.body || {};
-  cronManager.updateConfig({ enabled, offerTime, priceTime, intervalHours, autoResume });
-  const cfg = getConfig();
-  cfg.scheduler = { ...cfg.scheduler, enabled, offerTime, priceTime, intervalHours, autoResume };
-  saveConfig(cfg);
+  const { enabled, offerTime, priceTime, intervalHours, autoResume, timezone, tasks } = req.body || {};
+  cronManager.updateConfig({ enabled, offerTime, priceTime, intervalHours, autoResume, timezone, tasks });
   res.json({ success: true, scheduler: cronManager.getStatus() });
+});
+
+app.post('/api/scheduler/run', requireAuth, async (req, res) => {
+  const { task } = req.body || {};
+  try {
+    const outcome = await cronManager.runTaskManually(String(task || ''));
+    res.json({ success: true, task, outcome });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
 });
 
 // 9. Auto-Updater API
@@ -478,8 +750,15 @@ app.get('/api/logs', (req, res) => {
 });
 
 // On startup: check for unpushed staging files and start background scheduler
-stagingManager.flushPendingStagedData((m) => addLog('Staging', 'info', m)).catch(() => {});
-cronManager.start();
+// DESKTOP_NO_AUTOSTART=1 keeps verification probes side-effect free: no staging
+// flush, no scheduler, no queue polling - the API stays fully testable.
+if (process.env.DESKTOP_NO_AUTOSTART !== '1') {
+  stagingManager.flushPendingStagedData((m) => addLog('Staging', 'info', m)).catch(() => {});
+  cronManager.start();
+  recallWorker.startOtpRelayPolling();
+} else {
+  addLog('System', 'info', 'Autostart disabled via DESKTOP_NO_AUTOSTART=1 (verification mode).');
+}
 
 const PORT = process.env.DESKTOP_PORT || getConfig().port || 48291;
 server.listen(PORT, '127.0.0.1', () => {

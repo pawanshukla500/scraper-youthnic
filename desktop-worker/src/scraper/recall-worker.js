@@ -21,6 +21,8 @@ function findRootSrc() {
 
 const rootSrc = findRootSrc();
 const { runRecallScrape } = require(path.join(rootSrc, 'scraper', 'recall-runner'));
+// Same otp-bus instance the runner waits on (in-process handoff for Seller Hub OTP).
+const otpBus = require(path.join(rootSrc, 'utils', 'otp-bus'));
 
 class RecallWorker extends EventEmitter {
   constructor() {
@@ -34,6 +36,68 @@ class RecallWorker extends EventEmitter {
     const entry = { level, message, timestamp: new Date().toISOString() };
     this.emit('log', entry);
     console.log(`[RECALL WORKER] [${level.toUpperCase()}] ${message}`);
+  }
+
+  submitOtp(jobId, code) {
+    const id = Number(jobId);
+    const clean = String(code || '').trim();
+    if (!Number.isFinite(id) || !clean) {
+      throw new Error('jobId and code are required.');
+    }
+    if (!this.isRunning || (this.currentJobId != null && this.currentJobId !== id)) {
+      throw new Error(`No active recall job #${id} waiting for OTP on this worker.`);
+    }
+    otpBus.submitOtp(`recall:${id}`, clean);
+    this.log('info', `OTP submitted for FBF Recall Job #${id}.`);
+    return { jobId: id };
+  }
+
+  /**
+   * Claim OTP codes relayed via recall_otp_relay (submitted from the web
+   * dashboard while this worker runs the browser in another process).
+   * Delivers only codes for the currently running job; returns count handled.
+   */
+  async claimRelayedOtp() {
+    if (!this.isRunning || this.currentJobId == null) return 0;
+    let rows = [];
+    try {
+      const res = await db.query(
+        `SELECT id, job_id, code FROM recall_otp_relay
+         WHERE consumed_at IS NULL AND job_id = $1 ORDER BY id`,
+        [this.currentJobId]
+      );
+      rows = res.rows;
+    } catch (_) {
+      return 0;
+    }
+    let handled = 0;
+    for (const row of rows) {
+      try {
+        otpBus.submitOtp(`recall:${Number(row.job_id)}`, String(row.code).trim());
+        await db.query('UPDATE recall_otp_relay SET consumed_at = now() WHERE id = $1', [row.id]);
+        this.log('info', `Relayed OTP delivered for FBF Recall Job #${row.job_id}.`);
+        handled += 1;
+      } catch (_) {}
+    }
+    try {
+      await db.query(`DELETE FROM recall_otp_relay WHERE consumed_at < now() - interval '1 day'`);
+    } catch (_) {}
+    return handled;
+  }
+
+  startOtpRelayPolling(intervalMs = 10_000) {
+    this.stopOtpRelayPolling();
+    this._otpRelayTimer = setInterval(() => {
+      this.claimRelayedOtp().catch(() => {});
+    }, intervalMs);
+    if (this._otpRelayTimer.unref) this._otpRelayTimer.unref();
+  }
+
+  stopOtpRelayPolling() {
+    if (this._otpRelayTimer) {
+      clearInterval(this._otpRelayTimer);
+      this._otpRelayTimer = null;
+    }
   }
 
   async stop() {
@@ -82,6 +146,13 @@ class RecallWorker extends EventEmitter {
         );
         this.currentJobId = jobInsert.rows[0].id;
         this.log('info', `Registered FBF Recall Job #${this.currentJobId} on PostgreSQL.`);
+      }
+
+      if (this.shouldAbort) {
+        if (this.currentJobId) {
+          await db.query(`UPDATE recall_scrape_jobs SET status = 'cancelled', finished_at = now() WHERE id = $1`, [this.currentJobId]);
+        }
+        return { status: 'cancelled' };
       }
 
       // 2. Prepare logger adapter

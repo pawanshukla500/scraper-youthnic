@@ -80,9 +80,11 @@ class AuthService {
     // Check expiry (e.g. 90 days)
     if (Date.now() > tokenObj.expiresAt) return false;
 
-    // Verify HMAC
+    // Verify HMAC using constant-time comparison
     const expectedSig = signPayload(`${tokenObj.user.id}:${tokenObj.user.email}:${tokenObj.expiresAt}`);
-    return expectedSig === tokenObj.token;
+    const bufA = Buffer.from(expectedSig);
+    const bufB = Buffer.from(String(tokenObj.token || ''));
+    return bufA.length === bufB.length && crypto.timingSafeEqual(bufA, bufB);
   }
 
   async login(email, password) {
@@ -106,24 +108,11 @@ class AuthService {
 
     let isValid = false;
 
-    // 1. Verify bcrypt hash from database
+    // Verify bcrypt hash from database
     if (user.password_hash) {
       try {
         isValid = await bcrypt.compare(password, user.password_hash);
       } catch (_) {}
-    }
-
-    // 2. Admin fallback credentials check (matching web dashboard logic in src/utils/auth.js)
-    if (!isValid && (user.role === 'admin' || user.email === 'returnorders@vbexports.co.in')) {
-      const allowedAdminPasswords = ['Xchange4SCAPER$', 'Xchange4SQL$', 'admin123'];
-      if (allowedAdminPasswords.includes(password)) {
-        isValid = true;
-        // Auto sync re-hashed password to database
-        try {
-          const newHash = await bcrypt.hash(password, 10);
-          await db.query(`UPDATE users SET password_hash = $1 WHERE id = $2`, [newHash, user.id]);
-        } catch (_) {}
-      }
     }
 
     if (!isValid) {

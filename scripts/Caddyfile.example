@@ -1,0 +1,11 @@
+# Optional HTTPS (Caddy) — run when you have a domain; do not enable until ready.
+#
+# Example Caddyfile:
+#   scrape.example.com {
+#     reverse_proxy 127.0.0.1:8080
+#   }
+#
+# Then set in .env:
+#   COOKIE_SECURE=true
+#
+# Until HTTPS is live, keep COOKIE_SECURE=false on the droplet.

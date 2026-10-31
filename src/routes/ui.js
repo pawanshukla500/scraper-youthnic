@@ -11,6 +11,8 @@ const neonAuth = require('../utils/neonAuth');
 const priceJobManager = require('../jobs/priceJobManager');
 const recallJobManager = require('../jobs/recallJobManager');
 const myntraJobManager = require('../jobs/myntraJobManager');
+const reviewsJobManager = require('../jobs/reviewsJobManager');
+const amazonAsinJobManager = require('../jobs/amazonAsinJobManager');
 const activeListingsJobManager = require('../jobs/activeListingsJobManager');
 const settings = require('../utils/settings');
 const logger = require('../utils/logger');
@@ -25,6 +27,40 @@ const db = offerDb;
 const router = express.Router();
 
 /** Automatically sanitize any error strings passed to res.render */
+// CSRF Protection: Validate Origin / Referer on state-modifying requests
+router.use((req, res, next) => {
+  if (['POST', 'PUT', 'DELETE', 'PATCH'].includes(req.method)) {
+    if (['/login', '/forgot-password', '/reset-password'].includes(req.path)) {
+      return next();
+    }
+    const origin = req.headers.origin;
+    const referer = req.headers.referer;
+    const host = req.headers.host;
+    if (origin) {
+      try {
+        const originHost = new URL(origin).host;
+        if (originHost !== host) {
+          logger.warn({ origin, host, path: req.path }, 'CSRF check failed: Origin does not match Host');
+          return res.status(403).send('Cross-site request forgery detected.');
+        }
+      } catch (_) {
+        return res.status(403).send('Invalid Origin header.');
+      }
+    } else if (referer) {
+      try {
+        const refererHost = new URL(referer).host;
+        if (refererHost !== host) {
+          logger.warn({ referer, host, path: req.path }, 'CSRF check failed: Referer does not match Host');
+          return res.status(403).send('Cross-site request forgery detected.');
+        }
+      } catch (_) {
+        return res.status(403).send('Invalid Referer header.');
+      }
+    }
+  }
+  next();
+});
+
 router.use((req, res, next) => {
   const origRender = res.render.bind(res);
   res.render = function (view, locals, callback) {
@@ -35,6 +71,18 @@ router.use((req, res, next) => {
   };
   next();
 });
+
+function requireDownloadAccess(req, res, next) {
+  if (req.user?.role === 'admin') return next();
+  if (req.user?.access?.can_download === false) {
+    return res.status(403).render('forbidden', {
+      title: 'Download restricted',
+      message: 'Data download is not permitted for your account.',
+      hideSidebar: false,
+    });
+  }
+  next();
+}
 
 function requirePageAuth(req, res, next) {
   if (!req.isAuthenticated) return res.redirect('/login');
@@ -351,11 +399,11 @@ router.get('/', requirePageAuth, async (req, res) => {
   const [{ rows: offerJobs }, { rows: priceJobs }, { rows: offerStats }, { rows: priceStats }] =
     await Promise.all([
       db.query(
-        `SELECT id, status, processed, total_offers, started_at
+        `SELECT id, status, processed, total_offers, started_at, finished_at, error_message
          FROM scrape_jobs ORDER BY id DESC LIMIT 1`
       ),
       priceDb.query(
-        `SELECT id, status, processed, total, ok_count, fail_count, started_at
+        `SELECT id, status, processed, total, ok_count, fail_count, started_at, finished_at, error_message
          FROM price_scrape_jobs WHERE scrape_date = CURRENT_DATE
          ORDER BY id DESC LIMIT 1`
       ),
@@ -431,8 +479,90 @@ router.get('/', requirePageAuth, async (req, res) => {
     logger.warn({ err: err.message }, 'Failed to query 7-day velocity');
   }
 
+  // Worker status strip: latest job per family (each source optional).
+  const workerStatus = [];
+  const toState = (status) => {
+    const v = String(status || '').toLowerCase();
+    if (v === 'running') return 'running';
+    if (v === 'queued' || v === 'pending') return 'scheduled';
+    if (v === 'awaiting_otp' || v === 'cancelling') return 'paused';
+    if (v === 'failed' || v === 'cancelled') return 'failed';
+    if (v === 'success' || v === 'partial') return 'idle';
+    return 'offline';
+  };
+  const fmtTs = (d) => {
+    try {
+      return d ? new Date(d).toISOString().slice(0, 16).replace('T', ' ') : null;
+    } catch (_) {
+      return null;
+    }
+  };
+  const fmtDur = (a, b) => {
+    try {
+      if (!a || !b) return null;
+      const sec = Math.max(0, Math.round((new Date(b) - new Date(a)) / 1000));
+      if (sec < 60) return `${sec}s`;
+      const m = Math.floor(sec / 60);
+      return m < 60 ? `${m}m ${sec % 60}s` : `${Math.floor(m / 60)}h ${m % 60}m`;
+    } catch (_) {
+      return null;
+    }
+  };
+  const pushWorker = (name, job) => {
+    const state = job ? toState(job.status) : 'offline';
+    workerStatus.push({
+      name,
+      state,
+      detail: job
+        ? `#${job.id} ${job.status}${job.error_message ? ' - ' + String(job.error_message).slice(0, 90) : ''}`
+        : 'No jobs recorded',
+      lastRun: job ? fmtTs(job.started_at) : null,
+      duration: job ? fmtDur(job.started_at, job.finished_at) : null,
+    });
+  };
+  pushWorker('Offers', offerJobs[0]);
+  pushWorker('Prices', priceJobs[0]);
+  try {
+    const rows = await recallJobManager.recentJobs(1);
+    pushWorker('FBF Recall', rows[0]);
+  } catch (err) {
+    logger.warn({ err: err.message }, 'recall latest job lookup failed');
+    pushWorker('FBF Recall', null);
+  }
+  try {
+    const { rows } = await db.query(
+      'SELECT id, status, started_at, finished_at, error_message FROM active_listing_jobs ORDER BY id DESC LIMIT 1'
+    );
+    pushWorker('Active Listings', rows[0]);
+  } catch (err) {
+    logger.warn({ err: err.message }, 'active listings latest job lookup failed');
+    pushWorker('Active Listings', null);
+  }
+  try {
+    const rows = await myntraJobManager.recentJobs(1);
+    pushWorker('Myntra', rows[0]);
+  } catch (err) {
+    logger.warn({ err: err.message }, 'myntra latest job lookup failed');
+    pushWorker('Myntra', null);
+  }
+  try {
+    const rows = await reviewsJobManager.listRecentJobs({ limit: 1 });
+    pushWorker('Reviews', rows[0]);
+  } catch (err) {
+    logger.warn({ err: err.message }, 'reviews latest job lookup failed');
+    pushWorker('Reviews', null);
+  }
+  try {
+    const rows = await amazonAsinJobManager.listRecentJobs({ limit: 1 });
+    pushWorker('Amazon', rows[0]);
+  } catch (err) {
+    logger.warn({ err: err.message }, 'amazon latest job lookup failed');
+    pushWorker('Amazon', null);
+  }
+
   res.render('overview', {
     title: 'Dashboard',
+    workerStatus,
     stats: {
       ...stats[0],
       price_pending: Math.max(0, unique - priced),
@@ -1932,7 +2062,7 @@ router.get('/reviews', requirePageAuth, async (req, res) => {
   });
 });
 
-router.get('/reviews/export.csv', requirePageAuth, async (req, res) => {
+router.get('/reviews/export.csv', requirePageAuth, requireDownloadAccess, async (req, res) => {
   const reviewsDb = require('../db/reviewsDb');
   const { stringify } = require('csv-stringify/sync');
   await reviewsDb.ensureSchema();
@@ -1981,7 +2111,7 @@ router.get('/reviews/export.csv', requirePageAuth, async (req, res) => {
   res.send(csv);
 });
 
-router.get('/reviews/export.xlsx', requirePageAuth, async (req, res) => {
+router.get('/reviews/export.xlsx', requirePageAuth, requireDownloadAccess, async (req, res) => {
   try {
     const reviewsDb = require('../db/reviewsDb');
     const { buildReviewsExportWorkbook } = require('../utils/xlsx');
@@ -2027,7 +2157,7 @@ router.get('/reviews/export.xlsx', requirePageAuth, async (req, res) => {
   }
 });
 
-router.get('/reviews/export-reviews.xlsx', requirePageAuth, async (req, res) => {
+router.get('/reviews/export-reviews.xlsx', requirePageAuth, requireDownloadAccess, async (req, res) => {
   try {
     const reviewsDb = require('../db/reviewsDb');
     const { buildWrittenReviewsWorkbook } = require('../utils/xlsx');
@@ -2083,7 +2213,7 @@ router.get('/reviews/export-reviews.xlsx', requirePageAuth, async (req, res) => 
   }
 });
 
-router.get('/reviews/export-reviews.csv', requirePageAuth, async (req, res) => {
+router.get('/reviews/export-reviews.csv', requirePageAuth, requireDownloadAccess, async (req, res) => {
   try {
     const reviewsDb = require('../db/reviewsDb');
     const { stringify } = require('csv-stringify/sync');
@@ -2188,7 +2318,7 @@ router.get('/reviews/products', requirePageAuth, async (req, res) => {
   return res.redirect('/reviews' + qs);
 });
 
-router.get('/reviews/:marketplace/:identifier/export-reviews.xlsx', requirePageAuth, async (req, res) => {
+router.get('/reviews/:marketplace/:identifier/export-reviews.xlsx', requirePageAuth, requireDownloadAccess, async (req, res) => {
   try {
     const reviewsDb = require('../db/reviewsDb');
     const { buildWrittenReviewsWorkbook } = require('../utils/xlsx');
@@ -2229,7 +2359,7 @@ router.get('/reviews/:marketplace/:identifier/export-reviews.xlsx', requirePageA
   }
 });
 
-router.get('/reviews/:marketplace/:identifier/export.xlsx', requirePageAuth, async (req, res) => {
+router.get('/reviews/:marketplace/:identifier/export.xlsx', requirePageAuth, requireDownloadAccess, async (req, res) => {
   try {
     const reviewsDb = require('../db/reviewsDb');
     const { buildReviewsExportWorkbook } = require('../utils/xlsx');
@@ -2263,7 +2393,7 @@ router.get('/reviews/:marketplace/:identifier/export.xlsx', requirePageAuth, asy
   }
 });
 
-router.get('/reviews/:marketplace/:identifier/export.csv', requirePageAuth, async (req, res) => {
+router.get('/reviews/:marketplace/:identifier/export.csv', requirePageAuth, requireDownloadAccess, async (req, res) => {
   const reviewsDb = require('../db/reviewsDb');
   const { stringify } = require('csv-stringify/sync');
   await reviewsDb.ensureSchema();

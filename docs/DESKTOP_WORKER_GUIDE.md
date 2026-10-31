@@ -84,6 +84,80 @@ Flipkart-Scraper-Worker-Tool/
 
 ---
 
+## Per-Task Scheduler, Manual Runs & Recall OTP (Oct 2026 update)
+
+- The background scheduler now covers all 7 tasks (offers, prices, recall,
+  active listings, amazon, myntra, reviews). Each task has its own enable
+  flag, daily time (`HH:MM`) and active weekdays in `worker-config.json`
+  under `scheduler.tasks`. Times are interpreted in `scheduler.timezone`
+  (default `Asia/Kolkata`); the UI shows the resolved offset label.
+- Schedules persist across restarts, survive a closed dashboard, and missed
+  runs are caught up once at startup. Only one worker runs at a time; a
+  second due task is deferred to the next tick.
+- Scheduler tab: per-task enable/time rows with next-run countdown and last
+  result/duration, plus a **Run Now** button per task
+  (`POST /api/scheduler/run { task }`).
+- FBF Recall OTP: when a recall run waits for Seller Hub OTP, enter the code
+  in Scheduler tab → **FBF Recall OTP**
+  (`POST /api/recalls/otp { jobId, code }`). It resolves the same in-process
+  otp-bus the runner blocks on. Regression test:
+  `node scripts/test-recall-otp-handoff.js` (also in `npm test`).
+- Restart-restore test: `node scripts/test-scheduler-persist.js`
+  (legacy compat, due computation, persist → reload roundtrip with
+  byte-restore of `worker-config.json`).
+- Cross-process OTP relay: the web dashboard `POST /api/recall-otp` both
+  submits to the local otp-bus and inserts a `recall_otp_relay` row
+  (`migrations/021_recall_otp_relay.sql`). A desktop-claimed run picks the
+  code up via `recallWorker.claimRelayedOtp()` (10s poll started with the
+  server) and marks it consumed exactly once. Regression test:
+  `node scripts/test-otp-relay.js`.
+- Calm human-paced login (`src/scraper/login.js`): the flow is a strict
+  step machine (open-homepage → check-session → open-login → enter-email
+  → go-to-password → enter-password → submit → settle-auth) with a
+  single-flight guard, a no-interaction beat between actions, per-step
+  verification (field accepted? transition happened?) and step-named
+  errors. Credentials always come from Settings (`app_settings`), never
+  typed anywhere else. Regression test: `node scripts/test-login-sequencing.js`.
+- Stable recall browser identity: runs use persistent profile
+  `data/chrome-recall-profile` instead of a fresh temp profile, and
+  `SCRAPER_NO_PROXY=1` is available for trusted direct connections.
+- Safe verification boot: `DESKTOP_NO_AUTOSTART=1 node desktop-worker/src/server.js`
+  disables scheduler, staging flush and queue polling so probes never launch
+  real scrapes.
+
+## FBF Recall live-verification findings (Oct 30, job #15–#19)
+
+- Fixed: detached-frame crashes (retry-after-settle helpers), empty-shell
+  logins (content-hydration wait + single reload in `login.js`), flaky
+  email→password transition (alternating Next-click/Enter retry loop).
+- Verified live: fresh login reaches the dashboard; the session is persisted
+  to `seller_sessions`; the next run restores it (`Seller Hub session valid`,
+  no re-login).
+- Remaining: the recall app route (`#dashboard/fa/newRecall?state=COMPLETED`)
+  renders an empty shell and bounces to the marketing homepage when the
+  session is not fully privileged for the FA module. `navigateToRecallPage`
+  now throws an explicit re-login/selector-drift error instead of the
+  misleading `Bulk Recall File button not found`.
+- Repeated automated logins triggered a reCAPTCHA Enterprise challenge and
+  the CapSolver key is invalid/insufficient, so do not hammer login.
+  Intended path: one legitimate login via the desktop app Session tab
+  (visible browser, solves any challenge as a human), then scheduled runs
+  reuse the persisted session. A full recall download still needs that
+  privileged session plus confirmation of the current FA module route.
+
+## Flipkart rate-card persistence (Oct 30)
+
+- New `flipkart_rate_cards` table (`migrations/020_flipkart_rate_cards.sql`,
+  also in `offerDb.ensureSchema`): `PRIMARY KEY (fsn, fulfillment, section)`,
+  `rows_json JSONB`, `scraped_at/updated_at`.
+- `ratecard-worker.js` now validates each scraped fee table
+  (`normalizeSectionTable`) and upserts via `upsertRateCard`, which compares
+  the canonical JSON first: unchanged tables report `unchanged` and are
+  never rewritten; changed tables report `updated`; new ones `inserted`.
+- Regression test: `node scripts/test-ratecard-upsert.js` (also in
+  `npm test`) covers validation plus live insert → unchanged → updated →
+  invalid → cleanup with `TEST-` rows only.
+
 ## How to Release New Features via GitHub
 
 1. Update the version in `desktop-worker/worker-config.json` (e.g. `"version": "1.1.0"`).

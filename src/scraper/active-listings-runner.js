@@ -63,21 +63,74 @@ async function updateJob(jobId, fields) {
 
 async function persistSession(page, email) {
   const { cookies, localStorageData } = await captureSession(page);
-  await db.query(
-    `INSERT INTO seller_sessions (seller_email, cookies_json, local_storage, is_logged_in, last_validated_at, updated_at)
-     VALUES ($1, $2::jsonb, $3::jsonb, TRUE, now(), now())
-     ON CONFLICT (seller_email) DO UPDATE SET
-       cookies_json = EXCLUDED.cookies_json,
-       local_storage = EXCLUDED.local_storage,
-       is_logged_in = TRUE,
-       last_validated_at = now(),
-       updated_at = now()`,
-    [email, JSON.stringify(cookies), JSON.stringify(localStorageData)]
-  );
+  const accounts = [email];
+  if (email !== 'desktop-manual-session') accounts.push('desktop-manual-session');
+
+  for (const acc of accounts) {
+    await db.query(
+      `INSERT INTO seller_sessions (seller_email, cookies_json, local_storage, is_logged_in, last_validated_at, updated_at)
+       VALUES ($1, $2::jsonb, $3::jsonb, TRUE, now(), now())
+       ON CONFLICT (seller_email) DO UPDATE SET
+         cookies_json = EXCLUDED.cookies_json,
+         local_storage = EXCLUDED.local_storage,
+         is_logged_in = TRUE,
+         last_validated_at = now(),
+         updated_at = now()`,
+      [acc, JSON.stringify(cookies), JSON.stringify(localStorageData)]
+    );
+  }
+
+  // Also write to local application files
+  try {
+    const payload = {
+      sellerEmail: email,
+      savedAt: new Date().toISOString(),
+      cookieCount: cookies.length,
+      cookies,
+      localStorage: localStorageData
+    };
+    const localAppData = process.env.LOCALAPPDATA;
+    const targets = [
+      path.resolve(__dirname, '..', '..', 'data'),
+      localAppData ? path.join(localAppData, 'FlipkartScraperWorker') : null
+    ].filter(Boolean);
+    for (const dir of targets) {
+      try {
+        fs.mkdirSync(dir, { recursive: true });
+        fs.writeFileSync(path.join(dir, 'flipkart-session.json'), JSON.stringify(payload, null, 2), 'utf8');
+        fs.writeFileSync(path.join(dir, 'flipkart-session-cookies.json'), JSON.stringify(cookies, null, 2), 'utf8');
+      } catch (_) {}
+    }
+  } catch (_) {}
 }
 
 async function loadSession(email) {
-  const { rows } = await db.query('SELECT * FROM seller_sessions WHERE seller_email = $1', [email]);
+  let { rows } = await db.query('SELECT * FROM seller_sessions WHERE seller_email = ', [email]);
+  if (!rows.length) {
+    const fallback = await db.query('SELECT * FROM seller_sessions WHERE is_logged_in = true ORDER BY updated_at DESC LIMIT 1');
+    rows = fallback.rows;
+  }
+  if (!rows.length) {
+    try {
+      const localAppData = process.env.LOCALAPPDATA;
+      const candidates = [
+        localAppData ? path.join(localAppData, 'FlipkartScraperWorker', 'flipkart-session.json') : null,
+        path.resolve(__dirname, '..', '..', 'data', 'flipkart-session.json')
+      ].filter(Boolean);
+      for (const c of candidates) {
+        if (fs.existsSync(c)) {
+          const parsed = JSON.parse(fs.readFileSync(c, 'utf8'));
+          if (parsed && Array.isArray(parsed.cookies)) {
+            return {
+              seller_email: parsed.sellerEmail || email,
+              cookies_json: parsed.cookies,
+              local_storage: parsed.localStorage || {}
+            };
+          }
+        }
+      }
+    } catch (_) {}
+  }
   return rows[0] || null;
 }
 

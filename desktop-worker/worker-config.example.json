@@ -1,0 +1,67 @@
+{
+  "version": "1.0.0",
+  "appName": "Flipkart Scraper Desktop Worker",
+  "databaseUrl": "postgresql://postgres:postgres@localhost:5432/flipkart_scraper",
+  "port": 48291,
+  "githubRepo": "pawanshukla500/scraper-youthnic",
+  "autoUpdateCheck": false,
+  "scheduler": {
+    "enabled": true,
+    "offerTime": "09:00",
+    "offerCron": "0 9 * * *",
+    "priceTime": "11:00",
+    "priceCron": "0 11 * * *",
+    "intervalHours": 0,
+    "autoResume": true,
+    "timezone": "Asia/Kolkata",
+    "tasks": {
+      "offers": {
+        "enabled": true,
+        "time": "09:00",
+        "days": [0, 1, 2, 3, 4, 5, 6]
+      },
+      "prices": {
+        "enabled": true,
+        "time": "11:00",
+        "days": [0, 1, 2, 3, 4, 5, 6]
+      },
+      "recall": {
+        "enabled": false,
+        "time": "23:00",
+        "days": [0, 1, 2, 3, 4, 5, 6]
+      },
+      "activeListings": {
+        "enabled": false,
+        "time": "06:00",
+        "days": [0, 1, 2, 3, 4, 5, 6]
+      },
+      "amazon": {
+        "enabled": false,
+        "time": "06:00",
+        "days": [0, 1, 2, 3, 4, 5, 6]
+      },
+      "myntra": {
+        "enabled": false,
+        "time": "01:00",
+        "days": [0, 1, 2, 3, 4, 5, 6]
+      },
+      "reviews": {
+        "enabled": false,
+        "time": "08:00",
+        "days": [0, 1, 2, 3, 4, 5, 6]
+      }
+    }
+  },
+  "scraping": {
+    "offerPauseMs": 2500,
+    "pricePauseMs": 800,
+    "priceBatchSize": 60,
+    "priceWorkers": 3,
+    "recallBatchSize": 50,
+    "activeListingsBatchSize": 50,
+    "amazonWorkers": 2,
+    "myntraWorkers": 2,
+    "blockMediaResources": true,
+    "skipScrapedToday": true
+  }
+}

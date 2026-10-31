@@ -19,7 +19,7 @@ const path = require('path');
 const { Pool } = require('pg');
 
 // Embedded VPS Postgres configuration (Hostinger VPS - Primary DB)
-const DEFAULT_DB_URL = 'postgresql://pawanshukla:Xchange4SQL%24@200.141.1.119:5432/scapingtoo';
+const DEFAULT_DB_URL = process.env.DATABASE_URL || 'postgresql://postgres:postgres@localhost:5432/flipkart_scraper';
 process.env.DATABASE_URL = process.env.DATABASE_URL || DEFAULT_DB_URL;
 process.env.FLIPKART_EMAIL = process.env.FLIPKART_EMAIL || 'manual-seller@vbexports.co.in';
 process.env.FLIPKART_PASSWORD = process.env.FLIPKART_PASSWORD || 'manual-login';

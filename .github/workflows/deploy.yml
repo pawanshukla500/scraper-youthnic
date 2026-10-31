@@ -1,0 +1,48 @@
+name: Deploy to Production (Hostinger VPS / Docker)
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: 'Deployment target'
+        required: true
+        default: 'vps'
+        type: choice
+        options:
+          - 'vps'
+          - 'docker-build-only'
+
+permissions:
+  contents: read
+
+jobs:
+  deploy-vps:
+    name: Deploy to Hostinger VPS
+    runs-on: ubuntu-latest
+    if: github.event.inputs.target == 'vps' || github.event_name == 'push'
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Deploy to Hostinger VPS via SSH
+        if: env.SSH_HOST != ''
+        env:
+          SSH_HOST: ${{ secrets.VPS_HOST }}
+          SSH_USER: ${{ secrets.VPS_USER }}
+          SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          SSH_PORT: ${{ secrets.VPS_PORT || '22' }}
+        run: |
+          echo "Connecting to Hostinger VPS..."
+          mkdir -p ~/.ssh
+          echo "$SSH_KEY" > ~/.ssh/id_rsa
+          chmod 600 ~/.ssh/id_rsa
+          ssh-keyscan -p $SSH_PORT $SSH_HOST >> ~/.ssh/known_hosts
+
+          ssh -i ~/.ssh/id_rsa -p $SSH_PORT $SSH_USER@$SSH_HOST << 'EOF'
+            set -e
+            cd /opt/flipkart-scraper || cd ~/flipkart-scraper || echo "App directory will be created"
+            git pull origin master || git pull origin main
+            npm install --omit=dev
+            pm2 restart flipkart-scraper || pm2 start src/index.js --name flipkart-scraper
+            echo "Deployment to Hostinger VPS completed successfully!"
+          EOF

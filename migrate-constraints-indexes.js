@@ -1,6 +1,6 @@
 const { Pool } = require('pg');
 const pool = new Pool({
-  connectionString: 'postgresql://pawanshukla:Xchange4SQL%24@200.141.1.119:5433/scapingtoo'
+  connectionString: 'postgresql://user:password@localhost:5432/flipkart_scraper'
 });
 
 async function main() {

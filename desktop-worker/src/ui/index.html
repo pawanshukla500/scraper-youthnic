@@ -304,6 +304,98 @@
               </div>
             </div>
           </div>
+
+          <!-- Active Listings Scraper Card -->
+          <div class="action-card">
+            <div class="card-top">
+              <div class="card-title-group">
+                <h3>Flipkart Active Listings</h3>
+                <span id="active-listings-status-pill" class="badge badge-idle">Ready</span>
+              </div>
+              <p>Downloads and processes active catalog inventory directly from Flipkart Seller Hub into the PostgreSQL database.</p>
+            </div>
+            <div class="card-bottom">
+              <div class="button-group">
+                <button id="btn-start-active-listings" class="btn btn-primary">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
+                  Start Active Listings
+                </button>
+                <button id="btn-stop-active-listings" class="btn btn-danger hidden">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12"></rect></svg>
+                  Stop
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Amazon ASIN Scraper Card -->
+          <div class="action-card">
+            <div class="card-top">
+              <div class="card-title-group">
+                <h3>Amazon ASIN Scraper</h3>
+                <span id="amazon-status-pill" class="badge badge-idle">Ready</span>
+              </div>
+              <p>Scrapes Amazon product pages for real-time buybox pricing, offers, and stock status using local residential IP without bot blocks.</p>
+            </div>
+            <div class="card-bottom">
+              <div class="button-group">
+                <button id="btn-start-amazon" class="btn btn-primary">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
+                  Start Amazon Scraper
+                </button>
+                <button id="btn-stop-amazon" class="btn btn-danger hidden">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12"></rect></svg>
+                  Stop
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Myntra Scraper Card -->
+          <div class="action-card">
+            <div class="card-top">
+              <div class="card-title-group">
+                <h3>Myntra Catalog Scraper</h3>
+                <span id="myntra-status-pill" class="badge badge-idle">Ready</span>
+              </div>
+              <p>Extracts fashion catalog products, pricing, discounts, and brand data from Myntra into PostgreSQL.</p>
+            </div>
+            <div class="card-bottom">
+              <div class="button-group">
+                <button id="btn-start-myntra" class="btn btn-primary">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
+                  Start Myntra Scraper
+                </button>
+                <button id="btn-stop-myntra" class="btn btn-danger hidden">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12"></rect></svg>
+                  Stop
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Reviews Scraper Card -->
+          <div class="action-card">
+            <div class="card-top">
+              <div class="card-title-group">
+                <h3>Reviews Scraper (Amazon &amp; Flipkart)</h3>
+                <span id="reviews-status-pill" class="badge badge-idle">Ready</span>
+              </div>
+              <p>Scrapes customer reviews, star ratings, and feedback from Flipkart and Amazon product pages.</p>
+            </div>
+            <div class="card-bottom">
+              <div class="button-group">
+                <button id="btn-start-reviews" class="btn btn-primary">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
+                  Start Reviews Scraper
+                </button>
+                <button id="btn-stop-reviews" class="btn btn-danger hidden">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12"></rect></svg>
+                  Stop
+                </button>
+              </div>
+            </div>
+          </div>
         </div>
 
         <!-- Full Pipeline Banner -->
@@ -434,9 +526,85 @@
             </div>
           </div>
 
+          <h3>Per-Task Schedules</h3>
+          <p class="hint">Each task runs daily at its set time (server timezone shown below). Uncheck to pause a task without deleting its time.</p>
+          <div id="sched-task-list">
+            <div class="form-row sched-task-row" data-task="offers">
+              <label class="switch-label"><input type="checkbox" id="sched-enable-offers" checked> <strong>Offers</strong></label>
+              <input type="time" id="sched-time-offers" class="input" value="09:00">
+              <span class="hint" id="sched-next-offers">Next: --</span>
+              <span class="hint" id="sched-last-offers">Last: --</span>
+              <button id="btn-run-offers" class="btn" data-run-task="offers">Run Now</button>
+            </div>
+            <div class="form-row sched-task-row" data-task="prices">
+              <label class="switch-label"><input type="checkbox" id="sched-enable-prices" checked> <strong>Prices</strong></label>
+              <input type="time" id="sched-time-prices" class="input" value="11:00">
+              <span class="hint" id="sched-next-prices">Next: --</span>
+              <span class="hint" id="sched-last-prices">Last: --</span>
+              <button id="btn-run-prices" class="btn" data-run-task="prices">Run Now</button>
+            </div>
+            <div class="form-row sched-task-row" data-task="recall">
+              <label class="switch-label"><input type="checkbox" id="sched-enable-recall"> <strong>FBF Recall</strong></label>
+              <input type="time" id="sched-time-recall" class="input" value="23:00">
+              <span class="hint" id="sched-next-recall">Next: --</span>
+              <span class="hint" id="sched-last-recall">Last: --</span>
+              <button id="btn-run-recall" class="btn" data-run-task="recall">Run Now</button>
+              <button id="btn-start-recall" class="btn">Start</button>
+              <button id="btn-stop-recall" class="btn hidden">Stop</button>
+              <span id="recall-status-pill" class="badge badge-idle">Ready</span>
+            </div>
+            <div class="form-row sched-task-row" data-task="activeListings">
+              <label class="switch-label"><input type="checkbox" id="sched-enable-activeListings"> <strong>Active Listings</strong></label>
+              <input type="time" id="sched-time-activeListings" class="input" value="06:00">
+              <span class="hint" id="sched-next-activeListings">Next: --</span>
+              <span class="hint" id="sched-last-activeListings">Last: --</span>
+              <button id="btn-run-activeListings" class="btn" data-run-task="activeListings">Run Now</button>
+            </div>
+            <div class="form-row sched-task-row" data-task="amazon">
+              <label class="switch-label"><input type="checkbox" id="sched-enable-amazon"> <strong>Amazon</strong></label>
+              <input type="time" id="sched-time-amazon" class="input" value="06:00">
+              <span class="hint" id="sched-next-amazon">Next: --</span>
+              <span class="hint" id="sched-last-amazon">Last: --</span>
+              <button id="btn-run-amazon" class="btn" data-run-task="amazon">Run Now</button>
+            </div>
+            <div class="form-row sched-task-row" data-task="myntra">
+              <label class="switch-label"><input type="checkbox" id="sched-enable-myntra"> <strong>Myntra</strong></label>
+              <input type="time" id="sched-time-myntra" class="input" value="01:00">
+              <span class="hint" id="sched-next-myntra">Next: --</span>
+              <span class="hint" id="sched-last-myntra">Last: --</span>
+              <button id="btn-run-myntra" class="btn" data-run-task="myntra">Run Now</button>
+            </div>
+            <div class="form-row sched-task-row" data-task="reviews">
+              <label class="switch-label"><input type="checkbox" id="sched-enable-reviews"> <strong>Reviews</strong></label>
+              <input type="time" id="sched-time-reviews" class="input" value="08:00">
+              <span class="hint" id="sched-next-reviews">Next: --</span>
+              <span class="hint" id="sched-last-reviews">Last: --</span>
+              <button id="btn-run-reviews" class="btn" data-run-task="reviews">Run Now</button>
+            </div>
+          </div>
+          <p class="hint" id="sched-timezone-label">Timezone: --</p>
+
           <div class="button-group-right">
             <button id="btn-save-scheduler" class="btn btn-primary">Save Scheduler Settings</button>
           </div>
+
+          <h3>FBF Recall OTP</h3>
+          <p class="hint">When a recall run waits for a Seller Hub OTP, enter the code here. Applies to the currently running recall job.</p>
+          <div class="form-row">
+            <div class="form-group">
+              <label>Active Recall Job</label>
+              <span id="recall-otp-job" class="countdown-val">none</span>
+            </div>
+            <div class="form-group">
+              <label>One-Time Code</label>
+              <input type="text" id="recall-otp-code" class="input" inputmode="numeric" autocomplete="one-time-code" placeholder="6-digit code">
+            </div>
+            <div class="form-group">
+              <label>&nbsp;</label>
+              <button id="btn-submit-recall-otp" class="btn btn-primary">Submit OTP</button>
+            </div>
+          </div>
+          <p class="hint" id="recall-otp-feedback"></p>
         </div>
       </section>
 
@@ -458,9 +626,12 @@
           </div>
 
           <div class="session-actions">
-            <p>If your session expired or you need to enter OTP / solve a CAPTCHA puzzle, click below to open a normal visible browser window:</p>
+            <p>You can launch automated human-like seller login with saved credentials, or open a visible browser window if manual OTP / CAPTCHA is needed:</p>
             <div class="button-group">
-              <button id="btn-open-login-window" class="btn btn-primary">
+              <button id="btn-auto-seller-login" class="btn btn-success">
+                🤖 Run Human-Like Auto Login
+              </button>
+              <button id="btn-open-login-window" class="btn btn-secondary">
                 🖥️ Open Flipkart Seller Hub in Chrome
               </button>
             </div>
@@ -523,7 +694,7 @@
           <div class="form-row">
             <div class="form-group flex-2">
               <label>Database Connection URL</label>
-              <input type="text" id="cfg-db-url" class="input mono" value="postgresql://pawanshukla:Xchange4SQL%24@200.141.1.119:5433/scapingtoo">
+              <input type="text" id="cfg-db-url" class="input mono" placeholder="postgresql://user:password@host:port/database">
             </div>
           </div>
           <div class="test-db-row">

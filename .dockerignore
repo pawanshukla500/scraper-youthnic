@@ -1,0 +1,10 @@
+node_modules
+.git
+.env
+*.log
+tmp/
+downloads/
+.DS_Store
+README.md
+docker-compose.yml
+deploy.sh

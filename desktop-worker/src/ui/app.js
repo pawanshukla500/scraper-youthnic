@@ -5,6 +5,11 @@ let appState = {
   currentTab: 'tab-dashboard',
   offerRunning: false,
   priceRunning: false,
+  activeListingsRunning: false,
+  amazonRunning: false,
+  myntraRunning: false,
+  reviewsRunning: false,
+  recallRunning: false,
   pipelineRunning: false,
   dbConnected: false,
   user: null,
@@ -64,6 +69,31 @@ const btnStartPrices = document.getElementById('btn-start-prices');
 const btnStopPrices = document.getElementById('btn-stop-prices');
 const chkForceAllPrices = document.getElementById('chk-force-all-prices');
 
+// Active Listings Elements
+const activeListingsStatusPill = document.getElementById('active-listings-status-pill');
+const btnStartActiveListings = document.getElementById('btn-start-active-listings');
+const btnStopActiveListings = document.getElementById('btn-stop-active-listings');
+
+// Amazon Scraper Elements
+const amazonStatusPill = document.getElementById('amazon-status-pill');
+const btnStartAmazon = document.getElementById('btn-start-amazon');
+const btnStopAmazon = document.getElementById('btn-stop-amazon');
+
+// Myntra Scraper Elements
+const myntraStatusPill = document.getElementById('myntra-status-pill');
+const btnStartMyntra = document.getElementById('btn-start-myntra');
+const btnStopMyntra = document.getElementById('btn-stop-myntra');
+
+// Reviews Scraper Elements
+const reviewsStatusPill = document.getElementById('reviews-status-pill');
+const btnStartReviews = document.getElementById('btn-start-reviews');
+const btnStopReviews = document.getElementById('btn-stop-reviews');
+
+// FBF Recall Scraper Elements (Scheduler tab)
+const recallStatusPill = document.getElementById('recall-status-pill');
+const btnStartRecall = document.getElementById('btn-start-recall');
+const btnStopRecall = document.getElementById('btn-stop-recall');
+
 // Pipeline Button
 const btnRunFullPipeline = document.getElementById('btn-run-full-pipeline');
 
@@ -78,6 +108,7 @@ const sellerSessionEmail = document.getElementById('seller-session-email');
 const sellerSessionBadge = document.getElementById('seller-session-badge');
 const sellerSessionTime = document.getElementById('seller-session-time');
 const btnOpenLoginWindow = document.getElementById('btn-open-login-window');
+const btnAutoSellerLogin = document.getElementById('btn-auto-seller-login');
 
 // Scheduler Elements
 const schedMasterEnable = document.getElementById('sched-master-enable');
@@ -86,6 +117,34 @@ const schedPriceTime = document.getElementById('sched-price-time');
 const schedNextOffer = document.getElementById('sched-next-offer');
 const schedNextPrice = document.getElementById('sched-next-price');
 const btnSaveScheduler = document.getElementById('btn-save-scheduler');
+const schedTimezoneLabel = document.getElementById('sched-timezone-label');
+const recallOtpJob = document.getElementById('recall-otp-job');
+const recallOtpCode = document.getElementById('recall-otp-code');
+const recallOtpFeedback = document.getElementById('recall-otp-feedback');
+const btnSubmitRecallOtp = document.getElementById('btn-submit-recall-otp');
+const SCHED_TASKS = ['offers', 'prices', 'recall', 'activeListings', 'amazon', 'myntra', 'reviews'];
+
+function renderSchedulerTasks(scheduler) {
+  if (!scheduler || !scheduler.tasks) return;
+  if (schedTimezoneLabel && scheduler.timezoneLabel) {
+    schedTimezoneLabel.innerText = `Timezone: ${scheduler.timezoneLabel}`;
+  }
+  for (const name of SCHED_TASKS) {
+    const t = scheduler.tasks[name];
+    if (!t) continue;
+    const enableEl = document.getElementById(`sched-enable-${name}`);
+    const timeEl = document.getElementById(`sched-time-${name}`);
+    const nextEl = document.getElementById(`sched-next-${name}`);
+    const lastEl = document.getElementById(`sched-last-${name}`);
+    if (enableEl) enableEl.checked = Boolean(t.enabled);
+    if (timeEl && t.time) timeEl.value = t.time;
+    if (nextEl) nextEl.innerText = `Next: ${t.nextIn || '--'}${t.nextRun ? ` (${t.nextRun})` : ''}`;
+    if (lastEl) {
+      const dur = t.lastDurationMs != null ? `, ${(t.lastDurationMs / 1000).toFixed(0)}s` : '';
+      lastEl.innerText = `Last: ${t.lastRunDate || '--'}${t.lastResult ? ` - ${t.lastResult}` : ''}${dur}`;
+    }
+  }
+}
 
 // Staging Elements
 const cfgStagingStatus = document.getElementById('cfg-staging-status');
@@ -265,7 +324,15 @@ function setupEventSource() {
     if (data.user) {
       setUserLoggedIn(data.user);
     }
-    updateWorkerStates(data.offerRunning, data.priceRunning);
+    updateWorkerStates(
+      data.offerRunning,
+      data.priceRunning,
+      data.activeListingsRunning,
+      data.amazonRunning,
+      data.myntraRunning,
+      data.reviewsRunning,
+      data.recallRunning
+    );
     if (data.staging) updateStagingDisplay(data.staging);
   });
 
@@ -325,6 +392,18 @@ function setupEventSource() {
     setPriceUiState(false);
   });
 
+  evtSource.addEventListener('active_listings_complete', () => setActiveListingsUiState(false));
+  evtSource.addEventListener('active_listings_error', () => setActiveListingsUiState(false));
+
+  evtSource.addEventListener('amazon_complete', () => setAmazonUiState(false));
+  evtSource.addEventListener('amazon_error', () => setAmazonUiState(false));
+
+  evtSource.addEventListener('myntra_complete', () => setMyntraUiState(false));
+  evtSource.addEventListener('myntra_error', () => setMyntraUiState(false));
+
+  evtSource.addEventListener('reviews_complete', () => setReviewsUiState(false));
+  evtSource.addEventListener('reviews_error', () => setReviewsUiState(false));
+
   evtSource.addEventListener('update_progress', (e) => {
     const p = JSON.parse(e.data);
     updateCheckStatus.innerText = `Downloading update: ${p.percent}% (${(p.downloaded / (1024 * 1024)).toFixed(1)} MB / ${(p.totalBytes / (1024 * 1024)).toFixed(1)} MB)...`;
@@ -369,21 +448,114 @@ function setPriceUiState(isRunning) {
   updateOverallBadge();
 }
 
-function updateWorkerStates(offerRunning, priceRunning) {
-  setOfferUiState(offerRunning);
-  setPriceUiState(priceRunning);
+function setActiveListingsUiState(isRunning) {
+  appState.activeListingsRunning = isRunning;
+  if (!activeListingsStatusPill) return;
+  if (isRunning) {
+    btnStartActiveListings?.classList.add('hidden');
+    btnStopActiveListings?.classList.remove('hidden');
+    activeListingsStatusPill.className = 'badge badge-running';
+    activeListingsStatusPill.innerText = 'Scraping';
+  } else {
+    btnStartActiveListings?.classList.remove('hidden');
+    btnStopActiveListings?.classList.add('hidden');
+    activeListingsStatusPill.className = 'badge badge-idle';
+    activeListingsStatusPill.innerText = 'Ready';
+  }
+  updateOverallBadge();
+}
+
+function setAmazonUiState(isRunning) {
+  appState.amazonRunning = isRunning;
+  if (!amazonStatusPill) return;
+  if (isRunning) {
+    btnStartAmazon?.classList.add('hidden');
+    btnStopAmazon?.classList.remove('hidden');
+    amazonStatusPill.className = 'badge badge-running';
+    amazonStatusPill.innerText = 'Scraping';
+  } else {
+    btnStartAmazon?.classList.remove('hidden');
+    btnStopAmazon?.classList.add('hidden');
+    amazonStatusPill.className = 'badge badge-idle';
+    amazonStatusPill.innerText = 'Ready';
+  }
+  updateOverallBadge();
+}
+
+function setMyntraUiState(isRunning) {
+  appState.myntraRunning = isRunning;
+  if (!myntraStatusPill) return;
+  if (isRunning) {
+    btnStartMyntra?.classList.add('hidden');
+    btnStopMyntra?.classList.remove('hidden');
+    myntraStatusPill.className = 'badge badge-running';
+    myntraStatusPill.innerText = 'Scraping';
+  } else {
+    btnStartMyntra?.classList.remove('hidden');
+    btnStopMyntra?.classList.add('hidden');
+    myntraStatusPill.className = 'badge badge-idle';
+    myntraStatusPill.innerText = 'Ready';
+  }
+  updateOverallBadge();
+}
+
+function setReviewsUiState(isRunning) {
+  appState.reviewsRunning = isRunning;
+  if (!reviewsStatusPill) return;
+  if (isRunning) {
+    btnStartReviews?.classList.add('hidden');
+    btnStopReviews?.classList.remove('hidden');
+    reviewsStatusPill.className = 'badge badge-running';
+    reviewsStatusPill.innerText = 'Scraping';
+  } else {
+    btnStartReviews?.classList.remove('hidden');
+    btnStopReviews?.classList.add('hidden');
+    reviewsStatusPill.className = 'badge badge-idle';
+    reviewsStatusPill.innerText = 'Ready';
+  }
+  updateOverallBadge();
+}
+
+function setRecallUiState(isRunning) {
+  appState.recallRunning = isRunning;
+  if (!recallStatusPill) return;
+  if (isRunning) {
+    btnStartRecall?.classList.add('hidden');
+    btnStopRecall?.classList.remove('hidden');
+    recallStatusPill.className = 'badge badge-running';
+    recallStatusPill.innerText = 'Scraping';
+  } else {
+    btnStartRecall?.classList.remove('hidden');
+    btnStopRecall?.classList.add('hidden');
+    recallStatusPill.className = 'badge badge-idle';
+    recallStatusPill.innerText = 'Ready';
+  }
+  updateOverallBadge();
+}
+
+function updateWorkerStates(offerRunning, priceRunning, activeListingsRunning, amazonRunning, myntraRunning, reviewsRunning, recallRunning) {
+  setOfferUiState(Boolean(offerRunning));
+  setPriceUiState(Boolean(priceRunning));
+  setActiveListingsUiState(Boolean(activeListingsRunning));
+  setAmazonUiState(Boolean(amazonRunning));
+  setMyntraUiState(Boolean(myntraRunning));
+  setReviewsUiState(Boolean(reviewsRunning));
+  setRecallUiState(Boolean(recallRunning));
 }
 
 function updateOverallBadge() {
-  if (appState.offerRunning && appState.priceRunning) {
+  const activeWorkers = [];
+  if (appState.offerRunning) activeWorkers.push('Offers');
+  if (appState.priceRunning) activeWorkers.push('Prices');
+  if (appState.activeListingsRunning) activeWorkers.push('Active Listings');
+  if (appState.amazonRunning) activeWorkers.push('Amazon');
+  if (appState.myntraRunning) activeWorkers.push('Myntra');
+  if (appState.reviewsRunning) activeWorkers.push('Reviews');
+  if (appState.recallRunning) activeWorkers.push('FBF Recall');
+
+  if (activeWorkers.length > 0) {
     workerStateBadge.className = 'status-pill status-running';
-    workerStateBadge.innerHTML = '<span class="dot"></span><span class="text">Offers &amp; Prices Running</span>';
-  } else if (appState.offerRunning) {
-    workerStateBadge.className = 'status-pill status-running';
-    workerStateBadge.innerHTML = '<span class="dot"></span><span class="text">Scraping Offers</span>';
-  } else if (appState.priceRunning) {
-    workerStateBadge.className = 'status-pill status-running';
-    workerStateBadge.innerHTML = '<span class="dot"></span><span class="text">Scraping Prices</span>';
+    workerStateBadge.innerHTML = `<span class="dot"></span><span class="text">Scraping: ${escapeHtml(activeWorkers.join(', '))}</span>`;
   } else {
     workerStateBadge.className = 'status-pill status-idle';
     workerStateBadge.innerHTML = '<span class="dot"></span><span class="text">Idle</span>';
@@ -470,9 +642,38 @@ async function refreshStatus() {
       schedOfferTime.value = data.scheduler.offerTime || '09:00';
       schedPriceTime.value = data.scheduler.priceTime || '11:00';
       schedMasterEnable.checked = Boolean(data.scheduler.enabled);
+      renderSchedulerTasks(data.scheduler);
+      if (recallOtpJob && data.scheduler.tasks && data.scheduler.tasks.recall) {
+        const rt = data.scheduler.tasks.recall;
+        if (rt.lastResult && /failed/i.test(rt.lastResult) && recallOtpFeedback) {
+          recallOtpFeedback.innerText = `Last recall run: ${rt.lastResult}`;
+        }
+      }
     }
 
-    updateWorkerStates(data.offerRunning, data.priceRunning);
+    // Recall OTP job indicator
+    try {
+      const recallRes = await fetch('/api/recalls/status');
+      const recallState = await recallRes.json();
+      if (recallOtpJob) {
+        recallOtpJob.innerText = recallState.isRunning
+          ? `Job #${recallState.currentJobId} running - enter OTP below`
+          : 'none';
+      }
+    } catch (_) {}
+
+    if (recallOtpJob && typeof data.recallRunning === 'boolean') {
+      setRecallUiState(data.recallRunning);
+    }
+    updateWorkerStates(
+      data.offerRunning,
+      data.priceRunning,
+      data.activeListingsRunning,
+      data.amazonRunning,
+      data.myntraRunning,
+      data.reviewsRunning,
+      data.recallRunning
+    );
   } catch (err) {
     dbBadge.className = 'status-pill status-error';
     dbBadge.innerHTML = `<span class="dot"></span><span class="text">Worker Offline</span>`;
@@ -556,6 +757,131 @@ btnRunFullPipeline.addEventListener('click', async () => {
   }
 });
 
+// Active Listings Controls
+btnStartActiveListings?.addEventListener('click', async () => {
+  const res = await fetch('/api/active-listings/start', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({})
+  });
+  const data = await res.json();
+  if (data.success) {
+    setActiveListingsUiState(true);
+  } else {
+    alert(data.error);
+    if (res.status === 401) checkAuth();
+  }
+});
+
+btnStopActiveListings?.addEventListener('click', async () => {
+  await fetch('/api/active-listings/stop', { method: 'POST' });
+  setActiveListingsUiState(false);
+});
+
+// Amazon Scraper Controls
+btnStartAmazon?.addEventListener('click', async () => {
+  const res = await fetch('/api/amazon/start', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ mode: 'browser', workers: 2 })
+  });
+  const data = await res.json();
+  if (data.success) {
+    setAmazonUiState(true);
+  } else {
+    alert(data.error);
+    if (res.status === 401) checkAuth();
+  }
+});
+
+btnStopAmazon?.addEventListener('click', async () => {
+  await fetch('/api/amazon/stop', { method: 'POST' });
+  setAmazonUiState(false);
+});
+
+// Myntra Scraper Controls
+btnStartMyntra?.addEventListener('click', async () => {
+  const res = await fetch('/api/myntra/start', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ maxPages: 5, maxProducts: 200 })
+  });
+  const data = await res.json();
+  if (data.success) {
+    setMyntraUiState(true);
+  } else {
+    alert(data.error);
+    if (res.status === 401) checkAuth();
+  }
+});
+
+btnStopMyntra?.addEventListener('click', async () => {
+  await fetch('/api/myntra/stop', { method: 'POST' });
+  setMyntraUiState(false);
+});
+
+// Reviews Scraper Controls
+btnStartReviews?.addEventListener('click', async () => {
+  const res = await fetch('/api/reviews/start', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ marketplace: 'flipkart', lookbackDays: 20, maxPages: 5 })
+  });
+  const data = await res.json();
+  if (data.success) {
+    setReviewsUiState(true);
+  } else {
+    alert(data.error);
+    if (res.status === 401) checkAuth();
+  }
+});
+
+btnStopReviews?.addEventListener('click', async () => {
+  await fetch('/api/reviews/stop', { method: 'POST' });
+  setReviewsUiState(false);
+});
+
+// FBF Recall Start / Stop (Scheduler tab)
+btnStartRecall?.addEventListener('click', async () => {
+  const res = await fetch('/api/recalls/start', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ force: false })
+  });
+  const data = await res.json();
+  if (data.success) {
+    setRecallUiState(true);
+    refreshStatus();
+  } else {
+    alert(data.error);
+    if (res.status === 401) checkAuth();
+  }
+});
+
+btnStopRecall?.addEventListener('click', async () => {
+  await fetch('/api/recalls/stop', { method: 'POST' });
+  setRecallUiState(false);
+  refreshStatus();
+});
+
+// Automated Human Seller Login Button
+btnAutoSellerLogin?.addEventListener('click', async () => {
+  btnAutoSellerLogin.disabled = true;
+  btnAutoSellerLogin.innerText = '🤖 Logging in...';
+  try {
+    const res = await fetch('/api/login/auto', { method: 'POST' });
+    const data = await res.json();
+    if (!data.success && res.status === 401) checkAuth();
+  } catch (err) {
+    alert(`Auto-login request failed: ${err.message}`);
+  } finally {
+    setTimeout(() => {
+      btnAutoSellerLogin.disabled = false;
+      btnAutoSellerLogin.innerText = '🤖 Run Human-Like Auto Login';
+    }, 5000);
+  }
+});
+
 btnOpenLoginWindow.addEventListener('click', async () => {
   btnOpenLoginWindow.disabled = true;
   btnOpenLoginWindow.innerText = 'Launching Chrome...';
@@ -571,10 +897,18 @@ btnOpenLoginWindow.addEventListener('click', async () => {
 });
 
 btnSaveScheduler.addEventListener('click', async () => {
+  const tasks = {};
+  for (const name of SCHED_TASKS) {
+    const enableEl = document.getElementById(`sched-enable-${name}`);
+    const timeEl = document.getElementById(`sched-time-${name}`);
+    if (!enableEl || !timeEl) continue;
+    tasks[name] = { enabled: enableEl.checked, time: timeEl.value || undefined };
+  }
   const payload = {
     enabled: schedMasterEnable.checked,
     offerTime: schedOfferTime.value,
-    priceTime: schedPriceTime.value
+    priceTime: schedPriceTime.value,
+    tasks
   };
   const res = await fetch('/api/scheduler', {
     method: 'POST',
@@ -587,6 +921,65 @@ btnSaveScheduler.addEventListener('click', async () => {
     refreshStatus();
   } else if (res.status === 401) {
     checkAuth();
+  }
+});
+
+document.querySelectorAll('[data-run-task]').forEach((btn) => {
+  btn.addEventListener('click', async () => {
+    const task = btn.getAttribute('data-run-task');
+    btn.disabled = true;
+    try {
+      const res = await fetch('/api/scheduler/run', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ task })
+      });
+      const data = await res.json();
+      if (data.success) {
+        alert(`${task} run started.`);
+        refreshStatus();
+      } else {
+        alert(`Could not start ${task}: ${data.error || 'unknown error'}`);
+      }
+    } catch (err) {
+      alert(`Could not start ${task}: ${err.message}`);
+    } finally {
+      btn.disabled = false;
+    }
+  });
+});
+
+btnSubmitRecallOtp?.addEventListener('click', async () => {
+  const code = (recallOtpCode?.value || '').trim();
+  if (!code) {
+    if (recallOtpFeedback) recallOtpFeedback.innerText = 'Enter the OTP code first.';
+    return;
+  }
+  let jobId = null;
+  try {
+    const recallRes = await fetch('/api/recalls/status');
+    const recallState = await recallRes.json();
+    jobId = recallState.currentJobId;
+  } catch (_) {}
+  if (!jobId) {
+    if (recallOtpFeedback) recallOtpFeedback.innerText = 'No active recall job is waiting for OTP.';
+    return;
+  }
+  try {
+    const res = await fetch('/api/recalls/otp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jobId, code })
+    });
+    const data = await res.json();
+    if (data.success) {
+      if (recallOtpFeedback) recallOtpFeedback.innerText = `OTP submitted for job #${jobId}.`;
+      if (recallOtpCode) recallOtpCode.value = '';
+    } else {
+      if (recallOtpFeedback) recallOtpFeedback.innerText = `Failed: ${data.error || 'unknown error'}`;
+    }
+  } catch (err) {
+    if (recallOtpFeedback) recallOtpFeedback.innerText = `Failed: ${err.message}`;
   }
 });
 

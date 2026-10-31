@@ -8,12 +8,17 @@ const logger = require('./logger');
 
 function appBaseUrl(req) {
   if (process.env.APP_PUBLIC_URL) return process.env.APP_PUBLIC_URL.replace(/\/$/, '');
+  const canonicalDefault = 'https://scraper.youthnic.shop';
   if (req) {
-    const proto = String(req.headers['x-forwarded-proto'] || 'https').split(',')[0].trim();
-    const host = req.headers['x-forwarded-host'] || req.headers.host;
-    if (host) return `${proto}://${host}`;
+    const hostHeader = (req.headers['x-forwarded-host'] || req.headers.host || '').trim();
+    const hostOnly = hostHeader.split(':')[0].toLowerCase();
+    // Allow localhost/127.0.0.1 for local development
+    if (hostOnly === 'localhost' || hostOnly === '127.0.0.1') {
+      const proto = String(req.headers['x-forwarded-proto'] || 'http').split(',')[0].trim();
+      return `${proto}://${hostHeader}`;
+    }
   }
-  return 'https://scraper.youthnic.shop';
+  return canonicalDefault;
 }
 
 async function requestPasswordReset(email, req) {

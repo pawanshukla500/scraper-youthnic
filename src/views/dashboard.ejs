@@ -38,6 +38,22 @@
     <div class="stat"><div class="n"><%= stats.new_listings_today || 0 %></div><div class="l">New today</div></div>
   </div>
 
+  <div style="display:flex;gap:0.6rem;flex-wrap:wrap;align-items:center;margin-top:1.25rem;margin-bottom:0.75rem;padding:0.85rem 1rem;background:var(--accent-soft, #f0fdfa);border:1px solid #ccfbf1;border-radius:10px">
+    <button class="btn" id="btn-offer-start" <%= activeJob ? 'disabled' : '' %> style="background:#0F766E;color:#fff;font-weight:600;display:inline-flex;align-items:center;gap:0.4rem;box-shadow:0 1px 3px rgba(15,118,110,0.3);cursor:pointer">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
+      <span>Start Offer Scrape (Local PC Compute)</span>
+    </button>
+    <button class="btn ghost" id="btn-offer-force" <%= activeJob ? 'disabled' : '' %> style="cursor:pointer">
+      Force Re-scrape All
+    </button>
+    <button class="btn danger" id="btn-offer-stop" <%= activeJob ? '' : 'disabled' %> style="cursor:pointer">
+      Stop Scrape
+    </button>
+    <span class="muted" id="offer-status-label" style="font-size:0.85rem;margin-left:auto">
+      <%= activeJob ? ('Job #' + activeJob.id + ' · ' + activeJob.status) : 'Idle · Ready to execute on Desktop Worker' %>
+    </span>
+  </div>
+
   <div class="flash info" style="margin-top:1.25rem;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.75rem;background:#064e3b;color:#a7f3d0;border:1px solid #059669;padding:0.75rem 1rem;border-radius:8px">
     <div style="display:flex;align-items:center;gap:0.6rem">
       <span style="font-size:1.25rem">💻</span>
@@ -131,8 +147,60 @@
 <script>
 (function () {
   const hasActiveJob = <%= activeJob ? 'true' : 'false' %>;
+  const currentJobId = <%= activeJob ? activeJob.id : 'null' %>;
+  const btnStart = document.getElementById('btn-offer-start');
+  const btnForce = document.getElementById('btn-offer-force');
+  const btnStop = document.getElementById('btn-offer-stop');
+  const statusLabel = document.getElementById('offer-status-label');
+
+  async function triggerScrape(force) {
+    if (force && !confirm('Force re-scrape all offers today? This will refresh all campaign CSVs.')) return;
+    if (btnStart) btnStart.disabled = true;
+    if (btnForce) btnForce.disabled = true;
+    if (statusLabel) statusLabel.textContent = 'Queueing job for Desktop Worker (Local PC)...';
+
+    try {
+      const res = await fetch('/api/scrape' + (force ? '?force=1' : ''), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ triggeredBy: 'ui-dashboard', force: Boolean(force) })
+      });
+      const data = await res.json();
+      if (res.ok && data.jobId) {
+        if (statusLabel) statusLabel.textContent = 'Job #' + data.jobId + ' claimed by Desktop Worker! Initializing Chrome...';
+        alert('🎉 Offer scrape job #' + data.jobId + ' submitted! Your local Desktop Worker will execute this locally on your PC.');
+        setTimeout(() => location.reload(), 1500);
+      } else {
+        alert('Error: ' + (data.error || 'Failed to start offer scrape'));
+        if (btnStart) btnStart.disabled = false;
+        if (btnForce) btnForce.disabled = false;
+        if (statusLabel) statusLabel.textContent = 'Error: ' + (data.error || 'Failed to start');
+      }
+    } catch (err) {
+      alert('Network error: ' + err.message);
+      if (btnStart) btnStart.disabled = false;
+      if (btnForce) btnForce.disabled = false;
+    }
+  }
+
+  if (btnStart) btnStart.addEventListener('click', () => triggerScrape(false));
+  if (btnForce) btnForce.addEventListener('click', () => triggerScrape(true));
+  if (btnStop) {
+    btnStop.addEventListener('click', async () => {
+      if (!currentJobId) return;
+      if (!confirm('Stop running offer scrape job #' + currentJobId + '?')) return;
+      btnStop.disabled = true;
+      try {
+        await fetch('/api/jobs/' + currentJobId + '/stop', { method: 'POST' });
+        setTimeout(() => location.reload(), 1000);
+      } catch (e) {
+        alert('Stop error: ' + e.message);
+      }
+    });
+  }
+
   if (hasActiveJob) {
-    setTimeout(() => location.reload(), 5000);
+    setTimeout(() => location.reload(), 4000);
   }
 })();
 </script>

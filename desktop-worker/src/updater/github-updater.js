@@ -185,6 +185,24 @@ class GitHubUpdater {
 
   async applyUpdate(downloadUrl, onProgress) {
     if (this.isDownloading) throw new Error('Update already in progress.');
+    if (!downloadUrl || typeof downloadUrl !== 'string') throw new Error('Invalid downloadUrl provided.');
+
+    let parsedUrl;
+    try {
+      parsedUrl = new URL(downloadUrl);
+    } catch (_) {
+      throw new Error('Malformed update download URL.');
+    }
+
+    if (parsedUrl.protocol !== 'https:') {
+      throw new Error('Update download URL must use HTTPS.');
+    }
+
+    const trustedHosts = ['github.com', 'objects.githubusercontent.com', 'api.github.com', 'codeload.github.com'];
+    if (!trustedHosts.includes(parsedUrl.hostname.toLowerCase())) {
+      throw new Error(`Untrusted update host: ${parsedUrl.hostname}. Updates may only be downloaded from GitHub.`);
+    }
+
     this.isDownloading = true;
 
     try {

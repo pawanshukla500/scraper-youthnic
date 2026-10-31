@@ -39,6 +39,46 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function isDetachedFrameError(err) {
+  const msg = String((err && err.message) || err || '');
+  return /detached frame|execution context.*destroyed|target closed|session closed|not attached to|frame was detached/i.test(
+    msg
+  );
+}
+
+async function settlePage(page, timeoutMs = 8000) {
+  try {
+    await page.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: timeoutMs }).catch(() => null);
+  } catch (_) {
+    /* navigation already settled or still in flight - continue */
+  }
+  await sleep(800);
+}
+
+async function safeEvaluate(page, fn, ...args) {
+  try {
+    return await page.evaluate(fn, ...args);
+  } catch (err) {
+    if (!isDetachedFrameError(err)) throw err;
+    await settlePage(page);
+    return page.evaluate(fn, ...args);
+  }
+}
+
+async function safeWaitForFunction(page, fn, options, ...args) {
+  try {
+    return await page.waitForFunction(fn, options, ...args);
+  } catch (err) {
+    if (!isDetachedFrameError(err)) return null;
+    await settlePage(page);
+    try {
+      return await page.waitForFunction(fn, options, ...args);
+    } catch (_) {
+      return null;
+    }
+  }
+}
+
 function defaultLog(jobId) {
   return async (level, message) => {
     logger[level] ? logger[level]({ jobId }, message) : logger.info({ jobId }, message);
@@ -90,7 +130,7 @@ async function loadSession(email) {
   return rows[0] || null;
 }
 
-async function ensureLoggedIn(page, jobId, sellerCreds, log) {
+async function forceFreshSettingsLogin(page, jobId, sellerCreds, log) {
   const waitForOtp = async () => {
     await updateJob(jobId, { status: 'awaiting_otp' });
     await appendLog(jobId, 'info', 'OTP required - enter it on the Recall page', log);
@@ -99,6 +139,44 @@ async function ensureLoggedIn(page, jobId, sellerCreds, log) {
     await appendLog(jobId, 'info', 'OTP received - verifying Seller Hub login', log);
     return code;
   };
+  // Wipe in-browser auth state so the next login re-enters the Settings
+  // email + password keystroke by keystroke (no session restore shortcut).
+  try {
+    const cookies = await page.cookies().catch(() => []);
+    if (cookies.length) await page.deleteCookie(...cookies).catch(() => null);
+  } catch (_) {}
+  await safeEvaluate(page, () => {
+    try { localStorage.clear(); } catch (_) {}
+    try { sessionStorage.clear(); } catch (_) {}
+  }).catch(() => null);
+  await appendLog(jobId, 'info', 'Forcing fresh Settings login (cleared stored browser session)', log);
+  await loginToDashboard(page, {
+    email: sellerCreds.email,
+    password: sellerCreds.password,
+    waitForOtpCallback: waitForOtp,
+  });
+  await persistSession(page, sellerCreds.email);
+  await db.query(
+    `UPDATE seller_sessions SET last_login_at = now(), updated_at = now() WHERE seller_email = $1`,
+    [sellerCreds.email]
+  );
+  await appendLog(jobId, 'info', 'Seller Hub login complete', log);
+}
+
+async function ensureLoggedIn(page, jobId, sellerCreds, log, { forceFresh = false } = {}) {
+  const waitForOtp = async () => {
+    await updateJob(jobId, { status: 'awaiting_otp' });
+    await appendLog(jobId, 'info', 'OTP required - enter it on the Recall page', log);
+    const code = await otpBus.waitForOtp(`recall:${jobId}`, config.otpTimeoutMs);
+    await updateJob(jobId, { status: 'running' });
+    await appendLog(jobId, 'info', 'OTP received - verifying Seller Hub login', log);
+    return code;
+  };
+
+  if (forceFresh) {
+    await forceFreshSettingsLogin(page, jobId, sellerCreds, log);
+    return;
+  }
 
   const session = await loadSession(sellerCreds.email);
   if (session && Array.isArray(session.cookies_json) && session.cookies_json.length) {
@@ -210,24 +288,203 @@ async function waitForDownloadFile({ before = new Set(), timeoutMs = 90_000, ext
   return null;
 }
 
+function pageBouncedToMarketing(page) {
+  const url = page.url() || '';
+  if (/referral_url=|\/\?($|#)/.test(url) && !/#dashboard/.test(url)) return true;
+  return false;
+}
+
+async function captureRecallDiagnostics(page, tag) {
+  const info = await safeEvaluate(page, () => ({
+    url: location.href,
+    title: document.title || '',
+    textLen: (document.body?.innerText || '').length,
+    textHead: ((document.body?.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 300)),
+    htmlLen: (document.documentElement?.outerHTML || '').length,
+    scripts: Array.from(document.scripts || []).map((s) => s.src || 'inline').slice(0, 12),
+    hasAppRoot: !!document.querySelector('#app, #root, [data-reactroot], #__NEXT_DATA__'),
+    nextData: !!document.querySelector('#__NEXT_DATA__'),
+    bodyHtmlHead: ((document.body?.innerHTML || '').replace(/\s+/g, ' ').trim().slice(0, 500)),
+  })).catch(() => null);
+  const snapshot = {
+    at: new Date().toISOString(),
+    tag,
+    pageUrl: page.url(),
+    ...info,
+  };
+  try {
+    const dir = path.join(__dirname, '..', '..', 'tmp', 'recall-diag');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, `recall-${Date.now()}-${tag}.json`), JSON.stringify(snapshot, null, 2));
+  } catch (_) {}
+  logger.warn(snapshot, 'Recall page diagnostics snapshot');
+  return snapshot;
+}
+
+/**
+ * Attempt 3 fallback: click through the Seller Hub SPA menu like a human
+ * (Recall entry, else expand Orders/Fulfilment sections first) instead of
+ * deep-linking. Returns true when recall controls appear.
+ */
+async function clickRecallMenuInSpa(page) {
+  await humanPause(2000);
+  const clicked = await safeEvaluate(page, () => {
+    const all = Array.from(document.querySelectorAll('a, button, [role="button"], li, span, div'));
+    const visible = (el) => {
+      const r = el.getBoundingClientRect();
+      const s = window.getComputedStyle(el);
+      return r.width > 0 && r.height > 0 && s.display !== 'none' && s.visibility !== 'hidden';
+    };
+    const direct = all.find((el) => visible(el) && /^recall(s)?$/i.test((el.innerText || '').trim()));
+    const target = direct
+      || all.find((el) => visible(el) && /recall/i.test((el.innerText || '').trim()) && (el.innerText || '').trim().length < 40);
+    if (!target) return 'not-found';
+    target.scrollIntoView({ block: 'center', inline: 'center' });
+    (target.closest('a, button, [role="button"]') || target).click();
+    return 'clicked-recall';
+  }).catch(() => 'error');
+  if (clicked === 'clicked-recall') {
+    await settlePage(page);
+    await humanPause(2500);
+    const ready = await safeWaitForFunction(
+      page,
+      (selectors) => selectors.some((selector) => document.querySelector(selector)),
+      { timeout: 45_000 },
+      RECALL_PAGE_READY
+    ).catch(() => null);
+    if (ready) return true;
+  }
+  // Expand a parent section (Orders / Fulfilment / Returns) then look again.
+  const expanded = await safeEvaluate(page, () => {
+    const all = Array.from(document.querySelectorAll('a, button, [role="button"], li, span, div'));
+    const visible = (el) => {
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0;
+    };
+    const parent = all.find((el) => visible(el) && /^(orders|fulfilment|fulfillment|returns)$/i.test((el.innerText || '').trim()));
+    if (!parent) return false;
+    parent.scrollIntoView({ block: 'center', inline: 'center' });
+    (parent.closest('a, button, [role="button"]') || parent).click();
+    return true;
+  }).catch(() => false);
+  if (!expanded) return false;
+  await humanPause(2000);
+  const clicked2 = await safeEvaluate(page, () => {
+    const all = Array.from(document.querySelectorAll('a, button, [role="button"], li, span, div'));
+    const target = all.find((el) => {
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0 && /recall/i.test((el.innerText || '').trim()) && (el.innerText || '').trim().length < 40;
+    });
+    if (!target) return false;
+    target.scrollIntoView({ block: 'center', inline: 'center' });
+    (target.closest('a, button, [role="button"]') || target).click();
+    return true;
+  }).catch(() => false);
+  if (!clicked2) return false;
+  await settlePage(page);
+  await humanPause(2500);
+  const ready2 = await safeWaitForFunction(
+    page,
+    (selectors) => selectors.some((selector) => document.querySelector(selector)),
+    { timeout: 45_000 },
+    RECALL_PAGE_READY
+  ).catch(() => null);
+  return !!ready2;
+}
+
 async function navigateToRecallPage(page) {
+  const failedUrls = [];
+  const failedMsgs = [];
+  try {
+    page.on('requestfailed', (req) => {
+      failedUrls.push(`${req.url().slice(0, 140)}:${req.failure()?.errorText || 'failed'}`);
+      if (failedUrls.length > 25) failedUrls.shift();
+    });
+  } catch (_) {}
+  try {
+    page.on('console', (msg) => {
+      const t = `${msg.type()}:${String(msg.text()).slice(0, 140)}`;
+      if (/error|failed|blocked|denied|abort/i.test(t)) {
+        failedMsgs.push(t);
+        if (failedMsgs.length > 15) failedMsgs.shift();
+      }
+    });
+  } catch (_) {}
+
+  // Attempt 1: direct deep-link (existing behaviour).
   await page.goto(config.recallListUrl, { waitUntil: 'domcontentloaded', timeout: 90_000 }).catch(() =>
     page.goto(config.recallListUrl, { waitUntil: 'networkidle2', timeout: 90_000 })
   );
-  await humanPause(1500);
+  await settlePage(page);
+  // Cold deep-links can bounce an expired session back to the marketing
+  // homepage. Surface that explicitly instead of a misleading selector error.
+  if (pageBouncedToMarketing(page)) {
+    throw new Error(
+      'Seller session was redirected to the public homepage - automatic login ran but Seller Hub did not keep the session (bot wall / expired cookies). No manual login required: the worker already retries login automatically from Settings credentials — wait for cooldown, then retry.'
+    );
+  }
   await dismissFlipkartOverlays(page);
-  await page
-    .waitForFunction(
-      (selectors) => selectors.some((selector) => document.querySelector(selector)),
-      { timeout: 60_000 },
-      RECALL_PAGE_READY
-    )
-    .catch(() => null);
+  let ready = await safeWaitForFunction(
+    page,
+    (selectors) => selectors.some((selector) => document.querySelector(selector)),
+    { timeout: 60_000 },
+    RECALL_PAGE_READY
+  );
+  if (ready) {
+    await dismissFlipkartOverlays(page);
+    return;
+  }
+
+  // Attempt 2 (human-like): go via dashboard shell first, pause like a human,
+  // then navigate to the recall route from inside the SPA.
+  await captureRecallDiagnostics(page, 'deep-link-empty');
+  await humanPause(2500);
+  await page.goto('https://seller.flipkart.com/index.html#dashboard', { waitUntil: 'domcontentloaded', timeout: 60_000 }).catch(() => null);
+  await settlePage(page);
+  await humanPause(2500);
+  const viaDashboard = await safeEvaluate(page, () => {
+    const links = Array.from(document.querySelectorAll('a'));
+    const recall = links.find((a) => /newRecall|recall/i.test(a.href || '') || /recall/i.test(a.innerText || ''));
+    return recall ? recall.href : null;
+  }).catch(() => null);
+  if (viaDashboard) {
+    await page.goto(viaDashboard, { waitUntil: 'domcontentloaded', timeout: 90_000 }).catch(() => null);
+  } else {
+    await page.goto(config.recallListUrl, { waitUntil: 'domcontentloaded', timeout: 90_000 }).catch(() => null);
+  }
+  await settlePage(page);
+  await dismissFlipkartOverlays(page);
+  ready = await safeWaitForFunction(
+    page,
+    (selectors) => selectors.some((selector) => document.querySelector(selector)),
+    { timeout: 60_000 },
+    RECALL_PAGE_READY
+  );
+  if (pageBouncedToMarketing(page)) {
+    throw new Error(
+      'Seller session was redirected to the public homepage - automatic login ran but Seller Hub did not keep the session (bot wall / expired cookies). No manual login required: the worker already retries login automatically from Settings credentials — wait for cooldown, then retry.'
+    );
+  }
+  if (!ready) {
+    // Attempt 3 (human-like): click through the SPA menu instead of deep-linking.
+    const viaMenu = await clickRecallMenuInSpa(page);
+    if (viaMenu) {
+      await dismissFlipkartOverlays(page);
+      return;
+    }
+    const diag = await captureRecallDiagnostics(page, 'retry-empty');
+    const sample = diag?.textHead || '';
+    const err = new Error(
+      `Recall page did not show expected controls (url=${page.url()} textLen=${diag?.textLen ?? '?'} htmlLen=${diag?.htmlLen ?? '?'} text=${JSON.stringify(sample)} failedReq=${failedUrls.slice(-4).join('|')} consoleErr=${failedMsgs.slice(-3).join('|')}). Selectors may have drifted - update RECALL_PAGE_READY. Diagnostics saved under tmp/recall-diag/.`
+    );
+    err.code = 'RECALL_MOUNT_FAILED';
+    throw err;
+  }
   await dismissFlipkartOverlays(page);
 }
 
 async function clickBulkRecallFile(page) {
-  return page.evaluate(() => {
+  return safeEvaluate(page, () => {
     const buttons = Array.from(document.querySelectorAll('button, [role="button"]'));
     const btn =
       document.querySelector('button.downloadRecallFile') ||
@@ -281,20 +538,133 @@ async function downloadBulkRecallCsv(page, jobId, log) {
   throw new Error('Bulk recall CSV download timed out');
 }
 
-async function searchRecall(page, searchId) {
-  const selector = 'input[placeholder*="Search by Recall ID" i]';
-  await page.waitForSelector(selector, { visible: true, timeout: 45_000 });
-  await page.click(selector, { clickCount: 3 });
-  await page.keyboard.press('Backspace');
-  await page.type(selector, String(searchId), { delay: 35 });
-  await page.evaluate((sel) => {
-    const input = document.querySelector(sel);
-    if (!input) return;
-    input.dispatchEvent(new Event('input', { bubbles: true }));
-    input.dispatchEvent(new Event('change', { bubbles: true }));
-  }, selector);
+const RECALL_SEARCH_SELECTORS = [
+  'input[placeholder*="Search by Recall ID" i]',
+  'input[placeholder*="Recall ID" i]',
+  'input[placeholder*="Search by" i]',
+  'input[type="search"]',
+  'input[placeholder*="Search" i]',
+];
 
-  const searchButton = await page.evaluate(() => {
+async function findRecallSearchInput(page, timeoutMs = 45_000) {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    for (const sel of RECALL_SEARCH_SELECTORS) {
+      try {
+        const h = await page.$(sel);
+        if (!h) continue;
+        const visible = await page.evaluate((el) => {
+          const style = window.getComputedStyle(el);
+          const rect = el.getBoundingClientRect();
+          return style.display !== 'none' && style.visibility !== 'hidden' && rect.width > 0 && rect.height > 0;
+        }, h).catch(() => false);
+        if (visible) return sel;
+      } catch (_) {}
+    }
+    await sleep(500);
+  }
+  return null;
+}
+
+async function searchRecall(page, searchId, { onTrace = null } = {}) {
+  const trace = async (phase) => {
+    if (!onTrace) return;
+    try {
+      const snap = await safeEvaluate(page, (sel, id) => {
+        const el = document.querySelector(sel);
+        const links = Array.from(document.querySelectorAll('a'))
+          .map((a) => (a.innerText || '').replace(/\s+/g, ' ').trim())
+          .filter((t) => t && /^\d{5,}$/.test(t));
+        return { value: el ? el.value || '' : null, recallLinks: links.slice(0, 12), linkCount: links.length };
+      }, selector, String(searchId)).catch(() => null);
+      await onTrace(phase, snap);
+    } catch (_) {}
+  };
+  let selector = await findRecallSearchInput(page, 45_000);
+  if (!selector) {
+    const diag = await captureRecallDiagnostics(page, 'search-input-missing');
+    const inputs = await safeEvaluate(page, () => Array.from(document.querySelectorAll('input')).map((el) => ({
+      ph: el.getAttribute('placeholder') || '',
+      type: el.type || '',
+      name: el.name || '',
+      id: el.id || '',
+      cls: (el.className || '').toString().slice(0, 80),
+    })).slice(0, 20)).catch(() => []);
+    throw new Error(
+      `Recall search input not found (tried ${RECALL_SEARCH_SELECTORS.length} variants, textLen=${diag?.textLen ?? '?'}). Inputs on page: ${JSON.stringify(inputs).slice(0, 500)}`
+    );
+  }
+  await page.waitForSelector(selector, { visible: true, timeout: 15_000 });
+  // Type with verification: Puppeteer clicks do not throw when an overlay
+  // covers the input, so confirm focus + value actually stick, retrying
+  // while a loading mask may still cover the box.
+  let typedOk = false;
+  let covering = '';
+  for (let attempt = 0; attempt < 4 && !typedOk; attempt += 1) {
+    const probe = await safeEvaluate(page, (sel) => {
+      const el = document.querySelector(sel);
+      if (!el) return { found: false };
+      el.scrollIntoView({ block: 'center', inline: 'center' });
+      const r = el.getBoundingClientRect();
+      const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      const covered = top && top !== el && !el.contains(top);
+      return {
+        found: true,
+        disabled: el.disabled === true || el.getAttribute('aria-disabled') === 'true',
+        readOnly: el.readOnly === true,
+        covered,
+        covering: covered && top ? `${top.tagName}.${String(top.className || '').slice(0, 60)}` : '',
+        value: el.value || '',
+      };
+    }, selector).catch(() => null);
+    if (probe && !probe.found) break;
+    if (probe && (probe.disabled || probe.readOnly)) {
+      covering = 'disabled/readonly';
+      await humanPause(2500);
+      continue;
+    }
+    if (probe && probe.covered) {
+      covering = probe.covering || 'overlay';
+      await humanPause(2500);
+      continue;
+    }
+    // Keystrokes demonstrably never land (focus stolen by the list's
+    // polling re-renders), so set the value the React-approved way:
+    // native setter + bubbling input event, which updates React state.
+    await page.click(selector, { clickCount: 3 }).catch(() => null);
+    await humanPause(300);
+    const setOk = await safeEvaluate(page, (sel, text) => {
+      const el = document.querySelector(sel);
+      if (!el) return false;
+      try { el.focus(); } catch (_) {}
+      try {
+        const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+        setter.call(el, text);
+      } catch (_) {
+        el.value = text;
+      }
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+      return true;
+    }, selector, String(searchId)).catch(() => false);
+    await humanPause(500);
+    const check = await safeEvaluate(page, (sel) => {
+      const el = document.querySelector(sel);
+      return el ? el.value || '' : null;
+    }, selector).catch(() => null);
+    if (setOk && check !== null && String(check).includes(String(searchId))) typedOk = true;
+    else covering = `value-after-type=${JSON.stringify(check)}`;
+  }
+  if (!typedOk) {
+    throw new Error(
+      `Recall search box would not accept text (covering=${covering || 'unknown'}). The list overlay never cleared.`
+    );
+  }
+  // NOTE: no synthetic input/change dispatch here — page.type already fires
+  // trusted key events, and a synthetic event afterwards makes React reset
+  // this controlled input to its (empty) state value, wiping the typed text.
+
+  const searchButton = await safeEvaluate(page, (sel) => {
     function centerOf(el) {
       const rect = el.getBoundingClientRect();
       return {
@@ -305,7 +675,7 @@ async function searchRecall(page, searchId) {
         height: rect.height,
       };
     }
-    const input = document.querySelector('input[placeholder*="Search by Recall ID" i]');
+    const input = document.querySelector(sel) || document.querySelector('input[placeholder*="Search by Recall ID" i]');
     const inputRect = input?.getBoundingClientRect();
     const root = input?.closest('div')?.parentElement || input?.parentElement || document;
     const localControls = Array.from(root.querySelectorAll('button, [role="button"], svg, i')).filter((el) => {
@@ -331,30 +701,83 @@ async function searchRecall(page, searchId) {
       return centerOf(search.closest('button, [role="button"]') || search);
     }
     return { ok: false };
-  });
+  }, selector);
+  // Verify the typed text actually stuck in the box; re-type once if cleared.
+  const boxValue = await safeEvaluate(page, (sel) => {
+    const el = document.querySelector(sel);
+    return el ? (el.value || '') : null;
+  }, selector).catch(() => null);
+  if (boxValue !== null && !String(boxValue).includes(String(searchId))) {
+    await page.click(selector, { clickCount: 3 }).catch(() => null);
+    await page.keyboard.press('Backspace').catch(() => null);
+    await page.type(selector, String(searchId), { delay: 35 }).catch(() => null);
+    await humanPause(600);
+  }
+  // Submit while the box still has focus: Enter first (no mouse movement,
+  // so no blur-clear can wipe the text), then the magnifier icon.
+  // Never click Apply for a text search — it re-fetches the unfiltered list.
+  await trace('typed');
+  await page.keyboard.press('Enter').catch(() => null);
+  await humanPause(2000);
+  await trace('after-enter');
   if (searchButton.ok) {
     await page.mouse.move(searchButton.x, searchButton.y);
     await page.mouse.click(searchButton.x, searchButton.y, { delay: 40 });
-    await page.keyboard.press('Enter').catch(() => null);
-  } else {
-    await page.keyboard.press('Enter');
+    await humanPause(2000);
+    await trace('after-magnifier');
   }
 
-  await page
-    .waitForFunction(
-      (id) => {
-        const text = document.body?.innerText || '';
-        return text.includes(id) && !/Loading|Please wait/i.test(text);
-      },
-      { timeout: 45_000 },
-      String(searchId)
-    )
-    .catch(() => null);
+  await safeWaitForFunction(
+    page,
+    (id) => {
+      // Require the ID inside a recall link / row — a filter chip can echo
+      // the search term while the result list is still empty. Observed DOM:
+      // each recall is an <a> with the numeric ID plus a SEE DETAILS button.
+      const links = Array.from(document.querySelectorAll('a'));
+      const inRow = links.some((el) => (el.innerText || el.textContent || '').includes(id));
+      const text = document.body?.innerText || '';
+      return inRow && !/Loading|Please wait/i.test(text);
+    },
+    { timeout: 45_000 },
+    String(searchId)
+  );
   await humanPause(800);
 }
 
-async function openRecallRowMenu(page, searchId) {
-  const target = await page.evaluate((id) => {
+/**
+ * Click the list status tab matching the candidate (e.g. Completed) like a
+ * human, then wait for its rows. The search box only finds recalls shown
+ * under the active tab.
+ */
+async function clickRecallStatusTab(page, status) {
+  const wanted = String(status || '').trim().toLowerCase();
+  if (!wanted) return false;
+  const clicked = await safeEvaluate(page, (want) => {
+    const all = Array.from(document.querySelectorAll('button, [role="tab"], a, li, span, div'));
+    const target = all.find((el) => {
+      const r = el.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) return false;
+      return (el.innerText || '').replace(/\s+/g, ' ').trim().toLowerCase() === want;
+    });
+    if (!target) return false;
+    target.scrollIntoView({ block: 'center', inline: 'center' });
+    (target.closest('button, [role="tab"], a') || target).click();
+    return true;
+  }, wanted).catch(() => false);
+  if (!clicked) return false;
+  await humanPause(2000);
+  await safeWaitForFunction(
+    page,
+    () => !/Loading|Please wait/i.test(document.body?.innerText || ''),
+    { timeout: 30_000 }
+  ).catch(() => null);
+  await humanPause(1200);
+  return true;
+}
+
+async function openRecallRowMenu(page, searchIdOrIds) {
+  const ids = [...new Set([searchIdOrIds].flat().map((s) => String(s)).filter(Boolean))];
+  const target = await safeEvaluate(page, (idList) => {
     function visible(el) {
       const rect = el.getBoundingClientRect();
       const style = window.getComputedStyle(el);
@@ -369,72 +792,52 @@ async function openRecallRowMenu(page, searchId) {
         height: rect.height,
       };
     }
-    function ellipsisNodes(root = document) {
-      return Array.from(
-        root.querySelectorAll(
-          [
-            'i.styles__StyledIconClose-sc-13z9728-2.xlgSS.fa.fa-ellipsis-v',
-            'i.fa.fa-ellipsis-v',
-            'i[class*="fa-ellipsis-v"]',
-            '[class*="ellipsis-v"]',
-            '[class*="ellipsis"]',
-            '[aria-label*="more" i]',
-            '[aria-label*="action" i]',
-          ].join(',')
-        )
-      ).filter(visible);
-    }
+    // Observed DOM: each recall row is an <a> with the numeric recall ID
+    // plus a "SEE DETAILS" button (no ellipsis menu).
     const bodyText = document.body?.innerText || '';
-    if (!bodyText.includes(id)) return { ok: false, reason: 'recall id not visible' };
+    if (!idList.some((id) => bodyText.includes(id))) return { ok: false, reason: 'recall id not visible' };
 
-    const idNodes = Array.from(document.querySelectorAll('a, span, td, div')).filter((el) => {
+    const link = Array.from(document.querySelectorAll('a')).find((el) => {
       if (!visible(el)) return false;
       const text = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
-      return text === id;
+      return idList.some((id) => text.includes(id));
     });
-    const idNode = idNodes[0] || null;
+    if (!link) return { ok: false, reason: 'recall link not found' };
 
-    const rowCandidates = [];
-    if (idNode) {
-      const row = idNode.closest('tr, [role="row"]');
-      if (row && visible(row)) rowCandidates.push(row);
-      let parent = idNode.parentElement;
-      for (let depth = 0; parent && depth < 8; depth += 1, parent = parent.parentElement) {
-        if (visible(parent) && (parent.innerText || '').includes(id)) rowCandidates.push(parent);
+    link.scrollIntoView({ block: 'center', inline: 'center' });
+    let container = link.closest('tr, [role="row"], li, div');
+    for (let depth = 0; container && depth < 15; depth += 1) {
+      const btns = Array.from(container.querySelectorAll('button, [role="button"], a')).filter((el) =>
+        /see\s+details/i.test((el.innerText || '').replace(/\s+/g, ' ').trim())
+      );
+      const seeDetails = btns.find(visible);
+      if (seeDetails) {
+        seeDetails.scrollIntoView({ block: 'center', inline: 'center' });
+        return { ok: true, direct: false, ...centerOf(seeDetails) };
       }
+      container = container.parentElement;
     }
-
-    let menu = null;
-    for (const row of rowCandidates) {
-      const icons = ellipsisNodes(row);
-      if (icons.length) {
-        menu = icons[icons.length - 1];
-        break;
-      }
-    }
-
-    if (!menu && idNode) {
-      const idRect = idNode.getBoundingClientRect();
-      const icons = ellipsisNodes().filter((el) => {
-        const rect = el.getBoundingClientRect();
-        const yDistance = Math.abs(rect.top + rect.height / 2 - (idRect.top + idRect.height / 2));
-        return yDistance < 60 && rect.left > idRect.left;
+    // Fallback: SEE DETAILS button on the same visual row (y-proximity).
+    const linkRect = link.getBoundingClientRect();
+    const sameRow = Array.from(document.querySelectorAll('button, [role="button"]'))
+      .filter(visible)
+      .filter((el) => /see\s+details/i.test((el.innerText || '').replace(/\s+/g, ' ').trim()))
+      .filter((el) => {
+        const r = el.getBoundingClientRect();
+        return Math.abs(r.top + r.height / 2 - (linkRect.top + linkRect.height / 2)) < 120;
       });
-      icons.sort((a, b) => b.getBoundingClientRect().left - a.getBoundingClientRect().left);
-      menu = icons[0] || null;
+    if (sameRow.length) {
+      sameRow.sort(
+        (a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left
+      );
+      const btn = sameRow[sameRow.length - 1];
+      btn.scrollIntoView({ block: 'center', inline: 'center' });
+      return { ok: true, direct: false, ...centerOf(btn) };
     }
-
-    if (!menu) {
-      const menuIcons = ellipsisNodes();
-      menu = menuIcons[menuIcons.length - 1] || null;
-    }
-    if (!menu) return { ok: false, reason: 'row action menu not found' };
-
-    const target = menu.closest('button, [role="button"]') || menu;
-    target.scrollIntoView({ block: 'center', inline: 'center' });
-    const point = centerOf(target);
-    return { ok: true, direct: false, ...point };
-  }, String(searchId));
+    // Last resort: the recall link itself usually navigates to the detail
+    // view — click it and let the download-control step take over.
+    return { ok: true, direct: false, ...centerOf(link), viaLink: true };
+  }, ids);
   if (!target.ok) return target;
   await page.mouse.move(target.x, target.y);
   await page.mouse.click(target.x, target.y, { delay: 40 });
@@ -442,7 +845,7 @@ async function openRecallRowMenu(page, searchId) {
 }
 
 async function clickDownloadFileMenuItem(page) {
-  const target = await page.evaluate(() => {
+  const target = await safeEvaluate(page, () => {
     function visible(el) {
       const rect = el.getBoundingClientRect();
       const style = window.getComputedStyle(el);
@@ -491,33 +894,278 @@ async function clickDownloadFileMenuItem(page) {
 async function downloadRecallDetailFile(page, candidate, jobId, log) {
   await enableDownloads(page);
   const before = new Set(fs.existsSync(config.downloadDir) ? fs.readdirSync(config.downloadDir) : []);
-  await searchRecall(page, candidate.recall_search_id);
-  const opened = await openRecallRowMenu(page, candidate.recall_search_id);
-  if (!opened.ok) throw new Error(`Could not open action menu for ${candidate.recall_search_id}: ${opened.reason}`);
+  // The list is tabbed by status: open the candidate's tab first so the
+  // search box can actually find it.
+  const tabOk = await clickRecallStatusTab(page, candidate.current_status);
+  await appendLog(jobId, tabOk ? 'info' : 'warn', tabOk ? `Opened ${candidate.current_status} recalls tab` : `Status tab not found for ${candidate.current_status} - searching anyway`, log);
+  // Fallback when the search box will not filter (observed: typed text does
+  // not stick): walk the list pages human-like via SEE NEXT and open the
+  // row directly. Returns the openRecallRowMenu result.
+  async function firstRowId() {
+    return safeEvaluate(page, () => {
+      const links = Array.from(document.querySelectorAll('a'))
+        .map((a) => (a.innerText || '').replace(/\s+/g, ' ').trim())
+        .filter((t) => /^\d{5,}$/.test(t));
+      return links[0] || null;
+    }).catch(() => null);
+  }
+  async function scanPagesForRecall(ids, maxPages = 12) {
+    let lastFirst = await firstRowId();
+    let stuckCount = 0;
+    for (let p = 0; p < maxPages; p += 1) {
+      const found = await openRecallRowMenu(page, ids);
+      if (found.ok) return found;
+      if (found.reason !== 'recall id not visible') return found;
+      // Desktop pager = PageNavigatorContainer with a number input (SEE NEXT
+      // is a hidden mobile element, display:none). Drive it human-like:
+      // scroll to the bottom pager, click its next arrow, else type the
+      // next page number and press Enter.
+      await safeEvaluate(page, () => {
+        window.scrollTo(0, document.body.scrollHeight);
+        const scrollers = Array.from(document.querySelectorAll('div')).filter((el) => {
+          const s = window.getComputedStyle(el);
+          return (s.overflowY === 'auto' || s.overflowY === 'scroll') && el.scrollHeight > el.clientHeight;
+        });
+        for (const el of scrollers) el.scrollTop = el.scrollHeight;
+      }).catch(() => null);
+      await humanPause(2000);
+      const advanced = await safeEvaluate(page, (want) => {
+        const containers = Array.from(document.querySelectorAll('div')).filter((el) =>
+          /PageNavigatorContainer/.test(el.className || '')
+        );
+        const pager = containers[containers.length - 1] || document;
+        const visible = (el) => {
+          const r = el.getBoundingClientRect();
+          const s = window.getComputedStyle(el);
+          return r.width > 0 && r.height > 0 && s.display !== 'none' && s.visibility !== 'hidden';
+        };
+        // Next arrow inside the pager (>, », →, or chevron icon button).
+        const ctrls = Array.from(pager.querySelectorAll('a, button, [role="button"], i, svg, span'));
+        const arrow = ctrls.find((el) => {
+          if (!visible(el)) return false;
+          const t = (el.innerText || el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
+          const cls = String(el.className || '');
+          return /^(>|»|→|next)$/i.test(t) || /chevron-right|arrow-right|angle-right|caret-right|next/i.test(cls);
+        });
+        if (arrow) {
+          const target = arrow.closest('a, button, [role="button"]') || arrow;
+          if (target.getAttribute('disabled') != null || target.getAttribute('aria-disabled') === 'true') {
+            return { moved: false, reason: 'next-disabled' };
+          }
+          target.scrollIntoView({ block: 'center', inline: 'center' });
+          const r = target.getBoundingClientRect();
+          return { moved: 'click', x: r.left + r.width / 2, y: r.top + r.height / 2 };
+        }
+        // Fallback: type the next page number into the pager input.
+        const input = pager.querySelector('input[type="number"], input');
+        if (input && visible(input)) {
+          const cur = parseInt(input.value || '1', 10) || 1;
+          try {
+            const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+            setter.call(input, String(cur + 1));
+          } catch (_) {
+            input.value = String(cur + 1);
+          }
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+          input.dispatchEvent(new Event('change', { bubbles: true }));
+          input.focus();
+          return { moved: 'type-enter', page: cur + 1 };
+        }
+        return { moved: false, reason: 'no-pager-control' };
+      }, 0).catch(() => null);
+      if (!advanced || !advanced.moved) {
+        return { ok: false, reason: `recall id not visible (pager: ${(advanced && advanced.reason) || 'not-found'})` };
+      }
+      if (advanced.moved === 'click') {
+        await page.mouse.move(advanced.x, advanced.y, { steps: 6 });
+        await page.mouse.click(advanced.x, advanced.y, { delay: 60 });
+      } else {
+        await page.keyboard.press('Enter').catch(() => null);
+      }
+      await settlePage(page);
+      await humanPause(2000);
+      await safeWaitForFunction(
+        page,
+        () => !/Loading|Please wait/i.test(document.body?.innerText || ''),
+        { timeout: 30_000 }
+      ).catch(() => null);
+      // Progress check: if the first row did not change twice in a row the
+      // pager is not advancing (arrow missed / number not committed) — stop
+      // instead of re-scanning the same page.
+      const cur = await firstRowId();
+      if (cur && cur === lastFirst) {
+        stuckCount += 1;
+        if (stuckCount >= 2) return { ok: false, reason: `recall id not visible (pager stuck on row ${cur})` };
+      } else {
+        stuckCount = 0;
+        lastFirst = cur;
+      }
+      await appendLog(jobId, 'info', `Page scan ${p + 1}: first row ${cur}`, log).catch(() => null);
+    }
+    return { ok: false, reason: 'recall id not visible (page scan exhausted)' };
+  }
+  // Try the full recall ID first (e.g. SP_5419716), then the numeric part:
+  // the list search accepts one form more reliably than the other.
+  const searchIds = [...new Set([candidate.recall_id, candidate.recall_search_id].map((s) => String(s || '')).filter(Boolean))];
+  let opened = null;
+  const tracer = async (phase, snap) => {
+    await appendLog(jobId, 'info', `Search trace ${phase}: box=${JSON.stringify(snap?.value ?? null)} links=${snap?.linkCount ?? '?'} [${(snap?.recallLinks || []).slice(0, 6).join(',')}]`, log);
+  };
+  for (const searchId of searchIds) {
+    await searchRecall(page, searchId, { onTrace: tracer });
+    opened = await openRecallRowMenu(page, searchIds);
+    if (opened.ok) break;
+    await humanPause(1200);
+  }
+  if ((!opened || !opened.ok) && opened && opened.reason === 'recall id not visible') {
+    await appendLog(jobId, 'info', 'Search box did not filter - scanning list pages human-like (SEE NEXT)', log);
+    // Sort by Recall ID ascending so smaller IDs (older recalls) surface early.
+    const sorted = await safeEvaluate(page, () => {
+      const headers = Array.from(document.querySelectorAll('th, [role="columnheader"]'));
+      const h = headers.find((el) => /recall\s*id/i.test((el.innerText || '').replace(/\s+/g, ' ')));
+      if (!h) return 'no-header';
+      h.scrollIntoView({ block: 'center', inline: 'center' });
+      h.click();
+      return 'clicked';
+    }).catch(() => 'error');
+    if (sorted === 'clicked') {
+      await humanPause(2500);
+      await safeWaitForFunction(
+        page,
+        () => !/Loading|Please wait/i.test(document.body?.innerText || ''),
+        { timeout: 30_000 }
+      ).catch(() => null);
+      opened = await openRecallRowMenu(page, searchIds);
+      if (opened.ok) await appendLog(jobId, 'info', 'Recall row found after sort', log);
+    }
+    if (!opened.ok) opened = await scanPagesForRecall(searchIds, 20);
+    if (opened.ok) await appendLog(jobId, 'info', 'Recall row found by page scan', log);
+  }
+  if (!opened || !opened.ok) {
+    const diag = await captureRecallDiagnostics(page, 'row-menu-missing').catch(() => null);
+    try {
+      const dom = await safeEvaluate(page, () => ({
+        inputs: Array.from(document.querySelectorAll('input')).map((el) => ({
+          ph: el.getAttribute('placeholder') || '', value: el.value || '', type: el.type || '',
+          cls: String(el.className || '').slice(0, 60), id: el.id || '', name: el.name || '',
+          rect: (() => { const r = el.getBoundingClientRect(); return { w: Math.round(r.width), h: Math.round(r.height), y: Math.round(r.top) }; })(),
+        })),
+        buttons: Array.from(document.querySelectorAll('button, [role="tab"], [role="button"], a'))
+          .map((el) => ({
+            text: (el.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 40),
+            role: el.getAttribute('role') || el.tagName, sel: el.getAttribute('aria-selected') || '',
+            cls: String(el.className || '').slice(0, 60),
+          }))
+          .filter((b) => b.text && b.text.length <= 40)
+          .slice(0, 60),
+      })).catch(() => null);
+      if (dom) {
+        const dir = path.join(__dirname, '..', '..', 'tmp', 'recall-diag');
+        fs.mkdirSync(dir, { recursive: true });
+        fs.writeFileSync(path.join(dir, `recall-dom-${Date.now()}.json`), JSON.stringify(dom, null, 2));
+      }
+      // Pager forensics: SEE NEXT element + ancestors + nearby pager HTML.
+      try {
+        const pager = await safeEvaluate(page, () => {
+          const all = Array.from(document.querySelectorAll('a, button, [role="button"], input, div, span'));
+          const seeNext = all.find((el) => /see\s*next/i.test((el.innerText || '').replace(/\s+/g, ' ')));
+          const info = seeNext ? {
+            tag: seeNext.tagName, text: (seeNext.innerText || '').slice(0, 80),
+            cls: String(seeNext.className || '').slice(0, 120),
+            display: window.getComputedStyle(seeNext).display,
+            rect: (() => { const r = seeNext.getBoundingClientRect(); return { w: Math.round(r.w), h: Math.round(r.h), y: Math.round(r.top) }; })(),
+            ancestors: (() => { const chain = []; let p = seeNext.parentElement; for (let i = 0; i < 4 && p; i += 1) { chain.push(`${p.tagName}.${String(p.className || '').slice(0, 60)}`); p = p.parentElement; } return chain; })(),
+          } : null;
+          const numbered = Array.from(document.querySelectorAll('input[type="number"]')).map((el) => {
+            const r = el.getBoundingClientRect();
+            return { value: el.value, w: Math.round(r.width), y: Math.round(r.top), parent: `${el.parentElement?.tagName}.${String(el.parentElement?.className || '').slice(0, 80)}` };
+          });
+          return { seeNext: info, numbered };
+        }).catch(() => null);
+        if (pager) {
+          const dir = path.join(__dirname, '..', '..', 'tmp', 'recall-diag');
+          fs.writeFileSync(path.join(dir, `recall-pager-${Date.now()}.json`), JSON.stringify(pager, null, 2));
+        }
+      } catch (_) {}
+    } catch (_) {}
+    try {
+      const shot = path.join(__dirname, '..', '..', 'tmp', 'recall-diag', `recall-list-${Date.now()}.jpg`);
+      await page.screenshot({ path: shot, type: 'jpeg', quality: 60, fullPage: false }).catch(() => null);
+    } catch (_) {}
+    const listState = await safeEvaluate(page, () => {
+      const bodyText = (document.body?.innerText || '').replace(/\s+/g, ' ').trim();
+      const inputs = Array.from(document.querySelectorAll('input')).map((el) => el.value || '').filter(Boolean);
+      const rows = document.querySelectorAll('table tbody tr, [role="row"]').length;
+      const tabs = Array.from(document.querySelectorAll('button, [role="tab"], a'))
+        .map((el) => (el.innerText || '').replace(/\s+/g, ' ').trim())
+        .filter((t) => t && /complet|dispatch|pick|recall|state/i.test(t))
+        .slice(0, 8);
+      return { textHead: bodyText.slice(0, 600), textLen: bodyText.length, inputs, rows, tabs };
+    }).catch(() => null);
+    throw new Error(
+      `Could not open action menu for ${candidate.recall_search_id} (${candidate.recall_id}): ${opened ? opened.reason : 'unknown'} ` +
+      `rows=${listState?.rows ?? '?'} tabs=${JSON.stringify(listState?.tabs ?? [])} ` +
+      `searchInputs=${JSON.stringify(listState?.inputs ?? []).slice(0, 120)} ` +
+      `pageText=${JSON.stringify((listState?.textHead || diag?.textHead || '')).slice(0, 400)}`
+    );
+  }
   if (!opened.direct) {
-    await page
-      .waitForFunction(
-        () =>
-          Array.from(
-            document.querySelectorAll('li[label="Download File"], li[class*="ListItem"], [label="Download File"], button, [role="button"], a, li')
-          ).some((el) => {
-            const text = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
-            const label = (el.getAttribute('label') || '').trim();
-            const rect = el.getBoundingClientRect();
-            const style = window.getComputedStyle(el);
-            return (
-              (/^download\s+file$/i.test(text) || /^download\s+file$/i.test(label)) &&
-              rect.width > 0 &&
-              rect.height > 0 &&
-              style.display !== 'none' &&
-              style.visibility !== 'hidden'
-            );
-          }),
-        { timeout: 5_000 }
-      )
-      .catch(() => null);
-    const clicked = await clickDownloadFileMenuItem(page);
-    if (!clicked) throw new Error(`Download File menu item not found for ${candidate.recall_search_id}`);
+    // SEE DETAILS opens the recall detail view: settle, snapshot it for
+    // diagnostics, then click whatever download control it offers.
+    await settlePage(page);
+    await humanPause(2000);
+    try {
+      const detail = await safeEvaluate(page, () => ({
+        textHead: ((document.body?.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 600)),
+        buttons: Array.from(document.querySelectorAll('button, [role="button"], a, li'))
+          .map((el) => (el.innerText || el.getAttribute('label') || '').replace(/\s+/g, ' ').trim().slice(0, 40))
+          .filter((t) => t)
+          .slice(0, 40),
+      })).catch(() => null);
+      if (detail) {
+        const dir = path.join(__dirname, '..', '..', 'tmp', 'recall-diag');
+        fs.mkdirSync(dir, { recursive: true });
+        fs.writeFileSync(path.join(dir, `recall-detail-${Date.now()}.json`), JSON.stringify(detail, null, 2));
+        await appendLog(jobId, 'info', `Recall detail view: ${(detail.textHead || '').slice(0, 200)}`, log);
+      }
+    } catch (_) {}
+    await safeWaitForFunction(
+      page,
+      () =>
+        Array.from(
+          document.querySelectorAll('li[label="Download File"], li[class*="ListItem"], [label="Download File"], button, [role="button"], a, li')
+        ).some((el) => {
+          const text = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+          const label = (el.getAttribute('label') || '').trim();
+          const rect = el.getBoundingClientRect();
+          const style = window.getComputedStyle(el);
+          return (
+            (/^download\s+file$/i.test(text) || /^download\s+file$/i.test(label) || /^download$/i.test(text)) &&
+            rect.width > 0 &&
+            rect.height > 0 &&
+            style.display !== 'none' &&
+            style.visibility !== 'hidden'
+          );
+        }),
+      { timeout: 15_000 }
+    ).catch(() => null);
+    let clicked = await clickDownloadFileMenuItem(page);
+    if (!clicked) {
+      // Direct download button on the detail view (no menu).
+      clicked = await safeEvaluate(page, () => {
+        const all = Array.from(document.querySelectorAll('button, [role="button"], a'));
+        const btn = all.find((el) => {
+          const r = el.getBoundingClientRect();
+          if (r.width <= 0 || r.height <= 0) return false;
+          return /^download(\s+file)?$/i.test((el.innerText || '').replace(/\s+/g, ' ').trim());
+        });
+        if (!btn) return false;
+        btn.scrollIntoView({ block: 'center', inline: 'center' });
+        btn.click();
+        return true;
+      }).catch(() => false);
+    }
+    if (!clicked) throw new Error(`Download File control not found for ${candidate.recall_search_id}`);
   }
 
   const filePath = await waitForDownloadFile({
@@ -687,7 +1335,10 @@ async function runRecallScrape(
     }
     await appendLog(jobId, 'info', `Using Flipkart seller account: ${sellerCreds.email}`, log);
 
-    browser = await launchBrowser();
+    // Stable per-worker browser profile: same fingerprint, cookies and storage
+    // across runs (far less suspicious than a fresh temp profile every time).
+    // Do NOT share the seller profile with other workers (Chrome profile lock).
+    browser = await launchBrowser({ persistent: true, profileName: 'chrome-recall-profile' });
     const page = await browser.newPage();
     await preparePage(page);
     await page.setUserAgent(
@@ -696,7 +1347,20 @@ async function runRecallScrape(
     await page.setViewport({ width: 1366, height: 900 });
 
     await ensureLoggedIn(page, jobId, sellerCreds, log);
-    await navigateToRecallPage(page);
+    try {
+      await navigateToRecallPage(page);
+    } catch (navErr) {
+      // Restored sessions sometimes leave the FA recall micro-frontend
+      // unmounted (dashboard home renders instead). Retry once: forced fresh
+      // Settings login (re-types email + password, no restore shortcut),
+      // then navigate again — still fully automatic, no manual login.
+      if (navErr && navErr.code !== 'RECALL_MOUNT_FAILED') throw navErr;
+      await appendLog(jobId, 'warn', 'Recall module did not mount on restored session - forcing fresh Settings login and retrying once', log);
+      await forceFreshSettingsLogin(page, jobId, sellerCreds, log);
+      await humanPause(2500);
+      await navigateToRecallPage(page);
+      await appendLog(jobId, 'info', 'Recall page mounted after fresh Settings login', log);
+    }
     await pushPreview(page, onPreview);
     if (await detectCaptcha(page)) throw new Error('CAPTCHA detected before recall scrape');
 

@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 40" role="img" aria-label="Flipkart">
+  <rect width="160" height="40" rx="6" fill="#2874F0"/>
+  <text x="14" y="27" font-family="Arial Black, Arial, sans-serif" font-size="20" font-weight="800" fill="#FFE500">Flipkart</text>
+  <path d="M142 12c0-2.2 1.8-4 4-4h2v8h-2c-2.2 0-4-1.8-4-4z" fill="#FFE500"/>
+</svg>
