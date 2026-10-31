@@ -390,8 +390,23 @@ router.post(
   }
 );
 
-/* —— Redirects (old bookmarks) —— */
+/* —— Redirects (old bookmarks & downloads) —— */
 router.get('/selling-prices', requirePageAuth, (_req, res) => res.redirect(302, '/prices/live'));
+router.get('/download/desktop-worker', (_req, res) =>
+  res.redirect(302, 'https://github.com/pawanshukla500/scraper-youthnic/releases/latest')
+);
+router.get('/download/desktop-worker/setup', (_req, res) =>
+  res.redirect(
+    302,
+    'https://github.com/pawanshukla500/scraper-youthnic/releases/latest/download/Flipkart-Scraper-Worker-Setup.exe'
+  )
+);
+router.get('/download/desktop-worker/zip', (_req, res) =>
+  res.redirect(
+    302,
+    'https://github.com/pawanshukla500/scraper-youthnic/releases/latest/download/Flipkart-Scraper-Worker-Windows-v1.0.0.zip'
+  )
+);
 
 /* —— Overview —— */
 router.get('/', requirePageAuth, async (req, res) => {

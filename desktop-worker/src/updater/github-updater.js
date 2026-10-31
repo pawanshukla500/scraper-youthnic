@@ -5,17 +5,40 @@ const path = require('path');
 const https = require('https');
 const { spawn } = require('child_process');
 
-const configPath = path.resolve(__dirname, '..', '..', 'worker-config.json');
+function findRootAppDir() {
+  const candidates = [
+    process.cwd(),
+    path.resolve(__dirname, '..', '..', '..'), // if inside engine/src/updater -> root
+    path.resolve(__dirname, '..', '..'),       // if inside src/updater -> desktop-worker
+    path.resolve(__dirname, '..')
+  ];
+  for (const c of candidates) {
+    if (fs.existsSync(path.join(c, 'Flipkart-Scraper-Worker.exe')) ||
+        fs.existsSync(path.join(c, 'worker-config.json'))) {
+      return c;
+    }
+  }
+  return process.cwd();
+}
 
 function loadConfig() {
-  try {
-    if (fs.existsSync(configPath)) {
-      return JSON.parse(fs.readFileSync(configPath, 'utf8'));
-    }
-  } catch (_) {}
+  const rootDir = findRootAppDir();
+  const candidates = [
+    path.join(rootDir, 'worker-config.json'),
+    path.resolve(__dirname, '..', '..', 'worker-config.json'),
+    path.resolve(__dirname, '..', 'worker-config.json'),
+    path.resolve(process.cwd(), 'worker-config.json')
+  ];
+  for (const c of candidates) {
+    try {
+      if (fs.existsSync(c)) {
+        return JSON.parse(fs.readFileSync(c, 'utf8'));
+      }
+    } catch (_) {}
+  }
   return {
     version: '1.0.0',
-    githubRepo: ''
+    githubRepo: 'pawanshukla500/scraper-youthnic'
   };
 }
 
@@ -206,7 +229,8 @@ class GitHubUpdater {
     this.isDownloading = true;
 
     try {
-      const updateDir = path.resolve(__dirname, '..', '..', 'data', 'updates');
+      const rootAppDir = findRootAppDir();
+      const updateDir = path.join(rootAppDir, 'data', 'updates');
       fs.mkdirSync(updateDir, { recursive: true });
       const targetZip = path.join(updateDir, 'latest-update.zip');
 
@@ -218,17 +242,38 @@ class GitHubUpdater {
       await downloadFile(downloadUrl, targetZip, onProgress);
       console.log('[UPDATER] Download completed! Creating restart updater script...');
 
-      // Create update batch script that extracts and restarts
-      const rootAppDir = path.resolve(__dirname, '..', '..');
+      // Create update batch script that backs up config, closes worker, extracts update, restores config, and restarts
       const batchScriptPath = path.join(updateDir, 'apply-and-restart.bat');
+      const configFilePath = path.join(rootAppDir, 'worker-config.json');
+      const configBackupPath = path.join(updateDir, 'worker-config.bak');
+      const exePath = path.join(rootAppDir, 'Flipkart-Scraper-Worker.exe');
+      const batPath = path.join(rootAppDir, 'Run-Desktop-Worker.bat');
 
       const batchContent = `@echo off
 timeout /t 2 /nobreak >nul
+echo [UPDATER] Closing active Desktop Worker processes to avoid file locks...
+taskkill /F /IM "Flipkart-Scraper-Worker.exe" >nul 2>&1
+timeout /t 1 /nobreak >nul
+
+if exist "${configFilePath.replace(/'/g, "''")}" (
+    copy /Y "${configFilePath.replace(/'/g, "''")}" "${configBackupPath.replace(/'/g, "''")}" >nul 2>&1
+)
+
 echo [UPDATER] Extracting Flipkart Scraper Desktop Worker update...
-powershell -Command "Expand-Archive -Path '${targetZip.replace(/'/g, "''")}' -DestinationPath '${rootAppDir.replace(/'/g, "''")}' -Force"
-del "${targetZip}" >nul 2>&1
+powershell -NoProfile -ExecutionPolicy Bypass -Command "Expand-Archive -Path '${targetZip.replace(/'/g, "''")}' -DestinationPath '${rootAppDir.replace(/'/g, "''")}' -Force"
+
+if exist "${configBackupPath.replace(/'/g, "''")}" (
+    copy /Y "${configBackupPath.replace(/'/g, "''")}" "${configFilePath.replace(/'/g, "''")}" >nul 2>&1
+    del "${configBackupPath.replace(/'/g, "''")}" >nul 2>&1
+)
+
+del "${targetZip.replace(/'/g, "''")}" >nul 2>&1
 echo [UPDATER] Update applied successfully! Relaunching...
-start "" "${path.join(rootAppDir, 'Flipkart-Scraper-Worker.exe')}"
+if exist "${exePath.replace(/'/g, "''")}" (
+    start "" "${exePath.replace(/'/g, "''")}"
+) else (
+    start "" "${batPath.replace(/'/g, "''")}"
+)
 exit
 `;
       fs.writeFileSync(batchScriptPath, batchContent, 'utf8');

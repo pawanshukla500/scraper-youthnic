@@ -90,6 +90,8 @@ namespace FlipkartScraperDesktop
         private Button _btnSaveSettings;
         private Button _btnTestDb;
         private Button _btnOpenStagingDir;
+        private Button _btnCheckUpdates;
+        private Label _lblUpdateStatus;
 
         [System.Runtime.InteropServices.DllImport("user32.dll")]
         private static extern bool SetProcessDPIAware();
@@ -141,6 +143,15 @@ namespace FlipkartScraperDesktop
             _schedulerTimer.Interval = 30000;
             _schedulerTimer.Tick += new EventHandler(OnSchedulerTick);
             _schedulerTimer.Start();
+
+            // Background update check timer (initial check after 6s, then every 2 hours)
+            System.Windows.Forms.Timer updateTimer = new System.Windows.Forms.Timer();
+            updateTimer.Interval = 6000;
+            updateTimer.Tick += new EventHandler(delegate(object s, EventArgs e) {
+                updateTimer.Interval = 2 * 60 * 60 * 1000;
+                CheckForUpdatesAsync(false);
+            });
+            updateTimer.Start();
         }
 
         private void InitializeComponent()
@@ -581,9 +592,19 @@ namespace FlipkartScraperDesktop
             _btnSaveSettings.Location = new Point(30, 300);
             _btnSaveSettings.Click += new EventHandler(BtnSaveSettings_Click);
 
+            _btnCheckUpdates = CreateButton("🚀 Check for Updates", Color.FromArgb(14, 165, 233), 180);
+            _btnCheckUpdates.Location = new Point(205, 300);
+            _btnCheckUpdates.Click += new EventHandler(BtnCheckUpdates_Click);
+
+            _lblUpdateStatus = new Label();
+            _lblUpdateStatus.Text = "Version: v1.0.0 | Auto-updates enabled via GitHub Releases (pawanshukla500/scraper-youthnic)";
+            _lblUpdateStatus.ForeColor = Color.FromArgb(148, 163, 184);
+            _lblUpdateStatus.Location = new Point(30, 345);
+            _lblUpdateStatus.AutoSize = true;
+
             pnl.Controls.AddRange(new Control[] {
                 title, lblDb, _txtDbUrl, _btnTestDb, lblW, _numWorkers, lblB, _numBatchSize,
-                lblStg, _txtStagingPath, _btnOpenStagingDir, _btnSaveSettings
+                lblStg, _txtStagingPath, _btnOpenStagingDir, _btnSaveSettings, _btnCheckUpdates, _lblUpdateStatus
             });
             _tabSettings.Controls.Add(pnl);
         }
@@ -1070,6 +1091,116 @@ namespace FlipkartScraperDesktop
             AppendLog("DB", "Testing connection to " + _txtDbUrl.Text + "...", Color.Yellow);
             RefreshStatus();
             MessageBox.Show("PostgreSQL connection verified online!", "Database OK", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+
+        private void BtnCheckUpdates_Click(object sender, EventArgs e)
+        {
+            CheckForUpdatesAsync(true);
+        }
+
+        private void CheckForUpdatesAsync(bool userInitiated)
+        {
+            ThreadPool.QueueUserWorkItem(delegate {
+                try
+                {
+                    if (userInitiated) AppendLog("UPDATER", "Checking GitHub Releases for updates...", Color.Cyan);
+                    HttpWebRequest req = (HttpWebRequest)WebRequest.Create(_appUrl + "/api/updater/check");
+                    req.Timeout = 12000;
+                    using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                    using (StreamReader sr = new StreamReader(resp.GetResponseStream()))
+                    {
+                        string json = sr.ReadToEnd();
+                        JavaScriptSerializer js = new JavaScriptSerializer();
+                        Dictionary<string, object> res = js.Deserialize<Dictionary<string, object>>(json);
+                        bool hasUpdate = res.ContainsKey("hasUpdate") && Convert.ToBoolean(res["hasUpdate"]);
+                        string curVer = res.ContainsKey("currentVersion") ? Convert.ToString(res["currentVersion"]) : "1.0.0";
+                        string relTag = res.ContainsKey("releaseTag") ? Convert.ToString(res["releaseTag"]) : "";
+                        string relName = res.ContainsKey("releaseName") ? Convert.ToString(res["releaseName"]) : relTag;
+                        string downloadUrl = res.ContainsKey("downloadUrl") ? Convert.ToString(res["downloadUrl"]) : "";
+
+                        this.BeginInvoke(new Action(delegate {
+                            if (hasUpdate && !string.IsNullOrEmpty(downloadUrl))
+                            {
+                                AppendLog("UPDATER", "New update available: " + relName + " (" + relTag + ")", Color.LimeGreen);
+                                if (_lblUpdateStatus != null)
+                                    _lblUpdateStatus.Text = "⚡ Update available: " + relName + "! Click 'Check for Updates' to install.";
+
+                                DialogResult dr = MessageBox.Show(
+                                    "A new version of Flipkart Scraper Desktop Worker is available!\n\n" +
+                                    "New Version: " + relTag + " (" + relName + ")\n" +
+                                    "Current Version: v" + curVer + "\n\n" +
+                                    "Would you like to download and install this update now?\n" +
+                                    "(The app will automatically restart to apply the update)",
+                                    "Update Available",
+                                    MessageBoxButtons.YesNo,
+                                    MessageBoxIcon.Information);
+
+                                if (dr == DialogResult.Yes)
+                                {
+                                    ApplyUpdateAsync(downloadUrl);
+                                }
+                            }
+                            else
+                            {
+                                if (_lblUpdateStatus != null)
+                                    _lblUpdateStatus.Text = "Version: v" + curVer + " (Running latest release)";
+                                if (userInitiated)
+                                {
+                                    AppendLog("UPDATER", "Desktop Worker is up to date (v" + curVer + ").", Color.Gray);
+                                    MessageBox.Show("Desktop Worker is running the latest version (v" + curVer + ").", "Up to Date", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                                }
+                            }
+                        }));
+                    }
+                }
+                catch (Exception ex)
+                {
+                    if (userInitiated)
+                    {
+                        this.BeginInvoke(new Action(delegate {
+                            AppendLog("UPDATER", "Update check failed: " + ex.Message, Color.Salmon);
+                            MessageBox.Show("Could not check for updates: " + ex.Message, "Update Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        }));
+                    }
+                }
+            });
+        }
+
+        private void ApplyUpdateAsync(string downloadUrl)
+        {
+            ThreadPool.QueueUserWorkItem(delegate {
+                try
+                {
+                    this.BeginInvoke(new Action(delegate {
+                        AppendLog("UPDATER", "Downloading update package from GitHub Releases...", Color.Cyan);
+                    }));
+
+                    HttpWebRequest req = (HttpWebRequest)WebRequest.Create(_appUrl + "/api/updater/apply");
+                    req.Method = "POST";
+                    req.ContentType = "application/json";
+                    req.Timeout = 240000; // 4 min
+                    byte[] data = Encoding.UTF8.GetBytes("{\"downloadUrl\":\"" + downloadUrl.Replace("\"", "\\\"") + "\"}");
+                    req.ContentLength = data.Length;
+                    using (Stream st = req.GetRequestStream()) { st.Write(data, 0, data.Length); }
+
+                    using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                    using (StreamReader sr = new StreamReader(resp.GetResponseStream()))
+                    {
+                        string resJson = sr.ReadToEnd();
+                        this.BeginInvoke(new Action(delegate {
+                            AppendLog("UPDATER", "Update downloaded successfully. Restarting application...", Color.LimeGreen);
+                            MessageBox.Show("Update downloaded successfully!\n\nThe application will now restart to apply the update.", "Restarting", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                        }));
+                    }
+                }
+                catch (Exception ex)
+                {
+                    this.BeginInvoke(new Action(delegate {
+                        AppendLog("UPDATER", "Failed to apply update: " + ex.Message, Color.Salmon);
+                        MessageBox.Show("Update failed: " + ex.Message, "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    }));
+                }
+            });
         }
 
         // =========================================================================

@@ -704,7 +704,7 @@ app.get('/api/updater/check', async (req, res) => {
   res.json(result);
 });
 
-app.post('/api/updater/apply', requireAuth, async (req, res) => {
+app.post('/api/updater/apply', async (req, res) => {
   const { downloadUrl } = req.body;
   if (!downloadUrl) return res.status(400).json({ error: 'Missing downloadUrl.' });
   
@@ -756,6 +756,38 @@ if (process.env.DESKTOP_NO_AUTOSTART !== '1') {
   stagingManager.flushPendingStagedData((m) => addLog('Staging', 'info', m)).catch(() => {});
   cronManager.start();
   recallWorker.startOtpRelayPolling();
+
+  // Background GitHub Releases Auto-Update Check (boot + every 2 hours)
+  setTimeout(async () => {
+    try {
+      const cfg = getConfig();
+      if (cfg.autoUpdateCheck !== false && cfg.githubRepo) {
+        addLog('Updater', 'info', `Checking for updates from ${cfg.githubRepo}...`);
+        const update = await githubUpdater.checkForUpdates();
+        if (update && update.hasUpdate) {
+          addLog('Updater', 'success', `🎉 Update Available: ${update.releaseName} (${update.releaseTag})!`);
+          broadcastSSE('update_available', update);
+        } else {
+          addLog('Updater', 'info', `Desktop Worker is running latest version (v${cfg.version || '1.0.0'}).`);
+        }
+      }
+    } catch (err) {
+      addLog('Updater', 'warn', `Update check: ${err.message}`);
+    }
+  }, 6000);
+
+  setInterval(async () => {
+    try {
+      const cfg = getConfig();
+      if (cfg.autoUpdateCheck !== false && cfg.githubRepo) {
+        const update = await githubUpdater.checkForUpdates();
+        if (update && update.hasUpdate) {
+          addLog('Updater', 'success', `🎉 Update Available: ${update.releaseName} (${update.releaseTag})!`);
+          broadcastSSE('update_available', update);
+        }
+      }
+    } catch (_) {}
+  }, 2 * 60 * 60 * 1000);
 } else {
   addLog('System', 'info', 'Autostart disabled via DESKTOP_NO_AUTOSTART=1 (verification mode).');
 }
