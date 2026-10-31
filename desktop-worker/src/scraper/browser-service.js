@@ -293,7 +293,25 @@ async function syncSessionCookies(page, notify) {
       });
     } catch (_) {}
 
-    const sellerEmail = (process.env.FLIPKART_EMAIL || 'Vbexports@outlook.com').trim();
+    // Dynamically detect logged in seller email or display name from page
+    let detectedEmail = null;
+    try {
+      detectedEmail = await page.evaluate(() => {
+        const el = document.querySelector('[data-testid="seller-email"], .seller-email, .account-email, .user-name');
+        if (el && el.innerText && el.innerText.trim()) return el.innerText.trim();
+        for (let i = 0; i < localStorage.length; i++) {
+          const k = localStorage.key(i);
+          const v = localStorage.getItem(k);
+          if (v && v.includes('@') && /[\w.-]+@[\w.-]+\.\w+/.test(v)) {
+            const m = v.match(/[\w.-]+@[\w.-]+\.\w+/);
+            if (m) return m[0];
+          }
+        }
+        return null;
+      });
+    } catch (_) {}
+
+    const sellerEmail = detectedEmail || (process.env.FLIPKART_EMAIL || '').trim() || 'flipkart-seller';
     const sessionPayload = {
       sellerEmail,
       savedAt: new Date().toISOString(),
@@ -481,15 +499,17 @@ async function createHeadlessBrowser({ headless = true, userDataDir = null } = {
 }
 
 async function performHumanLogin(page, notify) {
-  const email = (process.env.FLIPKART_EMAIL || 'Vbexports@outlook.com').trim();
-  const password = (process.env.FLIPKART_PASSWORD || '1M!les2gO$').trim();
+  const email = (process.env.FLIPKART_EMAIL || '').trim();
+  const password = (process.env.FLIPKART_PASSWORD || '').trim();
 
   if (!email || !password) {
-    if (notify) notify('No FLIPKART_EMAIL or FLIPKART_PASSWORD found in configuration.');
+    if (notify) {
+      notify('Flipkart credentials not configured (Manual Login Mode Active). Please sign in via the opened browser window. All session cookies & storage will be automatically saved for long-term automated runs.');
+    }
     return;
   }
 
-  if (notify) notify(`Initiating automatic human-like seller login for: ${email}...`);
+  if (notify) notify(`Attempting login assistance for: ${email}...`);
   await sleep(1500);
 
   // 1. If there is a Login CTA button, click it

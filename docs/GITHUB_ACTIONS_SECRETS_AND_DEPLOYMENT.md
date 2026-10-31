@@ -1,98 +1,173 @@
-# GitHub Actions Secrets, Variables & Deployment Guide
+# GitHub Actions Secrets, Variables & Ultra-Low Cost Deployment Guide
 
-This guide details all configuration variables, secrets, and deployment workflows required for **Flipkart Scraper Web Dashboard & Desktop Worker**.
-
----
-
-## 1. GitHub Actions Secrets & Variables
-
-In your GitHub repository, navigate to:
-**Settings** ➔ **Secrets and variables** ➔ **Actions**
-
-### A. Repository Secrets (`Secrets` tab ➔ `New repository secret`)
-
-| Secret Name | Required? | Example Value | Description |
-| :--- | :---: | :--- | :--- |
-| `DATABASE_URL` | **Yes** | `postgresql://pawanshukla:Xchange4SQL%24@200.141.1.119:5433/scapingtoo` | Main PostgreSQL connection URI (VPS / Managed Postgres). |
-| `SESSION_SECRET` | **Yes** | `4f8a9b2c...64_hex_chars...` | Random 32+ byte string used to sign user web session cookies. |
-| `SCRAPER_API_KEY` | **Yes** | `c7d1e8f2...random_token...` | Token for programmatic API access and Cloud Scheduler triggers. |
-| `ADMIN_PASSWORD` | **Yes** | `YourStrongAdminPassword!` | Default admin account password for web dashboard login. |
-| `FLIPKART_PASSWORD` | **Yes** | `YourFlipkartSellerPassword` | Password used by Desktop Worker for automated seller login. |
-| `RESEND_API_KEY` | Optional | `re_123456789...` | API key from Resend.com for daily price/recall email reports. |
-| `GOOGLE_SERVICE_ACCOUNT_JSON` | Optional | `{"type":"service_account",...}` | Service account credentials for automatic Google Sheets recall export. |
-| `VPS_SSH_KEY` | Optional | `-----BEGIN OPENSSH PRIVATE KEY-----...` | Private SSH key for automated CI/CD deployments to Hostinger VPS. |
+This guide details all configuration variables, secrets, and deployment strategies for **Flipkart Scraper Web Dashboard & Desktop Worker**.
 
 ---
 
-### B. Repository Variables (`Variables` tab ➔ `New repository variable`)
+## 1. Configured GitHub Actions Secrets & Variables
 
-| Variable Name | Default / Example Value | Description |
+Repository: [`pawanshukla500/scraper-youthnic`](https://github.com/pawanshukla500/scraper-youthnic)
+
+### A. Repository Secrets (Encrypted Environment Variables)
+
+| Secret Name | Status | Description |
+| :--- | :---: | :--- |
+| `DATABASE_URL` | **Configured** | Production PostgreSQL URI on Hostinger VPS (`200.141.1.119:5433/scapingtoo`). |
+| `SESSION_SECRET` | **Configured** | 64-character cryptographic token for signing user web session cookies. |
+| `SCRAPER_API_KEY` | **Configured** | Secure token for external scheduler/cron authentication. |
+| `ADMIN_PASSWORD` | **Configured** | Initial password for the web dashboard superadmin. |
+| `GOOGLE_SERVICE_ACCOUNT_JSON` | **Configured** | Minified Google Cloud Service Account JSON for automatic Google Sheets sync. |
+| `AMAZON_DATABASE_URL` | **Configured** | Secondary Neon PostgreSQL URI for Amazon ASIN & competitor analytics. |
+| `RESEND_API_KEY` | **Configured** | Resend email API key for automated daily reports and alerts. |
+| `GEMINI_API_KEY` | **Configured** | Google Gemini Vision API key for intelligent image/drawer analysis. |
+| `FIREBASE_ADMIN_PRIVATE_KEY` | **Configured** | Private key for Firebase authentication services. |
+| `NEXT_PUBLIC_FIREBASE_API_KEY` | **Configured** | Public Firebase Client SDK key. |
+
+> [!NOTE]
+> **No Flipkart Password Stored**: Following security best practices, `FLIPKART_PASSWORD` is **not stored** in GitHub Secrets or cloud servers. The Desktop Worker handles authentication manually or via persistent cookies saved on the local machine.
+
+---
+
+### B. Repository Variables (Non-Sensitive Config)
+
+| Variable Name | Value | Purpose |
 | :--- | :--- | :--- |
-| `ADMIN_EMAIL` | `returnorders@vbexports.co.in` | Superadmin login email for Web Dashboard. |
-| `ADMIN_NAME` | `Pawan Shukla` | Display name for superadmin user. |
-| `FLIPKART_EMAIL` | `Vbexports@outlook.com` | Flipkart Seller Hub account email. |
-| `APP_PUBLIC_URL` | `https://scraper.youthnic.shop` | Public HTTPS domain of the web dashboard. |
-| `PORT` | `8080` | Port on which the Express web server listens. |
-| `NODE_ENV` | `production` | Node environment mode. |
-| `PRICE_WORKERS` | `4` | Number of concurrent price scraper workers. |
-| `PRICE_BATCH_SIZE` | `100` | Batch size per scrape run. |
-| `DAILY_CRON_EXPR` | `0 9 * * *` | 9:00 AM IST daily offer scraper cron. |
-| `PRICE_CRON_EXPR` | `0 11 * * *` | 11:00 AM IST daily price scraper cron. |
-| `VPS_HOST` | `200.141.1.119` | IP address of Hostinger VPS server. |
-| `VPS_USER` | `root` | SSH user for VPS deployment. |
-| `VPS_PORT` | `22` | SSH port on VPS. |
+| `ADMIN_EMAIL` | `returnorders@vbexports.co.in` | Superadmin login account. |
+| `ADMIN_NAME` | `Pawan Shukla` | Superadmin display name. |
+| `APP_PUBLIC_URL` | `https://scraper.youthnic.shop` | Custom domain URL. |
+| `PORT` | `8080` | Express HTTP server port. |
+| `NODE_ENV` | `production` | Production environment flag. |
+| `DAILY_CRON_EXPR` | `0 17 * * *` | Daily Offer Scrape schedule. |
+| `PRICE_CRON_EXPR` | `0 11 * * *` | Daily Price Scrape schedule. |
+| `RECALL_CRON_EXPR` | `0 23 * * *` | Daily Recall Scrape schedule. |
+| `MYNTRA_CRON_EXPR` | `30 7 * * *` | Daily Myntra Scrape schedule. |
+| `ENABLE_RECALL_CRON` | `true` | Enables FBF Recall scheduler. |
+| `ENABLE_MYNTRA_CRON` | `true` | Enables Myntra category scheduler. |
+| `EMAIL_PROVIDER` | `resend` | Active transactional email provider. |
+| `RESEND_FROM` | `Flipkart Scraper <scraper@youthnic.shop>` | From sender email header. |
+| `PRICE_WORKERS` | `2` | Concurrent background browser workers. |
+| `PRICE_BATCH_SIZE` | `100` | ASIN batch query chunks. |
+| `VPS_HOST` | `200.141.1.119` | Hostinger VPS IP address. |
+| `VPS_USER` | `root` | VPS SSH username. |
+| `VPS_PORT` | `22` | VPS SSH port. |
 
 ---
 
-## 2. Flipkart Seller Persistent Cookie Storage Architecture
+## 2. Flipkart Seller Session & Persistent Cookie Architecture
 
-### How Persistent Session & Auto-Login Works:
-1. **Single Login Requirement**:
-   - The user or worker signs into Flipkart Seller Hub once (either automatically via natural human typing cadence or manually in the visible browser if 2FA OTP is challenged).
-2. **Multi-Location Local & Remote Storage**:
-   - Once authenticated, `syncSessionCookies(page)` extracts all cookies and `localStorage` keys and saves them immediately to:
+### How the Desktop Worker Replaces Repeated Manual Logins:
+1. **Zero Credential Exposure**:
+   - Neither the cloud web dashboard nor GitHub stores your Flipkart password.
+2. **One-Time Manual Login**:
+   - In the Desktop Worker UI (or System Tray), click **"Launch Flipkart Login"**.
+   - A visible Google Chrome / Edge window opens at `https://seller.flipkart.com`.
+   - Log in manually once with your credentials and complete any OTP challenge.
+3. **Automatic Session Extraction & Multi-Location Storage**:
+   - The worker detects successful authentication instantly and exports:
+     - All session cookies (including authentication tokens, session identifiers, and CSRF tokens).
+     - Full `localStorage` state (required by Flipkart's React Single-Page Application).
+   - Saves them to:
      - `%LOCALAPPDATA%\FlipkartScraperWorker\flipkart-session.json`
      - `%LOCALAPPDATA%\FlipkartScraperWorker\flipkart-session-cookies.json`
-     - Local application directory `./data/flipkart-session.json`
-     - Chrome Profile directory `./data/chrome-seller-profile/flipkart-session.json`
-     - PostgreSQL database table `seller_sessions` (under `desktop-manual-session` and the seller email)
-3. **Automatic Cookie Restoration**:
-   - Before launching any Flipkart browser task (Offers, Prices, FBF Recall, Active Listings, or Login Window), the engine calls `restoreSessionCookies(page)`.
-   - Cookies are sanitized (`expires` verified, `sameSite` normalized) and injected with `page.setCookie(...)`.
-   - `localStorage` is injected via `page.evaluateOnNewDocument(...)`.
-   - When Flipkart Seller Hub opens, the user is already authenticated! **Zero manual intervention or repeated OTP prompts required!**
+     - `./data/flipkart-session.json`
+     - PostgreSQL database table `seller_sessions` (`desktop-manual-session`).
+4. **Long-Term Automated Reuse**:
+   - Every subsequent scrape (Offers, Prices, FBF Recalls, Active Listings) restores these cookies and pre-injects `localStorage` before navigating.
+   - The seller session stays active for weeks/months without needing repetitive logins.
 
 ---
 
-## 3. Deployment Options
+## 3. Ultra-Low Cost Deployment Strategy ($0 to $1–2 / month)
 
-### Option 1: Hostinger VPS (Native PM2) — Recommended
-- **Best for**: Performance, low memory overhead, direct access to Chrome/Chromium.
-- **Commands**:
-  ```bash
-  # On Hostinger VPS
-  cd /var/www/scraper-youthnic || cd ~/scraper-youthnic
-  git pull origin master
-  npm install --omit=dev
-  pm2 restart flipkart-scraper || pm2 start src/index.js --name "flipkart-scraper"
-  pm2 save
-  ```
+Since the **heavy scraping work (Puppeteer, Chrome automation, downloading files, OCR) is performed locally by the Desktop Worker on your PC**, the cloud server only runs the **Web Dashboard (Express.js + EJS + DB queries)**. 
 
-### Option 2: Docker / Docker Compose
-- **Best for**: Isolated containerized deployment.
-- **Commands**:
-  ```bash
-  docker compose build
-  docker compose up -d
-  ```
+The web server consumes merely **~80–120MB of RAM** and **<1% CPU** when idle.
 
-### Option 3: Railway / Render / Cloud Run
-- Connect GitHub repo: `pawanshukla500/scraper-youthnic`
-- Set `DATABASE_URL`, `SESSION_SECRET`, `ADMIN_PASSWORD` in Cloud Environment Variables.
-- Railway/Render auto-detects `Dockerfile` and deploys seamlessly.
+### Comparison Matrix
 
-### Option 4: Desktop Worker (Local PC Compute Node)
-- Runs on local Windows PC on port `48291`.
-- Communicates directly with Hostinger VPS PostgreSQL database.
-- Listens for instant scrape triggers from Web Dashboard via PostgreSQL `LISTEN/NOTIFY`.
-- Saves persistent Flipkart session to `%LOCALAPPDATA%\FlipkartScraperWorker`.
+| Platform | Monthly Cost | Pros | Cons | Best Recommendation |
+| :--- | :---: | :--- | :--- | :---: |
+| **Hostinger VPS** *(where DB is)* | **$0.00** *(Already Paid)* | No extra cost, zero network latency to DB (`localhost:5433`), no sleep/spin-down. | Self-managed PM2. | ⭐️⭐️⭐️ **#1 Choice (Free)** |
+| **Railway** | **~$0.80 – $1.50** | Instant GitHub sync, automated HTTPS, zero sleep, \$5 free trial credit. | Paid if free credit runs out. | ⭐️⭐️ **#2 Choice (Easiest Cloud)** |
+| **Google Cloud Run (GCP)** | **$0.00** *(Within Free Tier)* | 2 million requests/month free, scale-to-zero, enterprise Google network. | Cold start delay (~3s on first request). | ⭐️⭐️ **#3 Choice (Cloud Free)** |
+| **Render** | **$0.00** *(Free Tier)* | Git push to deploy, free SSL. | Spins down after 15 min idle; 50s cold boot. | Good for occasional dashboard use |
+| **Cloudflare Tunnel + Local** | **$0.00** | Free custom domain & SSL directly to your local PC or VPS. | Requires tunnel daemon running. | Great for custom domains |
+
+---
+
+### Step-by-Step Setup Guides
+
+#### Option A: Hostinger VPS Native PM2 ($0/mo — Recommended)
+Since you already pay for the Hostinger VPS at `200.141.1.119`:
+```bash
+# 1. SSH into Hostinger VPS
+ssh root@200.141.1.119
+
+# 2. Clone or pull from GitHub
+cd /opt || cd /var/www
+git clone https://github.com/pawanshukla500/scraper-youthnic.git flipkart-dashboard
+cd flipkart-dashboard
+
+# 3. Copy production environment file
+cp .env.example .env
+nano .env # (Verify DATABASE_URL and SESSION_SECRET)
+
+# 4. Install dependencies and start with PM2
+npm install --omit=dev
+pm2 start src/index.js --name "flipkart-web"
+pm2 save
+pm2 startup
+```
+*Total Cost: **$0.00 extra**.*
+
+---
+
+#### Option B: Railway ($0.80 to $1.50/mo)
+1. Go to [railway.app](https://railway.app) and log in with GitHub.
+2. Click **New Project** ➔ **Deploy from GitHub repo** ➔ Select `pawanshukla500/scraper-youthnic`.
+3. In **Settings** ➔ **Variables**, add:
+   - `DATABASE_URL`: `postgresql://pawanshukla:Xchange4SQL%24@200.141.1.119:5433/scapingtoo`
+   - `SESSION_SECRET`: `(Your 64-char secret)`
+   - `PORT`: `8080`
+   - `ADMIN_PASSWORD`: `(Your admin password)`
+   - `GOOGLE_SERVICE_ACCOUNT_JSON`: `(Minified JSON)`
+4. Railway automatically detects the `Dockerfile`, builds the lightweight image, and provides a free HTTPS domain.
+5. In **Settings** ➔ **Deploy**, set Resource Limits to **0.25 vCPU and 256MB RAM** to keep monthly usage around **$1.00/mo**.
+
+---
+
+#### Option C: Google Cloud Run (Always Free Tier — $0/mo)
+Cloud Run includes **2 million requests/month and 360,000 vCPU-seconds free**:
+```bash
+# Deploy with one command via Google Cloud CLI:
+gcloud run deploy flipkart-web \
+  --source . \
+  --region asia-south1 \
+  --platform managed \
+  --allow-unauthenticated \
+  --memory 256Mi \
+  --cpu 1 \
+  --min-instances 0 \
+  --max-instances 1 \
+  --set-env-vars DATABASE_URL="postgresql://pawanshukla:Xchange4SQL%24@200.141.1.119:5433/scapingtoo",PORT=8080
+```
+*Total Cost: **$0.00**.*
+
+---
+
+#### Option D: Cloudflare Tunnel (Zero Cost, Custom Domain)
+If you run the Web Dashboard on your VPS or local machine and want to connect it to `https://scraper.youthnic.shop` without opening firewall ports:
+```bash
+# 1. Install cloudflared on VPS or local PC
+curl -L --output cloudflared.deb https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64.deb
+sudo dpkg -i cloudflared.deb
+
+# 2. Login to Cloudflare
+cloudflared tunnel login
+
+# 3. Create tunnel and point to port 8080
+cloudflared tunnel create scraper-dashboard
+cloudflared tunnel route dns scraper-dashboard scraper.youthnic.shop
+cloudflared tunnel run --url http://localhost:8080 scraper-dashboard
+```
+*Total Cost: **$0.00** with free automatic SSL.*

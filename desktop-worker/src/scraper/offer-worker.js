@@ -173,12 +173,12 @@ class OfferWorker extends EventEmitter {
         this.log('info', 'Flipkart Seller session validated and active! Syncing fresh cookies...');
         await browserService.syncSessionCookies(page, (m) => this.log('info', m));
       } else {
-        this.log('info', 'Seller session not active. Initiating automatic human-like seller login...');
+        this.log('info', 'Seller session not active. Please complete manual login in the opened Chrome window (session cookies will be saved for long-term automation)...');
         this.emit('need_login');
         try {
           await browserService.performHumanLogin(page, (msg) => this.log('info', msg));
         } catch (err) {
-          this.log('warn', `Auto-login attempt note: ${err.message}`);
+          this.log('info', `Login note: ${err.message}`);
         }
         const loginWaitStart = Date.now();
         let authed = false;
