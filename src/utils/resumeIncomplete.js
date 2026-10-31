@@ -126,7 +126,7 @@ async function pricesIncompleteToday() {
  * Call once after server listen. Safe to no-op when nothing pending.
  */
 async function resumeIncompleteScrapesOnBoot() {
-  if (String(process.env.AUTO_RESUME_ON_BOOT || 'true').toLowerCase() === 'false') {
+  if (process.env.RENDER || process.env.IS_RENDER || String(process.env.AUTO_RESUME_ON_BOOT || 'true').toLowerCase() === 'false') {
     logger.info('AUTO_RESUME_ON_BOOT=false — skip resume');
     return;
   }

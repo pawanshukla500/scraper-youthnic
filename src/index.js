@@ -5,6 +5,14 @@ const express = require('express');
 const cookieParser = require('cookie-parser');
 const config = require('./config');
 const logger = require('./utils/logger');
+
+process.on('uncaughtException', (err) => {
+  logger.error({ err: err?.message || err, stack: err?.stack }, 'Uncaught exception caught');
+});
+
+process.on('unhandledRejection', (reason) => {
+  logger.error({ reason: reason?.message || reason }, 'Unhandled rejection caught');
+});
 const auth = require('./utils/auth');
 const settings = require('./utils/settings');
 const apiRoutes = require('./routes/api');

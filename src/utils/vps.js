@@ -16,11 +16,13 @@ function totalRamMb() {
 }
 
 function isSmallVps() {
+  if (process.env.RENDER || process.env.IS_RENDER || process.env.K_SERVICE) return true;
   return totalRamMb() <= 2200 || os.cpus().length <= 1;
 }
 
 /** Hostinger KVM 2 and above (8 GB / 2+ vCPU). */
 function isLargeVps() {
+  if (process.env.RENDER || process.env.IS_RENDER || process.env.K_SERVICE) return false;
   return totalRamMb() >= 6000 && os.cpus().length >= 2;
 }
 
