@@ -13,7 +13,7 @@ try {
   /* logger may not be ready; ignore */
 }
 
-const required = ['DATABASE_URL', 'FLIPKART_EMAIL', 'FLIPKART_PASSWORD'];
+const required = ['DATABASE_URL'];
 
 for (const key of required) {
   if (!process.env[key] || String(process.env[key]).trim() === '') {
@@ -70,8 +70,8 @@ const config = {
   priceDatabaseUrl: resolveScrapeDb(process.env.PRICE_DATABASE_URL || process.env.NEON_DATABASE_URL, process.env.DATABASE_URL),
   /** Neon for offer scrape — defaults to same URL as PRICE_DATABASE_URL / DATABASE_URL */
   offerDatabaseUrl: resolveScrapeDb(process.env.OFFER_DATABASE_URL || process.env.PRICE_DATABASE_URL || process.env.NEON_DATABASE_URL, process.env.DATABASE_URL),
-  flipkartEmail: process.env.FLIPKART_EMAIL,
-  flipkartPassword: process.env.FLIPKART_PASSWORD,
+  flipkartEmail: process.env.FLIPKART_EMAIL || '',
+  flipkartPassword: process.env.FLIPKART_PASSWORD || '',
   puppeteerExecutablePath: detectChromePath(),
   logLevel: process.env.LOG_LEVEL || 'info',
   otpTimeoutMs: Number(process.env.OTP_TIMEOUT_MS || 5 * 60 * 1000),
