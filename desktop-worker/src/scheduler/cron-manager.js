@@ -218,7 +218,9 @@ class CronManager extends EventEmitter {
 
   persist() {
     try {
-      const full = fs.existsSync(configPath) ? JSON.parse(fs.readFileSync(configPath, 'utf8')) : {};
+      const full = fs.existsSync(configPath)
+        ? JSON.parse(fs.readFileSync(configPath, 'utf8'))
+        : { version: '1.0.0', port: 48291 };
       full.scheduler = {
         ...(full.scheduler && typeof full.scheduler === 'object' ? full.scheduler : {}),
         enabled: this.config.enabled,
@@ -367,10 +369,15 @@ class CronManager extends EventEmitter {
     }
     const startedAt = Date.now();
     this.log('info', `Scheduled trigger: starting ${name} scraper...`);
+    // Workers report fatal failures by emitting 'error' and still resolving run(), so capture it here.
+    let workerError = null;
+    const onWorkerError = (err) => { workerError = err; };
+    worker.on('error', onWorkerError);
     try {
       const args = { ...defaultRunArgs(name), triggeredBy };
       if (name !== 'offers' && name !== 'prices') args.triggeredBy = triggeredBy;
       await worker.run(args);
+      if (workerError) throw workerError;
       const durationMs = Date.now() - startedAt;
       this.config.tasks[name].lastResult = 'success';
       this.config.tasks[name].lastDurationMs = durationMs;
@@ -386,6 +393,8 @@ class CronManager extends EventEmitter {
       this.persist();
       this.emit('task_error', { task: name, message: err.message });
       throw err;
+    } finally {
+      worker.removeListener('error', onWorkerError);
     }
   }
 

@@ -4,6 +4,8 @@ const { Pool, Client } = require('pg');
 const fs = require('fs');
 const path = require('path');
 
+const DEFAULT_DATABASE_URL = 'postgresql://postgres:postgres@localhost:5432/flipkart';
+
 function loadConfig() {
   const candidates = [
     path.resolve(__dirname, '..', '..', 'worker-config.json'),
@@ -11,15 +13,19 @@ function loadConfig() {
     path.resolve(__dirname, '..', 'worker-config.json'),
     path.resolve(process.cwd(), 'worker-config.json'),
   ];
+  let fileConfig = {};
   for (const c of candidates) {
     if (fs.existsSync(c)) {
       try {
-        return JSON.parse(fs.readFileSync(c, 'utf8'));
+        fileConfig = JSON.parse(fs.readFileSync(c, 'utf8'));
+        break;
       } catch (_) {}
     }
   }
+  // A config file without databaseUrl (the scheduler writes one) must still resolve to a real URL.
   return {
-    databaseUrl: process.env.DATABASE_URL || 'postgresql://postgres:postgres@localhost:5432/flipkart_scraper'
+    ...fileConfig,
+    databaseUrl: fileConfig.databaseUrl || process.env.DATABASE_URL || DEFAULT_DATABASE_URL,
   };
 }
 
@@ -77,6 +83,33 @@ async function withTransaction(fn) {
   });
 }
 
+function connectionHint(err, url) {
+  let host = '';
+  let port = '5432';
+  let database = '';
+  try {
+    const u = new URL(url);
+    host = u.hostname;
+    port = u.port || port;
+    database = decodeURIComponent(u.pathname.replace(/^\//, ''));
+  } catch (_) {}
+  const target = host ? `${host}:${port}` : 'the database server';
+  switch (err && err.code) {
+    case 'ECONNREFUSED':
+      return `Nothing is accepting PostgreSQL connections at ${target}. Start the database (docker compose up -d postgres, or node scripts/pg-embedded-start.js) or set "databaseUrl" in desktop-worker/worker-config.json.`;
+    case 'ENOTFOUND':
+      return `The host "${host}" in databaseUrl could not be resolved. Check "databaseUrl" in desktop-worker/worker-config.json.`;
+    case 'ETIMEDOUT':
+      return `Connection to ${target} timed out. Check that the server is online and its firewall allows this computer.`;
+    case '28P01':
+      return 'Password authentication failed. Check the user and password in "databaseUrl".';
+    case '3D000':
+      return `Database "${database}" does not exist. Create it, then run npm run migrate.`;
+    default:
+      return null;
+  }
+}
+
 async function testConnection(customUrl) {
   const testConn = customUrl || currentConfig.databaseUrl;
   const isSsl = /sslmode=require|neon\.tech/i.test(testConn);
@@ -95,7 +128,8 @@ async function testConnection(customUrl) {
     return { ok: true, database: dbName, latencyMs };
   } catch (err) {
     try { await tempPool.end(); } catch (_) {}
-    return { ok: false, error: err.message };
+    const hint = connectionHint(err, testConn);
+    return { ok: false, error: err.message, ...(hint ? { hint } : {}) };
   }
 }
 
@@ -375,9 +409,15 @@ async function getDbStats() {
   }
 }
 
+function getDatabaseUrl() {
+  return currentConfig.databaseUrl;
+}
+
 function updateDatabaseUrl(newUrl) {
   if (!newUrl || newUrl === currentConfig.databaseUrl) return;
   currentConfig.databaseUrl = newUrl;
+  // Root-app scraper modules read DATABASE_URL, so keep it on the same database as the pool.
+  process.env.DATABASE_URL = newUrl;
   schemaChecked = false;
   initPool(newUrl);
 }
@@ -390,6 +430,7 @@ module.exports = {
   testConnection,
   ensureSchema,
   getDbStats,
+  getDatabaseUrl,
   updateDatabaseUrl,
   startQueueListener,
 };

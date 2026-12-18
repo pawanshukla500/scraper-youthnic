@@ -27,10 +27,9 @@ const resolvedConfig = findConfig();
 const initialConfig = resolvedConfig.data;
 let configPath = resolvedConfig.path;
 
-// 2. Populate environment variables before requiring any scraper modules
-if (!process.env.DATABASE_URL) {
-  process.env.DATABASE_URL = initialConfig.databaseUrl || process.env.DATABASE_URL || 'postgresql://postgres:postgres@localhost:5432/flipkart_scraper';
-}
+// 2. Populate environment variables before requiring any scraper modules. The root-app
+// scrapers load src/config.js, which requires DATABASE_URL and must match db-client's database.
+process.env.DATABASE_URL = require('./db/db-client').getDatabaseUrl();
 if (!process.env.FLIPKART_EMAIL) {
   process.env.FLIPKART_EMAIL = 'seller@local';
 }
@@ -204,6 +203,7 @@ reviewsWorker.on('error', (err) => {
 cronManager.on('log', (e) => addLog('Scheduler', e.level, e.message));
 
 // Remote Web Dashboard Job Queue Poller with Atomic SKIP LOCKED claim
+let lastQueuePollError = null;
 async function checkRemotePendingJobs() {
   try {
     // 1. Pending/Queued Offer Scrapes (Atomic claim via FOR UPDATE SKIP LOCKED)
@@ -366,8 +366,13 @@ async function checkRemotePendingJobs() {
         });
       }
     }
+    lastQueuePollError = null;
   } catch (err) {
-    // DB might be temporarily reconnecting
+    // Report each new failure once (for example a missing job table) instead of hiding it.
+    if (err.message !== lastQueuePollError) {
+      lastQueuePollError = err.message;
+      addLog('Queue', 'error', `Job queue check failed: ${err.message}`);
+    }
   }
 }
 

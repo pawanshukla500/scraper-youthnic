@@ -1,7 +1,7 @@
 {
   "version": "1.0.0",
   "appName": "Flipkart Scraper Desktop Worker",
-  "databaseUrl": "postgresql://postgres:postgres@localhost:5432/flipkart_scraper",
+  "databaseUrl": "postgresql://postgres:postgres@localhost:5432/flipkart",
   "port": 48291,
   "githubRepo": "pawanshukla500/scraper-youthnic",
   "autoUpdateCheck": true,
