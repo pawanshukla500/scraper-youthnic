@@ -3,9 +3,13 @@
 const fs = require('fs');
 const path = require('path');
 const https = require('https');
+const crypto = require('crypto');
 const { spawn } = require('child_process');
 
 function findRootAppDir() {
+  if (process.env.WORKER_APP_DIR && fs.existsSync(process.env.WORKER_APP_DIR)) {
+    return process.env.WORKER_APP_DIR;
+  }
   const candidates = [
     process.cwd(),
     path.resolve(__dirname, '..', '..', '..'), // if inside engine/src/updater -> root
@@ -60,6 +64,90 @@ function isNewerVersion(remote, local) {
   if (r.major === l.major && r.minor > l.minor) return true;
   if (r.major === l.major && r.minor === l.minor && r.patch > l.patch) return true;
   return false;
+}
+
+/**
+ * The installed version comes from version.json, which ships INSIDE the release
+ * zip and is therefore replaced on every update. worker-config.json is user data
+ * that the update script restores from backup, so it must never decide the
+ * version (otherwise the app would be offered the same update forever).
+ */
+function readInstalledVersion() {
+  const rootDir = findRootAppDir();
+  const candidates = [
+    path.join(rootDir, 'version.json'),
+    path.resolve(__dirname, '..', '..', 'version.json'),
+    path.resolve(__dirname, '..', '..', '..', 'version.json'),
+  ];
+  for (const c of candidates) {
+    try {
+      if (fs.existsSync(c)) {
+        const v = JSON.parse(fs.readFileSync(c, 'utf8')).version;
+        if (typeof v === 'string' && /^v?\d+\.\d+\.\d+/.test(v.trim())) return parseSemver(v).raw;
+      }
+    } catch (_) {}
+  }
+  const cfgVersion = loadConfig().version;
+  return cfgVersion ? parseSemver(cfgVersion).raw : '1.0.0';
+}
+
+/** Prefer the canonical release zip over versioned copies / installers. */
+function pickReleaseAsset(assets) {
+  const list = Array.isArray(assets) ? assets : [];
+  const zips = list.filter((a) => a && typeof a.name === 'string' && /\.zip$/i.test(a.name));
+  return (
+    zips.find((a) => a.name === 'Flipkart-Scraper-Worker-Windows.zip') ||
+    zips.find((a) => /worker.*windows/i.test(a.name) && !/-v?\d+\.\d+\.\d+/i.test(a.name)) ||
+    zips[0] ||
+    null
+  );
+}
+
+/** checksums.txt lines: "<64 hex>  <file name>" (sha256sum format; "*" binary marker tolerated). */
+function findChecksumFor(checksumText, assetName) {
+  for (const line of String(checksumText || '').split(/\r?\n/)) {
+    const m = line.trim().match(/^([A-Fa-f0-9]{64})\s+\*?(.+)$/);
+    if (m && path.basename(m[2].trim()) === assetName) return m[1].toLowerCase();
+  }
+  return null;
+}
+
+/** checksums.txt sits next to the asset in the same release download path. */
+function deriveChecksumUrl(downloadUrl) {
+  try {
+    const u = new URL(downloadUrl);
+    const parts = u.pathname.split('/');
+    parts[parts.length - 1] = 'checksums.txt';
+    u.pathname = parts.join('/');
+    u.search = '';
+    return u.toString();
+  } catch (_) {
+    return null;
+  }
+}
+
+function sha256File(filePath) {
+  return new Promise((resolve, reject) => {
+    const h = crypto.createHash('sha256');
+    fs.createReadStream(filePath)
+      .on('data', (c) => h.update(c))
+      .on('end', () => resolve(h.digest('hex')))
+      .on('error', reject);
+  });
+}
+
+function httpsGetText(url) {
+  return new Promise((resolve, reject) => {
+    https.get(url, { headers: { 'User-Agent': 'Flipkart-Scraper-Worker-Desktop-AutoUpdater' } }, (res) => {
+      if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+        return httpsGetText(res.headers.location).then(resolve).catch(reject);
+      }
+      if (res.statusCode !== 200) return reject(new Error(`HTTP ${res.statusCode}`));
+      let data = '';
+      res.on('data', (c) => { data += c; });
+      res.on('end', () => resolve(data));
+    }).on('error', reject);
+  });
 }
 
 function httpsGetJson(url) {
@@ -139,8 +227,7 @@ class GitHubUpdater {
   }
 
   getCurrentVersion() {
-    const cfg = loadConfig();
-    return cfg.version || '1.0.0';
+    return readInstalledVersion();
   }
 
   getRepo() {
@@ -154,7 +241,7 @@ class GitHubUpdater {
 
     try {
       const cfg = loadConfig();
-      const currentVer = cfg.version || '1.0.0';
+      const currentVer = readInstalledVersion();
       const repo = cfg.githubRepo || '';
 
       if (!repo || repo.trim() === '' || repo === 'none') {
@@ -186,7 +273,7 @@ class GitHubUpdater {
 
       // Find zip asset
       const assets = release.assets || [];
-      const zipAsset = assets.find((a) => a.name.endsWith('.zip')) || assets[0];
+      const zipAsset = pickReleaseAsset(assets);
 
       return {
         hasUpdate,
@@ -240,6 +327,27 @@ class GitHubUpdater {
 
       console.log(`[UPDATER] Downloading update from: ${downloadUrl}`);
       await downloadFile(downloadUrl, targetZip, onProgress);
+
+      // Integrity: verify against the release's checksums.txt when one is published
+      // (releases built by CI always include it; older manual releases do not).
+      const assetName = path.basename(parsedUrl.pathname);
+      let expectedSha = null;
+      try {
+        const checksumUrl = deriveChecksumUrl(downloadUrl);
+        if (checksumUrl) expectedSha = findChecksumFor(await httpsGetText(checksumUrl), assetName);
+      } catch (_) {
+        expectedSha = null;
+      }
+      if (expectedSha) {
+        const actualSha = await sha256File(targetZip);
+        if (actualSha !== expectedSha) {
+          try { fs.unlinkSync(targetZip); } catch (_) {}
+          throw new Error('Update package failed SHA-256 verification (download corrupted or tampered). Update aborted.');
+        }
+        console.log('[UPDATER] SHA-256 verified.');
+      } else {
+        console.log('[UPDATER] No checksum published for this release; skipping SHA-256 verification.');
+      }
       console.log('[UPDATER] Download completed! Creating restart updater script...');
 
       // Create update batch script that backs up config, closes worker, extracts update, restores config, and restarts
@@ -304,3 +412,12 @@ exit
 }
 
 module.exports = new GitHubUpdater();
+module.exports.helpers = {
+  parseSemver,
+  isNewerVersion,
+  readInstalledVersion,
+  pickReleaseAsset,
+  findChecksumFor,
+  deriveChecksumUrl,
+  sha256File,
+};
