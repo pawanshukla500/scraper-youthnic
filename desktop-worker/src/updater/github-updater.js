@@ -57,20 +57,11 @@ function parseSemver(vStr) {
   };
 }
 
-function isNewerVersion(remote, local) {
-  const r = parseSemver(remote);
-  const l = parseSemver(local);
-  if (r.major > l.major) return true;
-  if (r.major === l.major && r.minor > l.minor) return true;
-  if (r.major === l.major && r.minor === l.minor && r.patch > l.patch) return true;
-  return false;
-}
-
 /**
- * The installed version comes from version.json, which ships INSIDE the release
- * zip and is therefore replaced on every update. worker-config.json is user data
- * that the update script restores from backup, so it must never decide the
- * version (otherwise the app would be offered the same update forever).
+ * The installed version comes from version.json, which ships INSIDE the release zip and is therefore replaced
+ * on every update. worker-config.json is the operator's file: the update script restores it from backup, so it
+ * still holds the OLD version after an update and must never decide the version (otherwise the app is offered
+ * the same update again every check, forever).
  */
 function readInstalledVersion() {
   const rootDir = findRootAppDir();
@@ -85,69 +76,19 @@ function readInstalledVersion() {
         const v = JSON.parse(fs.readFileSync(c, 'utf8')).version;
         if (typeof v === 'string' && /^v?\d+\.\d+\.\d+/.test(v.trim())) return parseSemver(v).raw;
       }
-    } catch (_) {}
+    } catch (_) { /* unreadable version.json: fall back to the config */ }
   }
   const cfgVersion = loadConfig().version;
   return cfgVersion ? parseSemver(cfgVersion).raw : '1.0.0';
 }
 
-/** Prefer the canonical release zip over versioned copies / installers. */
-function pickReleaseAsset(assets) {
-  const list = Array.isArray(assets) ? assets : [];
-  const zips = list.filter((a) => a && typeof a.name === 'string' && /\.zip$/i.test(a.name));
-  return (
-    zips.find((a) => a.name === 'Flipkart-Scraper-Worker-Windows.zip') ||
-    zips.find((a) => /worker.*windows/i.test(a.name) && !/-v?\d+\.\d+\.\d+/i.test(a.name)) ||
-    zips[0] ||
-    null
-  );
-}
-
-/** checksums.txt lines: "<64 hex>  <file name>" (sha256sum format; "*" binary marker tolerated). */
-function findChecksumFor(checksumText, assetName) {
-  for (const line of String(checksumText || '').split(/\r?\n/)) {
-    const m = line.trim().match(/^([A-Fa-f0-9]{64})\s+\*?(.+)$/);
-    if (m && path.basename(m[2].trim()) === assetName) return m[1].toLowerCase();
-  }
-  return null;
-}
-
-/** checksums.txt sits next to the asset in the same release download path. */
-function deriveChecksumUrl(downloadUrl) {
-  try {
-    const u = new URL(downloadUrl);
-    const parts = u.pathname.split('/');
-    parts[parts.length - 1] = 'checksums.txt';
-    u.pathname = parts.join('/');
-    u.search = '';
-    return u.toString();
-  } catch (_) {
-    return null;
-  }
-}
-
-function sha256File(filePath) {
-  return new Promise((resolve, reject) => {
-    const h = crypto.createHash('sha256');
-    fs.createReadStream(filePath)
-      .on('data', (c) => h.update(c))
-      .on('end', () => resolve(h.digest('hex')))
-      .on('error', reject);
-  });
-}
-
-function httpsGetText(url) {
-  return new Promise((resolve, reject) => {
-    https.get(url, { headers: { 'User-Agent': 'Flipkart-Scraper-Worker-Desktop-AutoUpdater' } }, (res) => {
-      if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-        return httpsGetText(res.headers.location).then(resolve).catch(reject);
-      }
-      if (res.statusCode !== 200) return reject(new Error(`HTTP ${res.statusCode}`));
-      let data = '';
-      res.on('data', (c) => { data += c; });
-      res.on('end', () => resolve(data));
-    }).on('error', reject);
-  });
+function isNewerVersion(remote, local) {
+  const r = parseSemver(remote);
+  const l = parseSemver(local);
+  if (r.major > l.major) return true;
+  if (r.major === l.major && r.minor > l.minor) return true;
+  if (r.major === l.major && r.minor === l.minor && r.patch > l.patch) return true;
+  return false;
 }
 
 function httpsGetJson(url) {
@@ -220,6 +161,186 @@ function downloadFile(url, destPath, onProgress) {
   });
 }
 
+const TRUSTED_UPDATE_HOSTS = ['github.com', 'objects.githubusercontent.com', 'api.github.com', 'codeload.github.com'];
+
+function assertTrustedHttpsUrl(url) {
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch (_) {
+    throw new Error('Malformed update download URL.');
+  }
+  if (parsed.protocol !== 'https:') {
+    throw new Error('Update download URL must use HTTPS.');
+  }
+  if (!TRUSTED_UPDATE_HOSTS.includes(parsed.hostname.toLowerCase())) {
+    throw new Error(`Untrusted update host: ${parsed.hostname}. Updates may only be downloaded from GitHub.`);
+  }
+  return parsed;
+}
+
+/** Parse a checksums.txt body ("<sha256hex>  <filename>" lines) into a Map filename→hash. */
+function parseChecksums(text) {
+  const map = new Map();
+  for (const line of String(text || '').split(/\r?\n/)) {
+    const m = line.trim().match(/^([a-fA-F0-9]{64})\s+\*?(.+)$/);
+    if (m) map.set(m[2].trim().replace(/^\.\//, ''), m[1].toLowerCase());
+  }
+  return map;
+}
+
+function sha256File(filePath) {
+  return new Promise((resolve, reject) => {
+    const hash = crypto.createHash('sha256');
+    const stream = fs.createReadStream(filePath);
+    stream.on('data', (chunk) => hash.update(chunk));
+    stream.on('end', () => resolve(hash.digest('hex')));
+    stream.on('error', reject);
+  });
+}
+
+function verifyZipChecksum(actualHex, expectedHex) {
+  return String(actualHex || '').toLowerCase() === String(expectedHex || '').trim().toLowerCase();
+}
+
+function httpsGetText(url, redirectsLeft = 5) {
+  return new Promise((resolve, reject) => {
+    assertTrustedHttpsUrl(url);
+    https.get(url, { headers: { 'User-Agent': 'Flipkart-Scraper-Worker-Desktop-AutoUpdater' } }, (res) => {
+      if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location && redirectsLeft > 0) {
+        res.resume();
+        return httpsGetText(res.headers.location, redirectsLeft - 1).then(resolve).catch(reject);
+      }
+      if (res.statusCode !== 200) {
+        res.resume();
+        return reject(new Error(`Checksum download failed with HTTP ${res.statusCode}`));
+      }
+      let data = '';
+      res.on('data', (chunk) => {
+        data += chunk;
+        if (data.length > 1024 * 1024) {
+          res.destroy();
+          reject(new Error('Checksum file too large.'));
+        }
+      });
+      res.on('end', () => resolve(data));
+    }).on('error', reject);
+  });
+}
+
+async function fetchExpectedChecksum(checksumUrl, assetName, httpGetTextImpl = httpsGetText) {
+  if (!checksumUrl) return null;
+  const text = await httpGetTextImpl(checksumUrl);
+  const map = parseChecksums(text);
+  if (assetName && map.has(assetName)) return map.get(assetName);
+  for (const [name, hash] of map) {
+    if (name.endsWith('.zip')) return hash;
+  }
+  return null;
+}
+
+function psQuote(value) {
+  return `'${String(value).replace(/'/g, "''")}'`;
+}
+
+/**
+ * PowerShell apply script: stop our app processes, back up the current app
+ * (engine/, src/, exe, bat, config — never data/), extract the new zip,
+ * restore the operator's config, relaunch, health-check the local API, and
+ * roll back to the backup if the new version never becomes healthy.
+ */
+function buildApplyPowerShellScript({ rootAppDir, zipPath, port = 48291 } = {}) {
+  const backupRoot = path.join(rootAppDir, 'data', 'updates', 'backup');
+  const logPath = path.join(rootAppDir, 'data', 'updates', 'apply.log');
+  return `$ErrorActionPreference = 'Stop'
+$Root = ${psQuote(rootAppDir)}
+$Zip = ${psQuote(zipPath)}
+$BackupRoot = ${psQuote(backupRoot)}
+$Stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+$Backup = Join-Path $BackupRoot ("backup-" + $Stamp)
+$Log = ${psQuote(logPath)}
+function Log($m) {
+  $t = "[{0}] {1}" -f (Get-Date -Format 'HH:mm:ss'), $m
+  Write-Host $t
+  Add-Content -Path $Log -Value $t -ErrorAction SilentlyContinue
+}
+function Stop-AppProcesses {
+  $deadline = (Get-Date).AddSeconds(30)
+  while ((Get-Date) -lt $deadline) {
+    $procs = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {
+      $_.Name -eq 'Flipkart-Scraper-Worker.exe' -or
+      ($_.Name -eq 'node.exe' -and $_.CommandLine -like '*Flipkart-Scraper-Worker-Tool\\engine\\src\\server.js*') -or
+      ($_.Name -eq 'node.exe' -and $_.CommandLine -like '*desktop-worker\\src\\server.js*')
+    }
+    if (-not $procs) { break }
+    $procs | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    Start-Sleep -Seconds 1
+  }
+}
+function Start-App {
+  $exe = Join-Path $Root 'Flipkart-Scraper-Worker.exe'
+  $bat = Join-Path $Root 'Run-Desktop-Worker.bat'
+  if (Test-Path $exe) { Start-Process $exe }
+  elseif (Test-Path $bat) { Start-Process $bat }
+  else { throw 'No launcher found after update' }
+}
+try {
+  Log 'Stopping desktop worker processes...'
+  Stop-AppProcesses
+  New-Item -ItemType Directory -Path $Backup -Force | Out-Null
+  $items = @('engine', 'src', 'Flipkart-Scraper-Worker.exe', 'Run-Desktop-Worker.bat', 'worker-config.json', 'version.json')
+  foreach ($item in $items) {
+    $src = Join-Path $Root $item
+    if (Test-Path $src) { Copy-Item $src (Join-Path $Backup $item) -Recurse -Force }
+  }
+  Log "Backup written to $Backup"
+  Log 'Extracting update...'
+  Expand-Archive -Path $Zip -DestinationPath $Root -Force
+  $cfgBackup = Join-Path $Backup 'worker-config.json'
+  if (Test-Path $cfgBackup) { Copy-Item $cfgBackup (Join-Path $Root 'worker-config.json') -Force }
+  Log 'Update extracted; operator config restored.'
+  Start-App
+  $healthy = $false
+  for ($i = 0; $i -lt 20; $i++) {
+    Start-Sleep -Seconds 2
+    try {
+      Invoke-WebRequest -UseBasicParsing -TimeoutSec 3 -Uri 'http://127.0.0.1:${Number(port) || 48291}/api/auth/me' | Out-Null
+      $healthy = $true
+      break
+    } catch {
+      if ($_.Exception.Response) { $healthy = $true; break }
+    }
+  }
+  if (-not $healthy) { throw 'New version did not become healthy within 40s' }
+  Log 'New version healthy. Update complete.'
+  Remove-Item $Zip -Force -ErrorAction SilentlyContinue
+  exit 0
+} catch {
+  Log ("Apply failed: " + $_.Exception.Message + ' - rolling back')
+  try {
+    Stop-AppProcesses
+    $items = @('engine', 'src', 'Flipkart-Scraper-Worker.exe', 'Run-Desktop-Worker.bat', 'worker-config.json', 'version.json')
+    foreach ($item in $items) {
+      $bak = Join-Path $Backup $item
+      $dest = Join-Path $Root $item
+      if (Test-Path $bak) {
+        if (Test-Path $dest) { Remove-Item $dest -Recurse -Force }
+        Copy-Item $bak $dest -Recurse -Force
+      } elseif ($item -eq 'version.json' -and (Test-Path $dest)) {
+        # the previous install had no version.json: the rolled-back code must not claim the new version
+        Remove-Item $dest -Force
+      }
+    }
+    Start-App
+    Log 'Rollback applied; previous version relaunched.'
+  } catch {
+    Log ("Rollback failed: " + $_.Exception.Message)
+  }
+  exit 1
+}
+`;
+}
+
 class GitHubUpdater {
   constructor() {
     this.isChecking = false;
@@ -273,7 +394,8 @@ class GitHubUpdater {
 
       // Find zip asset
       const assets = release.assets || [];
-      const zipAsset = pickReleaseAsset(assets);
+      const zipAsset = assets.find((a) => a.name.endsWith('.zip')) || assets[0];
+      const checksumAsset = assets.find((a) => a.name === 'checksums.txt');
 
       return {
         hasUpdate,
@@ -286,114 +408,90 @@ class GitHubUpdater {
         htmlUrl: release.html_url,
         downloadUrl: zipAsset ? zipAsset.browser_download_url : release.zipball_url,
         assetName: zipAsset ? zipAsset.name : 'release.zip',
-        assetSizeMb: zipAsset ? (zipAsset.size / (1024 * 1024)).toFixed(1) : null
+        assetSizeMb: zipAsset ? (zipAsset.size / (1024 * 1024)).toFixed(1) : null,
+        checksumUrl: checksumAsset ? checksumAsset.browser_download_url : null,
+        assetDigest: zipAsset?.digest ? String(zipAsset.digest).replace(/^sha256:/i, '') : null
       };
     } finally {
       this.isChecking = false;
     }
   }
 
-  async applyUpdate(downloadUrl, onProgress) {
+  /**
+   * Download the release zip and verify its SHA256 when a checksum source is
+   * available (release asset digest wins, then checksums.txt). Stages the
+   * zip under data/updates/ without applying anything.
+   */
+  async downloadAndStage({ downloadUrl, checksumUrl = null, assetName = null, expectedSha256 = null, onProgress } = {}) {
     if (this.isDownloading) throw new Error('Update already in progress.');
-    if (!downloadUrl || typeof downloadUrl !== 'string') throw new Error('Invalid downloadUrl provided.');
-
-    let parsedUrl;
-    try {
-      parsedUrl = new URL(downloadUrl);
-    } catch (_) {
-      throw new Error('Malformed update download URL.');
-    }
-
-    if (parsedUrl.protocol !== 'https:') {
-      throw new Error('Update download URL must use HTTPS.');
-    }
-
-    const trustedHosts = ['github.com', 'objects.githubusercontent.com', 'api.github.com', 'codeload.github.com'];
-    if (!trustedHosts.includes(parsedUrl.hostname.toLowerCase())) {
-      throw new Error(`Untrusted update host: ${parsedUrl.hostname}. Updates may only be downloaded from GitHub.`);
-    }
+    if (!downloadUrl) throw new Error('Invalid downloadUrl provided.');
+    assertTrustedHttpsUrl(downloadUrl);
+    if (checksumUrl) assertTrustedHttpsUrl(checksumUrl);
 
     this.isDownloading = true;
-
     try {
       const rootAppDir = findRootAppDir();
       const updateDir = path.join(rootAppDir, 'data', 'updates');
       fs.mkdirSync(updateDir, { recursive: true });
-      const targetZip = path.join(updateDir, 'latest-update.zip');
-
-      if (fs.existsSync(targetZip)) {
-        try { fs.unlinkSync(targetZip); } catch (_) {}
+      const zipPath = path.join(updateDir, 'latest-update.zip');
+      if (fs.existsSync(zipPath)) {
+        try { fs.unlinkSync(zipPath); } catch (_) {}
       }
-
       console.log(`[UPDATER] Downloading update from: ${downloadUrl}`);
-      await downloadFile(downloadUrl, targetZip, onProgress);
+      await downloadFile(downloadUrl, zipPath, onProgress);
+      const sha256 = await sha256File(zipPath);
 
-      // Integrity: verify against the release's checksums.txt when one is published
-      // (releases built by CI always include it; older manual releases do not).
-      const assetName = path.basename(parsedUrl.pathname);
-      let expectedSha = null;
-      try {
-        const checksumUrl = deriveChecksumUrl(downloadUrl);
-        if (checksumUrl) expectedSha = findChecksumFor(await httpsGetText(checksumUrl), assetName);
-      } catch (_) {
-        expectedSha = null;
+      let expected = expectedSha256 ? String(expectedSha256).toLowerCase() : null;
+      if (!expected && checksumUrl) {
+        expected = await fetchExpectedChecksum(checksumUrl, assetName).catch(() => null);
       }
-      if (expectedSha) {
-        const actualSha = await sha256File(targetZip);
-        if (actualSha !== expectedSha) {
-          try { fs.unlinkSync(targetZip); } catch (_) {}
-          throw new Error('Update package failed SHA-256 verification (download corrupted or tampered). Update aborted.');
+      let checksumVerified = false;
+      if (expected) {
+        if (!verifyZipChecksum(sha256, expected)) {
+          try { fs.unlinkSync(zipPath); } catch (_) {}
+          throw new Error('Downloaded update checksum mismatch — refusing to install.');
         }
-        console.log('[UPDATER] SHA-256 verified.');
+        checksumVerified = true;
       } else {
-        console.log('[UPDATER] No checksum published for this release; skipping SHA-256 verification.');
+        console.log('[UPDATER] No checksum available for this release; installing unverified download from GitHub.');
       }
-      console.log('[UPDATER] Download completed! Creating restart updater script...');
-
-      // Create update batch script that backs up config, closes worker, extracts update, restores config, and restarts
-      const batchScriptPath = path.join(updateDir, 'apply-and-restart.bat');
-      const configFilePath = path.join(rootAppDir, 'worker-config.json');
-      const configBackupPath = path.join(updateDir, 'worker-config.bak');
-      const exePath = path.join(rootAppDir, 'Flipkart-Scraper-Worker.exe');
-      const batPath = path.join(rootAppDir, 'Run-Desktop-Worker.bat');
-
-      const batchContent = `@echo off
-timeout /t 2 /nobreak >nul
-echo [UPDATER] Closing active Desktop Worker processes to avoid file locks...
-taskkill /F /IM "Flipkart-Scraper-Worker.exe" >nul 2>&1
-timeout /t 1 /nobreak >nul
-
-if exist "${configFilePath.replace(/'/g, "''")}" (
-    copy /Y "${configFilePath.replace(/'/g, "''")}" "${configBackupPath.replace(/'/g, "''")}" >nul 2>&1
-)
-
-echo [UPDATER] Extracting Flipkart Scraper Desktop Worker update...
-powershell -NoProfile -ExecutionPolicy Bypass -Command "Expand-Archive -Path '${targetZip.replace(/'/g, "''")}' -DestinationPath '${rootAppDir.replace(/'/g, "''")}' -Force"
-
-if exist "${configBackupPath.replace(/'/g, "''")}" (
-    copy /Y "${configBackupPath.replace(/'/g, "''")}" "${configFilePath.replace(/'/g, "''")}" >nul 2>&1
-    del "${configBackupPath.replace(/'/g, "''")}" >nul 2>&1
-)
-
-del "${targetZip.replace(/'/g, "''")}" >nul 2>&1
-echo [UPDATER] Update applied successfully! Relaunching...
-if exist "${exePath.replace(/'/g, "''")}" (
-    start "" "${exePath.replace(/'/g, "''")}"
-) else (
-    start "" "${batPath.replace(/'/g, "''")}"
-)
-exit
-`;
-      fs.writeFileSync(batchScriptPath, batchContent, 'utf8');
-
-      return {
-        success: true,
-        message: 'Update downloaded! Ready to restart and apply.',
-        batchPath: batchScriptPath
-      };
+      console.log(`[UPDATER] Download staged (sha256 ${sha256.slice(0, 12)}…, verified=${checksumVerified}).`);
+      return { zipPath, sha256, checksumVerified, rootAppDir };
     } finally {
       this.isDownloading = false;
     }
+  }
+
+  /** Write the PowerShell apply/rollback script + batch wrapper for a staged zip. */
+  prepareApplyBatch(zipPath, { port } = {}) {
+    const rootAppDir = findRootAppDir();
+    const updateDir = path.join(rootAppDir, 'data', 'updates');
+    fs.mkdirSync(updateDir, { recursive: true });
+    const effectivePort = Number(port) || Number(loadConfig().port) || 48291;
+    const scriptPath = path.join(updateDir, 'apply-update.ps1');
+    fs.writeFileSync(scriptPath, buildApplyPowerShellScript({ rootAppDir, zipPath, port: effectivePort }), 'utf8');
+    const batchPath = path.join(updateDir, 'apply-and-restart.bat');
+    fs.writeFileSync(batchPath, `@echo off\r\npowershell -NoProfile -ExecutionPolicy Bypass -File "${scriptPath}"\r\n`, 'utf8');
+    return { batchPath, scriptPath, rootAppDir };
+  }
+
+  async applyUpdate(downloadUrl, onProgress, opts = {}) {
+    const staged = await this.downloadAndStage({
+      downloadUrl,
+      checksumUrl: opts.checksumUrl || null,
+      assetName: opts.assetName || null,
+      expectedSha256: opts.expectedSha256 || null,
+      onProgress,
+    });
+    const prepared = this.prepareApplyBatch(staged.zipPath, { port: opts.port });
+    return {
+      success: true,
+      message: 'Update downloaded! Ready to restart and apply.',
+      batchPath: prepared.batchPath,
+      scriptPath: prepared.scriptPath,
+      sha256: staged.sha256,
+      checksumVerified: staged.checksumVerified,
+    };
   }
 
   triggerRestartUpdate(batchPath) {
@@ -412,12 +510,16 @@ exit
 }
 
 module.exports = new GitHubUpdater();
-module.exports.helpers = {
+module.exports._internals = {
   parseSemver,
   isNewerVersion,
   readInstalledVersion,
-  pickReleaseAsset,
-  findChecksumFor,
-  deriveChecksumUrl,
+  parseChecksums,
   sha256File,
+  verifyZipChecksum,
+  fetchExpectedChecksum,
+  assertTrustedHttpsUrl,
+  buildApplyPowerShellScript,
+  findRootAppDir,
+  TRUSTED_UPDATE_HOSTS,
 };

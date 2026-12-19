@@ -198,6 +198,7 @@ const GLOBAL_NAV = [
     ],
   },
   { id: 'desktop', label: 'Desktop Agent', href: '/desktop', match: '/desktop', icon: 'DA', adminOnly: true },
+  { id: 'settings', label: 'Settings', href: '/settings', match: '/settings', icon: 'SE', adminOnly: true },
 ];
 
 function pathMatches(match, pathNow) {

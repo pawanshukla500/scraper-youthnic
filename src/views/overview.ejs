@@ -708,24 +708,30 @@
 
     async function checkStatus() {
       if (!badge) return;
-      try {
-        var localRes = await fetch('http://127.0.0.1:48291/api/status', { signal: AbortSignal.timeout(1200) });
-        if (localRes.ok) {
-          var d = await localRes.json();
-          badge.className = 'badge ok';
-          badge.innerHTML = '<span style="width:7px;height:7px;border-radius:50%;background:#10b981;display:inline-block;"></span> 🟢 Local PC Worker Online (Port 48291)';
-          return;
-        }
-      } catch (_) {}
-
+      var serverData = null;
       try {
         var serverRes = await fetch('/api/desktop-worker/status');
-        var data = await serverRes.json();
-        if (data.ok) {
-          badge.className = 'badge info';
-          badge.innerHTML = '<span style="width:7px;height:7px;border-radius:50%;background:#0284c7;display:inline-block;"></span> ⚡ Queue Active · Waiting for run.bat';
-        }
-      } catch (e) {
+        serverData = await serverRes.json();
+      } catch (e) {}
+
+      // Only probe this PC's desktop app directly when the server has seen
+      // an agent recently or a job is running — otherwise the fetch is a
+      // guaranteed refusal that only adds console noise on VPS visits.
+      if (serverData && (serverData.agentSeenRecently || serverData.anyRunning)) {
+        try {
+          var localRes = await fetch('http://127.0.0.1:48291/api/status', { signal: AbortSignal.timeout(1200) });
+          if (localRes.ok) {
+            badge.className = 'badge ok';
+            badge.innerHTML = '<span style="width:7px;height:7px;border-radius:50%;background:#10b981;display:inline-block;"></span> 🟢 Local PC Worker Online (Port 48291)';
+            return;
+          }
+        } catch (_) {}
+      }
+
+      if (serverData && serverData.ok) {
+        badge.className = 'badge info';
+        badge.innerHTML = '<span style="width:7px;height:7px;border-radius:50%;background:#0284c7;display:inline-block;"></span> ⚡ Queue Active · Waiting for run.bat';
+      } else {
         badge.className = 'badge muted';
         badge.textContent = 'PostgreSQL Event Queue';
       }

@@ -1244,3 +1244,37 @@ body {
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
 }
+
+/* Responsive layout: stack sidebar on top and shrink the header so
+   nothing overflows narrow windows. */
+@media (max-width: 1024px) {
+  .metrics-grid { grid-template-columns: repeat(2, 1fr); }
+}
+
+@media (max-width: 860px) {
+  .cards-grid { grid-template-columns: 1fr; }
+  .main-layout { flex-direction: column; }
+  .sidebar {
+    width: 100%;
+    flex-direction: row;
+    align-items: center;
+    overflow-x: auto;
+    padding: 8px 10px;
+    border-right: none;
+    border-bottom: 1px solid var(--border-color);
+  }
+  .nav-links { flex-direction: row; gap: 6px; }
+  .nav-link { white-space: nowrap; padding: 8px 10px; }
+}
+
+@media (max-width: 640px) {
+  .top-nav { padding: 0 10px; gap: 8px; flex-wrap: wrap; height: auto; min-height: 56px; padding-top: 6px; padding-bottom: 6px; }
+  .brand-text .subtitle { display: none; }
+  .brand-text .title { font-size: 12px; white-space: nowrap; }
+  .nav-status-group { gap: 6px; flex-wrap: wrap; }
+  .status-pill { padding: 4px 8px; font-size: 11px; }
+  .status-pill .text { max-width: 92px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .version-tag { padding: 3px 6px; }
+  .metrics-grid { grid-template-columns: 1fr; }
+  .auth-card { width: calc(100vw - 32px) !important; }
+}

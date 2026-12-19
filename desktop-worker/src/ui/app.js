@@ -413,7 +413,32 @@ function setupEventSource() {
 
   evtSource.addEventListener('update_progress', (e) => {
     const p = JSON.parse(e.data);
-    updateCheckStatus.innerText = `Downloading update: ${p.percent}% (${(p.downloaded / (1024 * 1024)).toFixed(1)} MB / ${(p.totalBytes / (1024 * 1024)).toFixed(1)} MB)...`;
+    updateCheckStatus.innerText = `Downloading update automatically: ${p.percent}% (${(p.downloaded / (1024 * 1024)).toFixed(1)} MB / ${(p.totalBytes / (1024 * 1024)).toFixed(1)} MB)...`;
+    updateCheckStatus.style.color = '#38bdf8';
+  });
+
+  evtSource.addEventListener('updater_state', (e) => {
+    try {
+      const { updater } = JSON.parse(e.data);
+      if (!updater) return;
+      appState.autoUpdater = updater;
+      if (updater.state === 'checking') {
+        updateCheckStatus.innerText = 'Checking for updates automatically…';
+        updateCheckStatus.style.color = '#94a3b8';
+      } else if (updater.state === 'downloaded' && updater.pendingVersion) {
+        updateCheckStatus.innerText = `Update v${updater.pendingVersion} downloaded — will install & restart automatically when no scrape is running.`;
+        updateCheckStatus.style.color = '#22c55e';
+      } else if (updater.state === 'applying') {
+        updateCheckStatus.innerText = 'Installing update and restarting the app…';
+        updateCheckStatus.style.color = '#f59e0b';
+      } else if (updater.state === 'failed' && updater.lastError) {
+        updateCheckStatus.innerText = `Auto-update failed (will retry): ${updater.lastError}`;
+        updateCheckStatus.style.color = '#ef4444';
+      } else if (updater.state === 'disabled') {
+        updateCheckStatus.innerText = 'Automatic updates disabled.';
+        updateCheckStatus.style.color = '#94a3b8';
+      }
+    } catch (_) {}
   });
 
   evtSource.onerror = () => {
@@ -1046,7 +1071,18 @@ btnApplyUpdate.addEventListener('click', startDownloadUpdate);
 btnStartDownloadUpdate.addEventListener('click', startDownloadUpdate);
 
 async function startDownloadUpdate() {
-  if (!appState.updateInfo?.downloadUrl) return;
+  if (!appState.updateInfo?.downloadUrl) {
+    // Nothing to download manually — an update may already be downloaded by
+    // the automatic updater and waiting to install.
+    try {
+      const res = await fetch('/api/updater/apply-pending', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+      const data = await res.json();
+      alert(data.applied ? 'Installing downloaded update; the app will restart.' : (data.message || 'No downloaded update is waiting.'));
+    } catch (err) {
+      alert(`Update failed: ${err.message}`);
+    }
+    return;
+  }
   if (!confirm(`Download and install update ${appState.updateInfo.releaseTag}? The desktop app will automatically restart after updating.`)) return;
 
   btnApplyUpdate.disabled = true;
