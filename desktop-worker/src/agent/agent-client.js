@@ -181,52 +181,77 @@ class AgentClient extends EventEmitter {
   }
 
   async _request(method, pathname, body, options = {}) {
-    const controller = new AbortController();
-    const timeoutMs = Number(options?.timeoutMs) > 0 ? Number(options.timeoutMs) : REQUEST_TIMEOUT_MS;
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
-    try {
-      const res = await this.fetchImpl(`${this.serverUrl}${pathname}`, {
-        method,
-        headers: {
-          'Content-Type': 'application/json',
-          ...(this._token ? { Authorization: `Bearer ${this._token}` } : {}),
-        },
-        body: body === undefined ? undefined : JSON.stringify(body),
-        signal: controller.signal,
-      });
-      const json = await res.json().catch(() => ({}));
-      if (json && typeof json === 'object' && json.tokenRefresh?.token) {
-        this._saveSession({
-          token: json.tokenRefresh.token,
-          user: this.user,
-          expiresAt: json.tokenRefresh.expiresAt,
+    const attempt = async () => {
+      const controller = new AbortController();
+      const timeoutMs = Number(options?.timeoutMs) > 0 ? Number(options.timeoutMs) : REQUEST_TIMEOUT_MS;
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        const res = await this.fetchImpl(`${this.serverUrl}${pathname}`, {
+          method,
+          headers: {
+            'Content-Type': 'application/json',
+            ...(this._token ? { Authorization: `Bearer ${this._token}` } : {}),
+          },
+          body: body === undefined ? undefined : JSON.stringify(body),
+          signal: controller.signal,
         });
-        this._emitLog('info', 'Desktop device token rotated by server.');
-        delete json.tokenRefresh;
+        const json = await res.json().catch(() => ({}));
+        if (json && typeof json === 'object' && json.tokenRefresh?.token) {
+          this._saveSession({
+            token: json.tokenRefresh.token,
+            user: this.user,
+            expiresAt: json.tokenRefresh.expiresAt,
+          });
+          this._emitLog('info', 'Desktop device token rotated by server.');
+          delete json.tokenRefresh;
+        }
+        if (!res.ok && isFirewallChallenge(res)) {
+          const err = new Error(FIREWALL_MESSAGE);
+          err.status = res.status;
+          err.code = 'firewall_challenge';
+          throw err;
+        }
+        if (!res.ok && isServerWakingResponse(res, json)) {
+          const err = new Error(WAKING_MESSAGE);
+          err.status = res.status;
+          err.code = 'server_waking';
+          throw err;
+        }
+        if (!res.ok) {
+          const err = new Error(json.error || `Desktop API ${method} ${pathname} failed (${res.status})`);
+          err.status = res.status;
+          err.code = json.code || 'server_error';
+          err.body = json;
+          throw err;
+        }
+        return json;
+      } finally {
+        clearTimeout(timer);
       }
-      if (!res.ok && isFirewallChallenge(res)) {
-        const err = new Error(FIREWALL_MESSAGE);
-        err.status = res.status;
-        err.code = 'firewall_challenge';
-        throw err;
-      }
-      if (!res.ok && isServerWakingResponse(res, json)) {
-        const err = new Error(WAKING_MESSAGE);
-        err.status = res.status;
-        err.code = 'server_waking';
-        throw err;
-      }
-      if (!res.ok) {
-        const err = new Error(json.error || `Desktop API ${method} ${pathname} failed (${res.status})`);
-        err.status = res.status;
-        err.code = json.code || 'server_error';
-        err.body = json;
-        throw err;
-      }
-      return json;
-    } finally {
-      clearTimeout(timer);
+    };
+
+    try {
+      return await attempt();
+    } catch (err) {
+      const canRetry = Boolean(options?.retryOnWaking) &&
+        (err.code === 'server_waking' || err.status === 502 || err.status === 503 || err.status === 504);
+      if (!canRetry) throw err;
+      await new Promise((r) => setTimeout(r, 1500));
+      return attempt();
     }
+  }
+
+  /** Synchronously hydrate cached token/user/grant on boot before async restore completes. */
+  loadCachedSessionSync() {
+    if (this._token) return Boolean(this._token);
+    const saved = this.store.load('agent-session');
+    if (!saved?.token) return false;
+    this._token = saved.token;
+    this.user = saved.user || null;
+    this.tokenExpiresAt = saved.expiresAt || null;
+    this.grant = this.store.load('agent-grant');
+    if (this.state === 'signed-out') this._setState('degraded');
+    return true;
   }
 
   async login(email, password) {
@@ -241,10 +266,16 @@ class AgentClient extends EventEmitter {
         appVersion: this.appVersion,
       });
       this._saveSession({ token: json.token, user: json.user, expiresAt: json.expiresAt });
-      await this.fetchGrant().catch((err) => {
-        this._emitLog('warn', `Initial server settings fetch failed (${err && err.message ? err.message : err}); will retry on heartbeat.`);
-      });
-      this._setState('connected');
+      this.lastError = null;
+      let grantOk = true;
+      try {
+        await this.fetchGrant();
+      } catch (err) {
+        grantOk = false;
+        this.lastError = err && err.message ? err.message : String(err);
+        this._emitLog('warn', `Initial server settings fetch failed (${this.lastError}); will retry on heartbeat.`);
+      }
+      this._setState(grantOk ? 'connected' : 'degraded');
       this._heartbeatFailures = 0;
       this._scheduleHeartbeat();
       return { ok: true, user: json.user, expiresAt: json.expiresAt };
@@ -257,8 +288,9 @@ class AgentClient extends EventEmitter {
 
   async fetchGrant() {
     if (!this._token) throw new Error('Not signed in to the desktop agent server');
-    const grant = await this._request('GET', '/api/desktop/grant');
+    const grant = await this._request('GET', '/api/desktop/grant', undefined, { retryOnWaking: true });
     this.grant = grant;
+    this.lastError = null;
     this.store.save('agent-grant', grant);
     this.emit('grant', grant);
     return grant;

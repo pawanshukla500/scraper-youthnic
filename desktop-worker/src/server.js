@@ -43,6 +43,7 @@ function findConfig() {
 const DATA_DIR = process.env.WORKER_DATA_DIR
   ? path.resolve(process.env.WORKER_DATA_DIR)
   : path.resolve(__dirname, '..', '..', 'data');
+if (!process.env.WORKER_DATA_DIR) process.env.WORKER_DATA_DIR = DATA_DIR;
 const resolvedConfig = findConfig();
 const initialConfig = resolvedConfig.data;
 let configPath = resolvedConfig.path;
@@ -272,6 +273,7 @@ const agentClient = new AgentClient({
   deviceName: initialConfig.deviceName || os.hostname(),
   log: (level, msg) => addLog('Agent', level, msg),
 });
+agentClient.loadCachedSessionSync();
 authService.setAgentClient(agentClient);
 process.env.WORKER_DEVICE_ID = agentClient.deviceId;
 db.setRelay(agentClient, {
@@ -548,6 +550,7 @@ app.post('/api/auth/login', async (req, res) => {
   if (result.success) {
     addLog('Auth', 'success', `User authenticated: ${result.user.name} (${result.user.email}) [${result.user.role}] via ${result.mode || 'local'}`);
     lastQueuePollError = null;
+    db.resetTransportState();
     if (!restartPending) {
       // Probe direct PG / Admin HTTPS DB Relay right away without blocking the sign-in response.
       db.testConnection().then((dbRes) => {
@@ -602,8 +605,10 @@ app.get('/api/agent/status', (_req, res) => {
 
 app.post('/api/agent/sync', requireAuth, async (_req, res) => {
   try {
+    db.resetTransportState();
     const grant = await agentClient.fetchGrant();
     applyRemoteGrant(grant);
+    db.testConnection().catch(() => null);
     res.json({ success: true, agent: agentClient.getStatus() });
   } catch (err) {
     res.status(err.status || 502).json({ error: err.message });
