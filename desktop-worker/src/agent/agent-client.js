@@ -40,6 +40,25 @@ function assertUsableServerUrl(serverUrl, { allowInsecure = false, config = {} }
   return url.toString().replace(/\/$/, '');
 }
 
+const FIREWALL_MESSAGE = "The server's firewall (Cloudflare) is challenging this app instead of passing the request through. "
+  + 'An administrator must allow /api/desktop/* in Cloudflare (a WAF "Skip" rule), then try again.';
+
+/**
+ * Cloudflare answers non-browser clients with an HTML "Just a moment..." challenge (usually HTTP 429/403) when a
+ * bot rule is on. The API itself only ever answers JSON, so an HTML reply from Cloudflare is never our server.
+ */
+function isFirewallChallenge(res) {
+  try {
+    const header = (name) => (res && res.headers && typeof res.headers.get === 'function' ? res.headers.get(name) : null);
+    if (String(header('cf-mitigated') || '').toLowerCase() === 'challenge') return true;
+    return String(header('server') || '').toLowerCase() === 'cloudflare'
+      && String(header('content-type') || '').toLowerCase().includes('text/html')
+      && (res.status === 403 || res.status === 429);
+  } catch (_) {
+    return false;
+  }
+}
+
 class AgentClient extends EventEmitter {
   constructor({
     baseUrl,
@@ -148,6 +167,12 @@ class AgentClient extends EventEmitter {
         });
         this._emitLog('info', 'Desktop device token rotated by server.');
         delete json.tokenRefresh;
+      }
+      if (!res.ok && isFirewallChallenge(res)) {
+        const err = new Error(FIREWALL_MESSAGE);
+        err.status = res.status;
+        err.code = 'firewall_challenge';
+        throw err;
       }
       if (!res.ok) {
         const err = new Error(json.error || `Desktop API ${method} ${pathname} failed (${res.status})`);
@@ -336,4 +361,4 @@ class AgentClient extends EventEmitter {
   }
 }
 
-module.exports = { AgentClient, resolveServerUrl, assertUsableServerUrl, DEFAULT_SERVER_URL };
+module.exports = { AgentClient, resolveServerUrl, assertUsableServerUrl, isFirewallChallenge, DEFAULT_SERVER_URL };

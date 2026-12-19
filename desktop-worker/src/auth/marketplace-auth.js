@@ -398,6 +398,41 @@ async function detectCaptcha(page, patterns) {
   }
 }
 
+/** Browser could not even open the page (DNS, offline, refused, proxy...). Redirect aborts are normal and excluded. */
+function isNetworkNavigationError(err) {
+  const msg = String((err && err.message) || err || '');
+  return /net::ERR_(?!ABORTED)[A-Z_]+/.test(msg);
+}
+
+function hostOf(url) {
+  try { return new URL(url).host; } catch (_) { return String(url); }
+}
+
+/**
+ * Per-PC override of a marketplace's login/home address: worker-config.json ->
+ *   "marketplaceLogin": { "myntra": { "loginUrl": "https://...", "homeUrl": "https://..." } }
+ * (the MYNTRA_LOGIN_URL / MYNTRA_HOME_URL environment variables still win).
+ */
+function configuredLogin(id) {
+  const candidates = [
+    process.env.WORKER_CONFIG_PATH,
+    path.resolve(__dirname, '..', '..', 'worker-config.json'),
+    path.resolve(__dirname, '..', '..', '..', 'worker-config.json'),
+    path.resolve(process.cwd(), 'worker-config.json'),
+  ].filter(Boolean);
+  for (const c of candidates) {
+    try {
+      const entry = JSON.parse(fs.readFileSync(c, 'utf8')).marketplaceLogin;
+      if (entry && entry[id] && typeof entry[id] === 'object') return entry[id];
+    } catch (_) { /* next candidate */ }
+  }
+  return {};
+}
+
+function escapeRegExp(text) {
+  return String(text).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 class FormLoginAdapter {
   constructor(cfg) {
     this.id = cfg.id;
@@ -423,7 +458,15 @@ class FormLoginAdapter {
 
   async autoLogin(page, { email, password, notify, otpProvider }) {
     notify(`Auto login (${this.id}) for ${email}…`);
-    await page.goto(this.loginUrl, { waitUntil: 'domcontentloaded', timeout: 60000 }).catch(() => {});
+    const navError = await page.goto(this.loginUrl, { waitUntil: 'domcontentloaded', timeout: 60000 }).then(() => null, (err) => err);
+    if (navError && isNetworkNavigationError(navError)) {
+      const code = (String(navError.message).match(/net::ERR_[A-Z_]+/) || ['network error'])[0];
+      return {
+        ok: false,
+        network: true,
+        error: `Cannot open ${hostOf(this.loginUrl)} (${code}). Check this PC's internet connection, or the ${this.id} login address in worker-config.json (marketplaceLogin.${this.id}.loginUrl).`,
+      };
+    }
     await sleep(2000);
 
     const typedUser = await humanType(page, this.selectors.username || [], email, notify, 'username');
@@ -485,8 +528,9 @@ function buildAdapters() {
 
   const amazon = new FormLoginAdapter({
     id: 'amazon',
-    loginUrl: 'https://www.amazon.in/ap/signin',
-    homeUrl: 'https://www.amazon.in/gp/css/home.html',
+    // /gp/sign-in.html redirects to the full /ap/signin?openid... form; the bare /ap/signin URL is a 404.
+    loginUrl: process.env.AMAZON_LOGIN_URL || configuredLogin('amazon').loginUrl || 'https://www.amazon.in/gp/sign-in.html',
+    homeUrl: process.env.AMAZON_HOME_URL || configuredLogin('amazon').homeUrl || 'https://www.amazon.in/gp/css/home.html',
     selectors: {
       username: ["input[name='email']", "input[type='email']", '#ap_email'],
       next: ['#continue'],
@@ -502,16 +546,20 @@ function buildAdapters() {
     captchaPatterns: ['enter the characters you see below', 'type the characters'],
   });
 
+  // The default Myntra partner address is a guess (it does not resolve from every network): set the portal your team
+  // really signs in to with worker-config.json -> marketplaceLogin.myntra.loginUrl (or MYNTRA_LOGIN_URL).
+  const myntraLoginUrl = process.env.MYNTRA_LOGIN_URL || configuredLogin('myntra').loginUrl || 'https://partner.myntra.com/auth/login';
+  const myntraHomeUrl = process.env.MYNTRA_HOME_URL || configuredLogin('myntra').homeUrl || 'https://partner.myntra.com/';
   const myntra = new FormLoginAdapter({
     id: 'myntra',
-    loginUrl: process.env.MYNTRA_LOGIN_URL || 'https://partner.myntra.com/auth/login',
-    homeUrl: process.env.MYNTRA_HOME_URL || 'https://partner.myntra.com/',
+    loginUrl: myntraLoginUrl,
+    homeUrl: myntraHomeUrl,
     selectors: {
       username: ["input[name='email']", "input[name='username']", "input[type='email']", "input[placeholder*='email' i]", "input[type='text']"],
       password: ["input[name='password']", "input[type='password']", "input[placeholder*='password' i]"],
       submit: ["button[type='submit']"],
     },
-    successUrlRe: /partner\.myntra\.com\/(dashboard|home|seller|orders|catalog)/i,
+    successUrlRe: new RegExp(`${escapeRegExp(hostOf(myntraHomeUrl))}/(dashboard|home|seller|orders|catalog)`, 'i'),
     loggedInCheck: async (page) => page.evaluate(() => {
       const text = document.body ? document.body.innerText : '';
       return /logout|sign out|dashboard/i.test(text) && !/partner login|sign in to continue/i.test(text);
@@ -603,6 +651,7 @@ async function ensureSession({
     const inCooldown = dbState?.next_attempt_at && new Date(dbState.next_attempt_at).getTime() > Date.now();
     let autoAttempted = false;
     let lastAutoError = null;
+    let networkFailure = false; // the login page could not be opened at all: not a credential problem, no cool-down
     let failureRecorded = false; // tracked locally: a stale next_attempt_at from an earlier failure must not hide this one
     if (creds.email && creds.password && !inCooldown && !skipAuto) {
       for (let attempt = 1; attempt <= MAX_AUTO_ATTEMPTS; attempt += 1) {
@@ -613,6 +662,10 @@ async function ensureSession({
           return done({ ok: true, state: 'valid', method: 'auto', cookieCount: persisted.cookieCount, page });
         }
         lastAutoError = res.error || 'Auto login did not authenticate';
+        if (res.network) {
+          networkFailure = true;
+          break;
+        }
         if (res.captcha) {
           await recordFailure(marketplace, accountKey, 'CAPTCHA detected during auto login', notify);
           failureRecorded = true;
@@ -621,13 +674,22 @@ async function ensureSession({
         notify(`${marketplace} auto login attempt ${attempt} failed: ${lastAutoError}`);
         if (attempt < MAX_AUTO_ATTEMPTS) await sleep(3000);
       }
-      if (lastAutoError && !failureRecorded) {
+      if (lastAutoError && !failureRecorded && !networkFailure) {
         await recordFailure(marketplace, accountKey, lastAutoError, notify);
       }
     } else if (inCooldown) {
       notify(`${marketplace} auto login is in cool-down until ${dbState.next_attempt_at}.`);
     } else if (!creds.email || !creds.password) {
       notify(`No ${marketplace} credentials configured — manual login required.`);
+    }
+
+    if (networkFailure) {
+      // A visible window could not load the page either, and a cool-down would only delay the fix.
+      notify(`${marketplace}: ${lastAutoError}`);
+      try {
+        await upsertDbSession({ marketplace, accountKey, state: 'login_failed', lastError: String(lastAutoError).slice(0, 500), updatedByDevice });
+      } catch (_) {}
+      return done({ ok: false, state: 'login_failed', method: null, cookieCount: 0, error: lastAutoError, page });
     }
 
     // 3) Manual fallback in a visible browser; poll until signed in.
@@ -707,6 +769,7 @@ module.exports = {
   getConfiguredCredentials,
   getAdapter,
   FormLoginAdapter,
+  _internals: { isNetworkNavigationError, configuredLogin },
   otpGate,
   COOLDOWN_MS,
   MAX_AUTO_ATTEMPTS,

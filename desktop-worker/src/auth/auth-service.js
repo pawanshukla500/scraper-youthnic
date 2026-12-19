@@ -15,6 +15,7 @@ const path = require('path');
 const crypto = require('crypto');
 const bcrypt = require('bcryptjs');
 const db = require('../db/db-client');
+const bootGrant = require('../agent/boot-grant');
 
 function resolveDataDir() {
   if (process.env.WORKER_DATA_DIR && fs.existsSync(process.env.WORKER_DATA_DIR)) {
@@ -75,7 +76,8 @@ function hasDirectDatabaseConfigured() {
   for (const c of candidates) {
     try {
       const cfg = JSON.parse(fs.readFileSync(c, 'utf8'));
-      if (cfg && cfg.databaseUrl) return true;
+      // The shipped worker-config.json carries the local default; that is "not configured", not a direct database.
+      if (cfg && cfg.databaseUrl && !bootGrant.isPlaceholderDatabaseUrl(cfg.databaseUrl)) return true;
     } catch (_) {}
   }
   return false;
@@ -152,8 +154,12 @@ class AuthService {
       }
       // Credential/permission rejections are final; only an unreachable
       // server may fall back to the direct-database check below.
-      const rejected = agentResult.status === 401 || agentResult.status === 403 || agentResult.status === 400;
-      if (agentResult.status === 429 || agentResult.code === 'rate_limited') {
+      const firewalled = agentResult.code === 'firewall_challenge';
+      if (firewalled && !hasDirectDatabaseConfigured()) {
+        return { success: false, code: 'firewall_challenge', error: agentResult.error };
+      }
+      const rejected = !firewalled && (agentResult.status === 401 || agentResult.status === 403 || agentResult.status === 400);
+      if (!firewalled && (agentResult.status === 429 || agentResult.code === 'rate_limited')) {
         return { success: false, code: 'rate_limited', error: 'Too many failed sign-in attempts. Wait a few minutes and try again.' };
       }
       if (rejected) {
