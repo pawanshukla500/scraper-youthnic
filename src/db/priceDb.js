@@ -178,6 +178,16 @@ async function ensureSchema() {
   } catch (err) {
     logger.warn({ err: err.message }, 'attempt_count backfill skipped');
   }
+  try {
+    await pool.query(`
+      ALTER TABLE IF EXISTS price_scrape_jobs
+        ADD COLUMN IF NOT EXISTS options JSONB NOT NULL DEFAULT '{}'::jsonb,
+        ADD COLUMN IF NOT EXISTS claimed_by_device TEXT,
+        ADD COLUMN IF NOT EXISTS claimed_at TIMESTAMPTZ;
+    `);
+  } catch (err) {
+    logger.warn({ err: err.message }, 'price_scrape_jobs claim columns migrate skipped');
+  }
   schemaReady = true;
   logger.info(
     { target: isRemote ? 'remote' : 'local', hostHint: isRemote ? 'remote' : 'DATABASE_URL' },

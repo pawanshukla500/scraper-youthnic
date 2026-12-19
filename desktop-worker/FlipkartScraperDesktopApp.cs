@@ -15,14 +15,18 @@ namespace FlipkartScraperDesktop
     {
         private const string AppTitle = "Flipkart Scraper Desktop Worker — Enterprise Node";
         private const int DefaultPort = 48291;
+        private int _port = DefaultPort;
         private string _appUrl = "http://127.0.0.1:48291";
+        private string _serverUrl = "https://scraper.youthnic.shop";
+        private string _appVersion = "";
+        private bool _isSignedIn = false;
         private string _authToken = "";
         private string _userEmail = "";
+        private bool _uiConfigSynced = false;
 
         // Background Engine Process
         private Process _engineProcess = null;
         private System.Windows.Forms.Timer _pollTimer = null;
-        private System.Windows.Forms.Timer _schedulerTimer = null;
 
         // System Tray
         private NotifyIcon _trayIcon = null;
@@ -83,6 +87,7 @@ namespace FlipkartScraperDesktop
         private Button _btnSyncSellerCookies;
 
         // Settings Tab Controls
+        private TextBox _txtServerUrl;
         private TextBox _txtDbUrl;
         private NumericUpDown _numWorkers;
         private NumericUpDown _numBatchSize;
@@ -93,6 +98,28 @@ namespace FlipkartScraperDesktop
         private Button _btnCheckUpdates;
         private Label _lblUpdateStatus;
 
+        private class HttpStatusException : Exception
+        {
+            public int StatusCode;
+            public string ResponseBody;
+            public HttpStatusException(int statusCode, string responseBody, string message) : base(message)
+            {
+                StatusCode = statusCode;
+                ResponseBody = responseBody;
+            }
+        }
+
+        private static int ResolvePort()
+        {
+            string raw = Environment.GetEnvironmentVariable("DESKTOP_PORT");
+            int parsed = DefaultPort;
+            if (!string.IsNullOrEmpty(raw) && int.TryParse(raw.Trim(), out parsed) && parsed >= 1 && parsed <= 65535)
+            {
+                return parsed;
+            }
+            return DefaultPort;
+        }
+
         [System.Runtime.InteropServices.DllImport("user32.dll")]
         private static extern bool SetProcessDPIAware();
 
@@ -101,8 +128,13 @@ namespace FlipkartScraperDesktop
         {
             try { SetProcessDPIAware(); } catch { }
 
+            int port = ResolvePort();
+            string mutexName = port == DefaultPort
+                ? "Global\\FlipkartScraperWorkerAppMutex_v1"
+                : "Global\\FlipkartScraperWorkerAppMutex_" + port;
+
             bool createdNew;
-            using (Mutex mutex = new Mutex(true, "Global\\FlipkartScraperWorkerAppMutex_v1", out createdNew))
+            using (Mutex mutex = new Mutex(true, mutexName, out createdNew))
             {
                 if (!createdNew)
                 {
@@ -123,26 +155,33 @@ namespace FlipkartScraperDesktop
 
         public MainForm()
         {
+            _port = ResolvePort();
+            _appUrl = "http://127.0.0.1:" + _port;
+
             InitializeComponent();
             SetupSystemTray();
 
-            // Load saved token if present
+            // Load saved token hint if present (reconciled live with /api/agent/status & /api/auth/me)
             LoadLocalToken();
 
             // Start background engine and connect
             StartBackgroundEngine();
 
-            // Start polling timer
+            // Start status polling timer (cronManager inside engine handles background scheduling)
             _pollTimer = new System.Windows.Forms.Timer();
-            _pollTimer.Interval = 3000;
+            _pollTimer.Interval = 4000;
             _pollTimer.Tick += new EventHandler(OnPollTick);
             _pollTimer.Start();
 
-            // Start scheduler timer (checks every minute)
-            _schedulerTimer = new System.Windows.Forms.Timer();
-            _schedulerTimer.Interval = 30000;
-            _schedulerTimer.Tick += new EventHandler(OnSchedulerTick);
-            _schedulerTimer.Start();
+            // Immediate initial status fetch once engine comes up
+            System.Windows.Forms.Timer bootRefresh = new System.Windows.Forms.Timer();
+            bootRefresh.Interval = 1500;
+            bootRefresh.Tick += new EventHandler(delegate(object s, EventArgs e) {
+                bootRefresh.Stop();
+                bootRefresh.Dispose();
+                RefreshStatus();
+            });
+            bootRefresh.Start();
 
             // Background update check timer (initial check after 6s, then every 2 hours)
             System.Windows.Forms.Timer updateTimer = new System.Windows.Forms.Timer();
@@ -193,16 +232,19 @@ namespace FlipkartScraperDesktop
             _lblDbStatus.Location = new Point(480, 22);
 
             _lblUser = new Label();
-            _lblUser.Text = "User: Not Logged In";
+            _lblUser.Text = "Not Signed In";
             _lblUser.Font = new Font("Segoe UI", 9F, FontStyle.Regular);
             _lblUser.ForeColor = Color.FromArgb(203, 213, 225);
-            _lblUser.AutoSize = true;
-            _lblUser.Location = new Point(740, 22);
+            _lblUser.AutoSize = false;
+            _lblUser.Size = new Size(340, 20);
+            _lblUser.TextAlign = ContentAlignment.MiddleRight;
+            _lblUser.AutoEllipsis = true;
+            _lblUser.Location = new Point(665, 22);
 
             _btnSignOut = new Button();
             _btnSignOut.Text = "Sign In";
-            _btnSignOut.Size = new Size(80, 28);
-            _btnSignOut.Location = new Point(1020, 17);
+            _btnSignOut.Size = new Size(90, 28);
+            _btnSignOut.Location = new Point(1015, 17);
             _btnSignOut.FlatStyle = FlatStyle.Flat;
             _btnSignOut.BackColor = Color.FromArgb(51, 65, 85);
             _btnSignOut.ForeColor = Color.White;
@@ -305,7 +347,7 @@ namespace FlipkartScraperDesktop
 
             _btnStopScraper = CreateButton("⏹ Stop", Color.FromArgb(239, 68, 68), 90);
             _btnStopScraper.Location = new Point(595, 8);
-            _btnStopScraper.Click += new EventHandler(delegate(object s, EventArgs e) { TriggerApi("prices/stop"); });
+            _btnStopScraper.Click += new EventHandler(delegate(object s, EventArgs e) { StopActiveWorkers(); });
 
             _btnSellerLogin = CreateButton("🔑 Seller Login", Color.FromArgb(245, 158, 11), 125);
             _btnSellerLogin.Location = new Point(695, 8);
@@ -501,11 +543,11 @@ namespace FlipkartScraperDesktop
 
             _btnLaunchSellerHub = CreateButton("🔑 Open Flipkart Seller Hub in Chrome", Color.FromArgb(245, 158, 11), 300);
             _btnLaunchSellerHub.Location = new Point(30, 200);
-            _btnLaunchSellerHub.Click += new EventHandler(delegate(object s, EventArgs e) { TriggerApi("seller/login-window"); });
+            _btnLaunchSellerHub.Click += new EventHandler(delegate(object s, EventArgs e) { TriggerApi("sessions/flipkart/login", "{\"mode\":\"manual\"}"); });
 
-            _btnSyncSellerCookies = CreateButton("🔄 Sync Session Cookies Now", Color.FromArgb(51, 65, 85), 240);
+            _btnSyncSellerCookies = CreateButton("🔄 Sync Agent & Config Now", Color.FromArgb(51, 65, 85), 240);
             _btnSyncSellerCookies.Location = new Point(340, 200);
-            _btnSyncSellerCookies.Click += new EventHandler(delegate(object s, EventArgs e) { TriggerApi("seller/sync"); });
+            _btnSyncSellerCookies.Click += new EventHandler(delegate(object s, EventArgs e) { TriggerApi("agent/sync", "{}"); });
 
             pnl.Controls.AddRange(new Control[] {
                 title, desc, _lblSellerStatus, _lblSellerLastLogin, _btnLaunchSellerHub, _btnSyncSellerCookies
@@ -526,84 +568,97 @@ namespace FlipkartScraperDesktop
             title.AutoSize = true;
             title.Location = new Point(30, 20);
 
+            Label lblSrv = new Label();
+            lblSrv.Text = "Web Server URL (shared control plane):";
+            lblSrv.ForeColor = Color.White;
+            lblSrv.Location = new Point(30, 52);
+            lblSrv.AutoSize = true;
+
+            _txtServerUrl = new TextBox();
+            _txtServerUrl.Text = _serverUrl;
+            _txtServerUrl.Size = new Size(650, 25);
+            _txtServerUrl.Location = new Point(30, 74);
+            _txtServerUrl.BackColor = Color.FromArgb(30, 41, 59);
+            _txtServerUrl.ForeColor = Color.White;
+
             Label lblDb = new Label();
-            lblDb.Text = "Hostinger VPS PostgreSQL Connection String:";
+            lblDb.Text = "PostgreSQL Connection String (leave blank if granted by server):";
             lblDb.ForeColor = Color.White;
-            lblDb.Location = new Point(30, 70);
+            lblDb.Location = new Point(30, 110);
             lblDb.AutoSize = true;
 
             _txtDbUrl = new TextBox();
-            _txtDbUrl.Text = "postgresql://user:password@host:port/database";
+            _txtDbUrl.Text = "";
             _txtDbUrl.Size = new Size(650, 25);
-            _txtDbUrl.Location = new Point(30, 95);
+            _txtDbUrl.Location = new Point(30, 132);
             _txtDbUrl.BackColor = Color.FromArgb(30, 41, 59);
             _txtDbUrl.ForeColor = Color.White;
 
             _btnTestDb = CreateButton("Test DB Connection", Color.FromArgb(51, 65, 85), 180);
-            _btnTestDb.Location = new Point(690, 93);
+            _btnTestDb.Location = new Point(690, 130);
             _btnTestDb.Click += new EventHandler(BtnTestDb_Click);
 
             Label lblW = new Label();
             lblW.Text = "Price Scraper Workers (Concurrency):";
             lblW.ForeColor = Color.White;
-            lblW.Location = new Point(30, 140);
+            lblW.Location = new Point(30, 174);
             lblW.AutoSize = true;
 
             _numWorkers = new NumericUpDown();
             _numWorkers.Minimum = 1; _numWorkers.Maximum = 8; _numWorkers.Value = 3;
-            _numWorkers.Location = new Point(270, 138);
+            _numWorkers.Location = new Point(270, 172);
             _numWorkers.BackColor = Color.FromArgb(30, 41, 59);
             _numWorkers.ForeColor = Color.White;
 
             Label lblB = new Label();
             lblB.Text = "Price Batch Size:";
             lblB.ForeColor = Color.White;
-            lblB.Location = new Point(30, 180);
+            lblB.Location = new Point(30, 210);
             lblB.AutoSize = true;
 
             _numBatchSize = new NumericUpDown();
             _numBatchSize.Minimum = 10; _numBatchSize.Maximum = 200; _numBatchSize.Value = 60;
-            _numBatchSize.Location = new Point(270, 178);
+            _numBatchSize.Location = new Point(270, 208);
             _numBatchSize.BackColor = Color.FromArgb(30, 41, 59);
             _numBatchSize.ForeColor = Color.White;
 
             Label lblStg = new Label();
             lblStg.Text = "Local Staging Directory (Auto-Cleaned after DB push):";
             lblStg.ForeColor = Color.White;
-            lblStg.Location = new Point(30, 220);
+            lblStg.Location = new Point(30, 246);
             lblStg.AutoSize = true;
 
             _txtStagingPath = new TextBox();
             _txtStagingPath.Text = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "data", "staging");
             _txtStagingPath.Size = new Size(500, 25);
-            _txtStagingPath.Location = new Point(30, 245);
+            _txtStagingPath.Location = new Point(30, 268);
             _txtStagingPath.ReadOnly = true;
             _txtStagingPath.BackColor = Color.FromArgb(30, 41, 59);
             _txtStagingPath.ForeColor = Color.White;
 
             _btnOpenStagingDir = CreateButton("Open Staging Folder", Color.FromArgb(51, 65, 85), 160);
-            _btnOpenStagingDir.Location = new Point(540, 243);
+            _btnOpenStagingDir.Location = new Point(540, 266);
             _btnOpenStagingDir.Click += new EventHandler(delegate(object s, EventArgs e) {
                 if (!Directory.Exists(_txtStagingPath.Text)) Directory.CreateDirectory(_txtStagingPath.Text);
                 Process.Start("explorer.exe", _txtStagingPath.Text);
             });
 
             _btnSaveSettings = CreateButton("Save Settings", Color.FromArgb(16, 185, 129), 160);
-            _btnSaveSettings.Location = new Point(30, 300);
+            _btnSaveSettings.Location = new Point(30, 316);
             _btnSaveSettings.Click += new EventHandler(BtnSaveSettings_Click);
 
             _btnCheckUpdates = CreateButton("🚀 Check for Updates", Color.FromArgb(14, 165, 233), 180);
-            _btnCheckUpdates.Location = new Point(205, 300);
+            _btnCheckUpdates.Location = new Point(205, 316);
             _btnCheckUpdates.Click += new EventHandler(BtnCheckUpdates_Click);
 
             _lblUpdateStatus = new Label();
-            _lblUpdateStatus.Text = "Version: v1.0.0 | Auto-updates enabled via GitHub Releases (pawanshukla500/scraper-youthnic)";
+            _lblUpdateStatus.Text = "Server: " + _serverUrl + " | Checking worker version...";
             _lblUpdateStatus.ForeColor = Color.FromArgb(148, 163, 184);
-            _lblUpdateStatus.Location = new Point(30, 345);
+            _lblUpdateStatus.Location = new Point(30, 362);
             _lblUpdateStatus.AutoSize = true;
 
             pnl.Controls.AddRange(new Control[] {
-                title, lblDb, _txtDbUrl, _btnTestDb, lblW, _numWorkers, lblB, _numBatchSize,
+                title, lblSrv, _txtServerUrl, lblDb, _txtDbUrl, _btnTestDb, lblW, _numWorkers, lblB, _numBatchSize,
                 lblStg, _txtStagingPath, _btnOpenStagingDir, _btnSaveSettings, _btnCheckUpdates, _lblUpdateStatus
             });
             _tabSettings.Controls.Add(pnl);
@@ -680,7 +735,7 @@ namespace FlipkartScraperDesktop
                 return;
             }
 
-            AppendLog("INFO", "Starting Flipkart Scraper Worker engine on port " + DefaultPort + "...", Color.Cyan);
+            AppendLog("INFO", "Starting Flipkart Scraper Worker engine on port " + _port + "...", Color.Cyan);
 
             try
             {
@@ -699,9 +754,7 @@ namespace FlipkartScraperDesktop
                 {
                     psi.EnvironmentVariables["DATABASE_URL"] = envDbUrl;
                 }
-                psi.EnvironmentVariables["DESKTOP_PORT"] = DefaultPort.ToString();
-                psi.EnvironmentVariables["FLIPKART_EMAIL"] = "seller@local";
-                psi.EnvironmentVariables["FLIPKART_PASSWORD"] = "local";
+                psi.EnvironmentVariables["DESKTOP_PORT"] = _port.ToString();
 
                 _engineProcess = new Process();
                 _engineProcess.StartInfo = psi;
@@ -712,7 +765,7 @@ namespace FlipkartScraperDesktop
                 _engineProcess.BeginOutputReadLine();
                 _engineProcess.BeginErrorReadLine();
 
-                _lblEngineStatus.Text = "● Engine: Active (Port " + DefaultPort + ")";
+                _lblEngineStatus.Text = "● Engine: Active (Port " + _port + ")";
                 _lblEngineStatus.ForeColor = Color.FromArgb(16, 185, 129);
             }
             catch (Exception ex)
@@ -788,26 +841,58 @@ namespace FlipkartScraperDesktop
         // HTTP API & Polling
         // =========================================================================
 
+        private static Dictionary<string, object> SafeParseJson(string raw)
+        {
+            if (string.IsNullOrEmpty(raw)) return new Dictionary<string, object>();
+            try
+            {
+                JavaScriptSerializer js = new JavaScriptSerializer();
+                Dictionary<string, object> parsed = js.Deserialize<Dictionary<string, object>>(raw);
+                return parsed != null ? parsed : new Dictionary<string, object>();
+            }
+            catch
+            {
+                return new Dictionary<string, object>();
+            }
+        }
+
+        private static Dictionary<string, object> SafeDict(Dictionary<string, object> parent, string key)
+        {
+            if (parent == null || !parent.ContainsKey(key) || parent[key] == null) return null;
+            return parent[key] as Dictionary<string, object>;
+        }
+
+        private static string SafeStr(Dictionary<string, object> parent, string key, string fallback)
+        {
+            if (parent == null || !parent.ContainsKey(key) || parent[key] == null) return fallback;
+            return Convert.ToString(parent[key]);
+        }
+
+        private static int SafeInt(Dictionary<string, object> parent, string key, int fallback)
+        {
+            if (parent == null || !parent.ContainsKey(key) || parent[key] == null) return fallback;
+            try { return Convert.ToInt32(parent[key]); } catch { return fallback; }
+        }
+
+        private static bool SafeBool(Dictionary<string, object> parent, string key, bool fallback)
+        {
+            if (parent == null || !parent.ContainsKey(key) || parent[key] == null) return fallback;
+            try { return Convert.ToBoolean(parent[key]); } catch { return fallback; }
+        }
+
+        private static string ExtractJsonError(string rawBody, string fallback)
+        {
+            Dictionary<string, object> parsed = SafeParseJson(rawBody);
+            string msg = SafeStr(parsed, "error", "");
+            if (!string.IsNullOrEmpty(msg)) return msg;
+            string code = SafeStr(parsed, "code", "");
+            if (!string.IsNullOrEmpty(code)) return code;
+            return fallback;
+        }
+
         private void OnPollTick(object sender, EventArgs e)
         {
             RefreshStatus();
-        }
-
-        private void OnSchedulerTick(object sender, EventArgs e)
-        {
-            if (!_chkSchedulerEnabled.Checked) return;
-
-            string nowStr = DateTime.Now.ToString("HH:mm");
-            if (nowStr == _txtOfferTime.Text.Trim())
-            {
-                AppendLog("SCHEDULER", "Automated daily trigger: Starting Flipkart Offer Scrape...", Color.FromArgb(14, 165, 233));
-                TriggerApi("offers/start");
-            }
-            if (nowStr == _txtPriceTime.Text.Trim())
-            {
-                AppendLog("SCHEDULER", "Automated daily trigger: Starting Flipkart Selling Price Scrape...", Color.FromArgb(16, 185, 129));
-                TriggerApi("prices/start");
-            }
         }
 
         private void RefreshStatus()
@@ -816,11 +901,21 @@ namespace FlipkartScraperDesktop
             {
                 try
                 {
-                    string json = HttpGet(_appUrl + "/api/status");
-                    JavaScriptSerializer js = new JavaScriptSerializer();
-                    Dictionary<string, object> dict = js.Deserialize<Dictionary<string, object>>(json);
+                    Dictionary<string, object> statusDict = SafeParseJson(HttpGet(_appUrl + "/api/status"));
+                    Dictionary<string, object> statsDict = new Dictionary<string, object>();
+                    Dictionary<string, object> agentDict = new Dictionary<string, object>();
+                    Dictionary<string, object> configDict = new Dictionary<string, object>();
+                    try { statsDict = SafeParseJson(HttpGet(_appUrl + "/api/stats")); } catch { }
+                    try { agentDict = SafeParseJson(HttpGet(_appUrl + "/api/agent/status")); } catch { }
+                    try { configDict = SafeParseJson(HttpGet(_appUrl + "/api/config")); } catch { }
 
-                    this.BeginInvoke(new Action<Dictionary<string, object>>(UpdateDashboardUi), dict);
+                    Dictionary<string, object> bundle = new Dictionary<string, object>();
+                    bundle.Add("status", statusDict);
+                    bundle.Add("stats", statsDict);
+                    bundle.Add("agentRoot", agentDict);
+                    bundle.Add("config", configDict);
+
+                    this.BeginInvoke(new Action<Dictionary<string, object>>(UpdateDashboardUi), bundle);
                 }
                 catch
                 {
@@ -833,55 +928,159 @@ namespace FlipkartScraperDesktop
             });
         }
 
-        private void UpdateDashboardUi(Dictionary<string, object> data)
+        private void UpdateDashboardUi(Dictionary<string, object> bundle)
         {
             try
             {
-                // DB Status
-                if (data.ContainsKey("db"))
+                Dictionary<string, object> statusData = SafeDict(bundle, "status");
+                Dictionary<string, object> statsData = SafeDict(bundle, "stats");
+                Dictionary<string, object> agentRoot = SafeDict(bundle, "agentRoot");
+                Dictionary<string, object> configData = SafeDict(bundle, "config");
+
+                // 1. DB Status
+                Dictionary<string, object> db = SafeDict(statusData, "db");
+                if (db != null)
                 {
-                    Dictionary<string, object> db = (Dictionary<string, object>)data["db"];
-                    bool ok = Convert.ToBoolean(db["ok"]);
-                    int lat = Convert.ToInt32(db["latencyMs"]);
+                    bool ok = SafeBool(db, "ok", false);
+                    int lat = SafeInt(db, "latencyMs", 0);
                     _lblDbStatus.Text = ok ? string.Format("● PostgreSQL: Online ({0}ms)", lat) : "● PostgreSQL: Error";
                     _lblDbStatus.ForeColor = ok ? Color.FromArgb(16, 185, 129) : Color.Red;
                     _valDbHealth.Text = ok ? string.Format("{0}ms", lat) : "Offline";
+                    _valDbHealth.ForeColor = ok ? Color.FromArgb(16, 185, 129) : Color.Red;
                 }
 
-                // Counts
-                if (data.ContainsKey("counts"))
+                // 2. KPI Counts from /api/stats
+                if (statsData != null)
                 {
-                    Dictionary<string, object> c = (Dictionary<string, object>)data["counts"];
-                    if (c.ContainsKey("uniqueListings")) _valCatalog.Text = Convert.ToInt32(c["uniqueListings"]).ToString("N0");
-                    if (c.ContainsKey("offers")) _valOffers.Text = Convert.ToInt32(c["offers"]).ToString("N0");
-                    if (c.ContainsKey("pricesToday")) _valPricesToday.Text = Convert.ToInt32(c["pricesToday"]).ToString("N0");
-                    if (c.ContainsKey("totalRecalls")) _valRecalls.Text = Convert.ToInt32(c["totalRecalls"]).ToString("N0");
+                    _valCatalog.Text = SafeInt(statsData, "totalUniqueListings", 0).ToString("N0");
+                    _valOffers.Text = SafeInt(statsData, "totalOffers", 0).ToString("N0");
+                    _valPricesToday.Text = SafeInt(statsData, "todayPrices", 0).ToString("N0");
+                    _valRecalls.Text = SafeInt(statsData, "totalRecalls", 0).ToString("N0");
                 }
 
-                // Staging Queue
-                if (data.ContainsKey("staging"))
+                // 3. Staging Queue
+                Dictionary<string, object> stg = SafeDict(statusData, "staging");
+                if (stg != null)
                 {
-                    Dictionary<string, object> stg = (Dictionary<string, object>)data["staging"];
-                    int total = Convert.ToInt32(stg["totalPending"]);
+                    int total = SafeInt(stg, "totalPending", 0);
                     _valStaging.Text = total == 0 ? "Clean (0)" : string.Format("{0} pending", total);
                     _valStaging.ForeColor = total == 0 ? Color.FromArgb(52, 211, 153) : Color.FromArgb(245, 158, 11);
                 }
 
-                // Worker state
-                if (data.ContainsKey("workers"))
+                // 4. Seller Login indicator on Seller tab
+                Dictionary<string, object> seller = SafeDict(statusData, "sellerLogin");
+                if (seller != null && _lblSellerStatus != null)
                 {
-                    Dictionary<string, object> w = (Dictionary<string, object>)data["workers"];
-                    Dictionary<string, object> pw = (Dictionary<string, object>)w["price"];
-                    bool isRunning = Convert.ToBoolean(pw["isRunning"]);
-                    if (isRunning)
+                    bool loggedIn = SafeBool(seller, "loggedIn", false);
+                    string reason = SafeStr(seller, "reason", "");
+                    _lblSellerStatus.Text = loggedIn ? "Session Status: Validated Active" : "Session Status: Sign-in Needed (" + reason + ")";
+                    _lblSellerStatus.ForeColor = loggedIn ? Color.FromArgb(16, 185, 129) : Color.FromArgb(245, 158, 11);
+                }
+
+                // 5. Running Workers
+                List<string> active = new List<string>();
+                if (SafeBool(statusData, "offerRunning", false)) active.Add("Offers");
+                if (SafeBool(statusData, "priceRunning", false)) active.Add("Selling Prices");
+                if (SafeBool(statusData, "recallRunning", false)) active.Add("FBF Recalls");
+                if (SafeBool(statusData, "activeListingsRunning", false)) active.Add("Active Listings");
+                if (SafeBool(statusData, "amazonRunning", false)) active.Add("Amazon ASIN");
+                if (SafeBool(statusData, "myntraRunning", false)) active.Add("Myntra");
+                if (SafeBool(statusData, "reviewsRunning", false)) active.Add("Reviews");
+                if (SafeBool(statusData, "pipelineRunning", false)) active.Add("Pipeline");
+
+                if (active.Count > 0)
+                {
+                    _progressBar.Style = ProgressBarStyle.Marquee;
+                    _lblProgress.Text = "Active workers: " + string.Join(", ", active.ToArray()) + " — syncing directly with shared PostgreSQL.";
+                }
+                else
+                {
+                    _progressBar.Style = ProgressBarStyle.Continuous;
+                    _lblProgress.Text = "Worker Status: Idle (Listening for web dashboard requests & scheduled triggers)";
+                }
+
+                // 6. Agent & Auth Synchronization
+                Dictionary<string, object> agent = SafeDict(agentRoot, "agent");
+                Dictionary<string, object> statusUser = SafeDict(statusData, "user");
+                Dictionary<string, object> agentUser = SafeDict(agent, "user");
+                string resolvedVersion = SafeStr(agent, "appVersion", SafeStr(statusData, "version", _appVersion));
+                if (!string.IsNullOrEmpty(resolvedVersion)) _appVersion = resolvedVersion;
+
+                if (agent != null)
+                {
+                    string srvUrl = SafeStr(agent, "serverUrl", "");
+                    if (!string.IsNullOrEmpty(srvUrl)) _serverUrl = srvUrl;
+                    string stateStr = SafeStr(agent, "state", "signed-out");
+                    string lastErr = SafeStr(agent, "lastError", "");
+
+                    string email = agentUser != null ? SafeStr(agentUser, "email", "") : "";
+                    if (string.IsNullOrEmpty(email) && statusUser != null) email = SafeStr(statusUser, "email", "");
+
+                    bool signedInNow = stateStr != "signed-out" && (!string.IsNullOrEmpty(email) || statusUser != null);
+                    _isSignedIn = signedInNow;
+                    if (signedInNow)
                     {
-                        _progressBar.Style = ProgressBarStyle.Marquee;
-                        _lblProgress.Text = "Price scraping in progress... Pushing data directly to PostgreSQL in real time.";
+                        _userEmail = !string.IsNullOrEmpty(email) ? email : "Signed In";
+                        _lblUser.Text = "👤 " + _userEmail + " [" + stateStr + "]";
+                        _lblUser.ForeColor = stateStr == "connected" ? Color.FromArgb(52, 211, 153) : Color.FromArgb(251, 191, 36);
+                        _btnSignOut.Text = "Sign Out";
                     }
                     else
                     {
-                        _progressBar.Style = ProgressBarStyle.Continuous;
+                        _lblUser.Text = "🔒 Not Signed In";
+                        _lblUser.ForeColor = Color.FromArgb(248, 113, 113);
+                        _btnSignOut.Text = "Sign In";
                     }
+
+                    if (_lblUpdateStatus != null)
+                    {
+                        string verLabel = string.IsNullOrEmpty(_appVersion) ? "dev" : "v" + _appVersion;
+                        string errSuffix = !string.IsNullOrEmpty(lastErr) ? " | Note: " + lastErr : "";
+                        _lblUpdateStatus.Text = "Version: " + verLabel + " | Server: " + _serverUrl + " (" + stateStr + ")" + errSuffix;
+                    }
+                }
+                else if (statusUser != null)
+                {
+                    _isSignedIn = true;
+                    _userEmail = SafeStr(statusUser, "email", "Signed In");
+                    _lblUser.Text = "👤 " + _userEmail;
+                    _btnSignOut.Text = "Sign Out";
+                }
+
+                // 7. Initial sync of Scheduler & Settings inputs when not actively focused
+                Dictionary<string, object> sched = SafeDict(agentRoot, "scheduler");
+                if (sched == null) sched = SafeDict(statusData, "scheduler");
+                if (sched != null && !_uiConfigSynced)
+                {
+                    if (_chkSchedulerEnabled != null) _chkSchedulerEnabled.Checked = SafeBool(sched, "enabled", true);
+                    if (_txtOfferTime != null) _txtOfferTime.Text = SafeStr(sched, "offerTime", "09:00");
+                    if (_txtPriceTime != null) _txtPriceTime.Text = SafeStr(sched, "priceTime", "11:00");
+                    if (_lblNextSchedule != null)
+                    {
+                        _lblNextSchedule.Text = string.Format("Configured Schedule: Offers @ {0} | Prices @ {1}",
+                            SafeStr(sched, "offerTime", "09:00"),
+                            SafeStr(sched, "priceTime", "11:00"));
+                    }
+                }
+
+                if (configData != null && !_uiConfigSynced)
+                {
+                    if (_txtServerUrl != null && !_txtServerUrl.Focused)
+                    {
+                        string cfgSrv = SafeStr(configData, "serverUrl", _serverUrl);
+                        if (!string.IsNullOrEmpty(cfgSrv)) _txtServerUrl.Text = cfgSrv;
+                    }
+                    if (_numWorkers != null)
+                    {
+                        int pw = SafeInt(configData, "priceWorkers", 3);
+                        if (pw >= _numWorkers.Minimum && pw <= _numWorkers.Maximum) _numWorkers.Value = pw;
+                    }
+                    if (_numBatchSize != null)
+                    {
+                        int pb = SafeInt(configData, "priceBatchSize", 60);
+                        if (pb >= _numBatchSize.Minimum && pb <= _numBatchSize.Maximum) _numBatchSize.Value = pb;
+                    }
+                    _uiConfigSynced = true;
                 }
             }
             catch { }
@@ -889,18 +1088,71 @@ namespace FlipkartScraperDesktop
 
         private void TriggerApi(string endpoint)
         {
+            TriggerApi(endpoint, "{}");
+        }
+
+        private void TriggerApi(string endpoint, string jsonBody)
+        {
             ThreadPool.QueueUserWorkItem(delegate(object state)
             {
                 try
                 {
                     string url = _appUrl + "/api/" + endpoint;
-                    string res = HttpPost(url, "{}");
-                    AppendLog("ACTION", "Triggered " + endpoint + " successfully.", Color.FromArgb(56, 189, 248));
+                    string res = HttpPost(url, string.IsNullOrEmpty(jsonBody) ? "{}" : jsonBody);
+                    Dictionary<string, object> parsed = SafeParseJson(res);
+                    string msg = SafeStr(parsed, "message", "Triggered " + endpoint + " successfully.");
+                    AppendLog("ACTION", msg, Color.FromArgb(56, 189, 248));
+                    RefreshStatus();
+                }
+                catch (HttpStatusException hex)
+                {
+                    if (hex.StatusCode == 401)
+                    {
+                        AppendLog("AUTH", "Sign in required before running " + endpoint + ".", Color.FromArgb(251, 191, 36));
+                        this.BeginInvoke(new Action(delegate() { ShowLoginDialog(); }));
+                    }
+                    else
+                    {
+                        string errMsg = ExtractJsonError(hex.ResponseBody, hex.Message);
+                        AppendLog("WARNING", endpoint + " rejected (HTTP " + hex.StatusCode + "): " + errMsg, Color.FromArgb(248, 113, 113));
+                    }
                 }
                 catch (Exception ex)
                 {
-                    AppendLog("WARNING", "Action failed: " + ex.Message, Color.FromArgb(251, 191, 36));
+                    AppendLog("WARNING", "Action failed (" + endpoint + "): " + ex.Message, Color.FromArgb(251, 191, 36));
                 }
+            });
+        }
+
+        private void StopActiveWorkers()
+        {
+            string[] endpoints = new string[] {
+                "prices/stop", "offers/stop", "recalls/stop",
+                "active-listings/stop", "amazon/stop", "myntra/stop", "reviews/stop"
+            };
+            ThreadPool.QueueUserWorkItem(delegate(object state)
+            {
+                int stopped = 0;
+                foreach (string ep in endpoints)
+                {
+                    try
+                    {
+                        HttpPost(_appUrl + "/api/" + ep, "{}");
+                        stopped++;
+                    }
+                    catch (HttpStatusException hex)
+                    {
+                        if (hex.StatusCode == 401)
+                        {
+                            AppendLog("AUTH", "Sign in required before stopping workers.", Color.FromArgb(251, 191, 36));
+                            this.BeginInvoke(new Action(delegate() { ShowLoginDialog(); }));
+                            return;
+                        }
+                    }
+                    catch { }
+                }
+                AppendLog("ACTION", "Sent stop signal to active workers (" + stopped + " endpoints acknowledged).", Color.FromArgb(251, 191, 36));
+                RefreshStatus();
             });
         }
 
@@ -922,12 +1174,15 @@ namespace FlipkartScraperDesktop
             }
             catch (WebException wex)
             {
-                if (wex.Response != null)
+                HttpWebResponse errResp = wex.Response as HttpWebResponse;
+                if (errResp != null)
                 {
-                    using (StreamReader errReader = new StreamReader(wex.Response.GetResponseStream(), Encoding.UTF8))
+                    string errBody = "";
+                    using (StreamReader errReader = new StreamReader(errResp.GetResponseStream(), Encoding.UTF8))
                     {
-                        return errReader.ReadToEnd();
+                        errBody = errReader.ReadToEnd();
                     }
+                    throw new HttpStatusException((int)errResp.StatusCode, errBody, "HTTP " + (int)errResp.StatusCode);
                 }
                 throw;
             }
@@ -938,7 +1193,7 @@ namespace FlipkartScraperDesktop
             HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
             req.Method = "POST";
             req.ContentType = "application/json";
-            req.Timeout = 10000;
+            req.Timeout = 15000;
             if (!string.IsNullOrEmpty(_authToken))
             {
                 req.Headers["Authorization"] = "Bearer " + _authToken;
@@ -959,12 +1214,15 @@ namespace FlipkartScraperDesktop
             }
             catch (WebException wex)
             {
-                if (wex.Response != null)
+                HttpWebResponse errResp = wex.Response as HttpWebResponse;
+                if (errResp != null)
                 {
-                    using (StreamReader errReader = new StreamReader(wex.Response.GetResponseStream(), Encoding.UTF8))
+                    string errBody = "";
+                    using (StreamReader errReader = new StreamReader(errResp.GetResponseStream(), Encoding.UTF8))
                     {
-                        return errReader.ReadToEnd();
+                        errBody = errReader.ReadToEnd();
                     }
+                    throw new HttpStatusException((int)errResp.StatusCode, errBody, "HTTP " + (int)errResp.StatusCode);
                 }
                 throw;
             }
@@ -982,12 +1240,15 @@ namespace FlipkartScraperDesktop
                 try
                 {
                     string raw = File.ReadAllText(tokenPath, Encoding.UTF8);
-                    JavaScriptSerializer js = new JavaScriptSerializer();
-                    Dictionary<string, object> data = js.Deserialize<Dictionary<string, object>>(raw);
-                    if (data.ContainsKey("token"))
+                    Dictionary<string, object> data = SafeParseJson(raw);
+                    string token = SafeStr(data, "token", "");
+                    Dictionary<string, object> userObj = SafeDict(data, "user");
+                    string email = userObj != null ? SafeStr(userObj, "email", "") : SafeStr(data, "email", "");
+                    if (!string.IsNullOrEmpty(token))
                     {
-                        _authToken = data["token"].ToString();
-                        _userEmail = data.ContainsKey("email") ? data["email"].ToString() : "Authorized User";
+                        _authToken = token;
+                        _isSignedIn = true;
+                        _userEmail = !string.IsNullOrEmpty(email) ? email : "Signed In";
                         _lblUser.Text = "👤 " + _userEmail;
                         _btnSignOut.Text = "Sign Out";
                     }
@@ -998,16 +1259,25 @@ namespace FlipkartScraperDesktop
 
         private void BtnSignOut_Click(object sender, EventArgs e)
         {
-            if (!string.IsNullOrEmpty(_authToken))
+            if (_isSignedIn || !string.IsNullOrEmpty(_authToken))
             {
-                // Sign out
-                _authToken = "";
-                _userEmail = "";
-                string tokenPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "data", "auth-token.json");
-                if (File.Exists(tokenPath)) File.Delete(tokenPath);
-                _lblUser.Text = "User: Not Logged In";
-                _btnSignOut.Text = "Sign In";
-                AppendLog("AUTH", "Signed out successfully.", Color.Yellow);
+                ThreadPool.QueueUserWorkItem(delegate(object state)
+                {
+                    try { HttpPost(_appUrl + "/api/auth/logout", "{}"); } catch { }
+                    this.BeginInvoke(new Action(delegate()
+                    {
+                        _authToken = "";
+                        _userEmail = "";
+                        _isSignedIn = false;
+                        string tokenPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "data", "auth-token.json");
+                        try { if (File.Exists(tokenPath)) File.Delete(tokenPath); } catch { }
+                        _lblUser.Text = "🔒 Not Signed In";
+                        _lblUser.ForeColor = Color.FromArgb(248, 113, 113);
+                        _btnSignOut.Text = "Sign In";
+                        AppendLog("AUTH", "Signed out successfully.", Color.Yellow);
+                        RefreshStatus();
+                    }));
+                });
             }
             else
             {
@@ -1019,7 +1289,7 @@ namespace FlipkartScraperDesktop
         {
             Form dlg = new Form();
             dlg.Text = "Sign In with Web Dashboard Credentials";
-            dlg.Size = new Size(420, 260);
+            dlg.Size = new Size(440, 290);
             dlg.StartPosition = FormStartPosition.CenterParent;
             dlg.FormBorderStyle = FormBorderStyle.FixedDialog;
             dlg.MaximizeBox = false;
@@ -1027,45 +1297,95 @@ namespace FlipkartScraperDesktop
             dlg.BackColor = Color.FromArgb(15, 23, 42);
             dlg.ForeColor = Color.White;
 
-            Label lblE = new Label() { Text = "Dashboard Email / Username:", Location = new Point(25, 20), AutoSize = true, ForeColor = Color.White };
-            TextBox txtE = new TextBox() { Location = new Point(25, 45), Width = 350, BackColor = Color.FromArgb(30, 41, 59), ForeColor = Color.White, Text = "returnorders@vbexports.co.in" };
+            Label lblSrvInfo = new Label() { Text = "Server: " + _serverUrl, Location = new Point(25, 14), AutoSize = true, ForeColor = Color.FromArgb(56, 189, 248) };
 
-            Label lblP = new Label() { Text = "Password:", Location = new Point(25, 85), AutoSize = true, ForeColor = Color.White };
-            TextBox txtP = new TextBox() { Location = new Point(25, 110), Width = 350, PasswordChar = '●', BackColor = Color.FromArgb(30, 41, 59), ForeColor = Color.White, Text = "" };
+            Label lblE = new Label() { Text = "Dashboard Email:", Location = new Point(25, 42), AutoSize = true, ForeColor = Color.White };
+            TextBox txtE = new TextBox() { Location = new Point(25, 64), Width = 370, BackColor = Color.FromArgb(30, 41, 59), ForeColor = Color.White, Text = _userEmail };
 
-            Button btnSubmit = new Button() { Text = "Authenticate & Remember (90 Days)", Location = new Point(25, 160), Width = 350, Height = 36, FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(16, 185, 129), ForeColor = Color.White };
+            Label lblP = new Label() { Text = "Password:", Location = new Point(25, 102), AutoSize = true, ForeColor = Color.White };
+            TextBox txtP = new TextBox() { Location = new Point(25, 124), Width = 370, PasswordChar = '●', BackColor = Color.FromArgb(30, 41, 59), ForeColor = Color.White, Text = "" };
+
+            Button btnSubmit = new Button() { Text = "Sign In", Location = new Point(25, 174), Width = 370, Height = 38, FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(16, 185, 129), ForeColor = Color.White };
+            dlg.AcceptButton = btnSubmit;
 
             btnSubmit.Click += new EventHandler(delegate(object s, EventArgs e)
             {
-                try
+                string emailVal = txtE.Text.Trim();
+                string passVal = txtP.Text;
+                if (string.IsNullOrEmpty(emailVal) || string.IsNullOrEmpty(passVal))
                 {
-                    string body = string.Format("{{\"email\":\"{0}\",\"password\":\"{1}\"}}", txtE.Text.Trim(), txtP.Text);
-                    string res = HttpPost(_appUrl + "/api/auth/login", body);
-
-                    JavaScriptSerializer js = new JavaScriptSerializer();
-                    Dictionary<string, object> dict = js.Deserialize<Dictionary<string, object>>(res);
-
-                    if (dict.ContainsKey("token"))
-                    {
-                        _authToken = dict["token"].ToString();
-                        _userEmail = txtE.Text.Trim();
-                        _lblUser.Text = "👤 " + _userEmail;
-                        _btnSignOut.Text = "Sign Out";
-                        AppendLog("AUTH", "Successfully authenticated as " + _userEmail + " (Token saved for 90 days)", Color.FromArgb(16, 185, 129));
-                        dlg.Close();
-                    }
-                    else
-                    {
-                        MessageBox.Show("Authentication failed. Please verify credentials.", "Login Failed", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                    }
+                    MessageBox.Show("Please enter both your web dashboard email and password.", "Missing Credentials", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
                 }
-                catch (Exception ex)
+
+                btnSubmit.Enabled = false;
+                btnSubmit.Text = "Signing in...";
+
+                ThreadPool.QueueUserWorkItem(delegate(object state)
                 {
-                    MessageBox.Show("Login error: " + ex.Message, "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
-                }
+                    try
+                    {
+                        Dictionary<string, object> payload = new Dictionary<string, object>();
+                        payload.Add("email", emailVal);
+                        payload.Add("password", passVal);
+                        JavaScriptSerializer js = new JavaScriptSerializer();
+                        string res = HttpPost(_appUrl + "/api/auth/login", js.Serialize(payload));
+                        Dictionary<string, object> dict = SafeParseJson(res);
+                        bool ok = SafeBool(dict, "success", false);
+                        if (ok || dict.ContainsKey("token"))
+                        {
+                            Dictionary<string, object> userDict = SafeDict(dict, "user");
+                            string signedEmail = userDict != null ? SafeStr(userDict, "email", emailVal) : emailVal;
+                            string token = SafeStr(dict, "token", "");
+                            this.BeginInvoke(new Action(delegate()
+                            {
+                                _authToken = token;
+                                _userEmail = signedEmail;
+                                _isSignedIn = true;
+                                _lblUser.Text = "👤 " + _userEmail;
+                                _lblUser.ForeColor = Color.FromArgb(52, 211, 153);
+                                _btnSignOut.Text = "Sign Out";
+                                AppendLog("AUTH", "Successfully signed in as " + _userEmail + " via " + _serverUrl, Color.FromArgb(16, 185, 129));
+                                RefreshStatus();
+                                dlg.Close();
+                            }));
+                        }
+                        else
+                        {
+                            string errMsg = SafeStr(dict, "error", "Authentication failed. Please verify credentials.");
+                            this.BeginInvoke(new Action(delegate()
+                            {
+                                btnSubmit.Enabled = true;
+                                btnSubmit.Text = "Sign In";
+                                MessageBox.Show(errMsg, "Login Failed", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                            }));
+                        }
+                    }
+                    catch (HttpStatusException hex)
+                    {
+                        string errMsg = ExtractJsonError(hex.ResponseBody, "Authentication failed (HTTP " + hex.StatusCode + ").");
+                        this.BeginInvoke(new Action(delegate()
+                        {
+                            btnSubmit.Enabled = true;
+                            btnSubmit.Text = "Sign In";
+                            AppendLog("AUTH", "Sign-in failed (HTTP " + hex.StatusCode + "): " + errMsg, Color.FromArgb(248, 113, 113));
+                            MessageBox.Show(errMsg, "Login Failed", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        }));
+                    }
+                    catch (Exception ex)
+                    {
+                        this.BeginInvoke(new Action(delegate()
+                        {
+                            btnSubmit.Enabled = true;
+                            btnSubmit.Text = "Sign In";
+                            AppendLog("AUTH", "Sign-in error: " + ex.Message, Color.FromArgb(248, 113, 113));
+                            MessageBox.Show("Login error: " + ex.Message, "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                        }));
+                    }
+                });
             });
 
-            dlg.Controls.AddRange(new Control[] { lblE, txtE, lblP, txtP, btnSubmit });
+            dlg.Controls.AddRange(new Control[] { lblSrvInfo, lblE, txtE, lblP, txtP, btnSubmit });
             dlg.ShowDialog(this);
         }
 
@@ -1075,22 +1395,141 @@ namespace FlipkartScraperDesktop
 
         private void BtnSaveSchedule_Click(object sender, EventArgs e)
         {
-            AppendLog("CONFIG", string.Format("Saved daily schedule: Offers @ {0}, Prices @ {1}", _txtOfferTime.Text, _txtPriceTime.Text), Color.Cyan);
-            _lblNextSchedule.Text = string.Format("Next Scheduled Event: Offers @ {0} IST | Prices @ {1} IST", _txtOfferTime.Text, _txtPriceTime.Text);
-            MessageBox.Show("Schedule updated successfully!", "Saved", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            Dictionary<string, object> payload = new Dictionary<string, object>();
+            payload.Add("enabled", _chkSchedulerEnabled.Checked);
+            payload.Add("offerTime", _txtOfferTime.Text.Trim());
+            payload.Add("priceTime", _txtPriceTime.Text.Trim());
+            JavaScriptSerializer js = new JavaScriptSerializer();
+            string body = js.Serialize(payload);
+
+            ThreadPool.QueueUserWorkItem(delegate(object state)
+            {
+                try
+                {
+                    HttpPost(_appUrl + "/api/scheduler", body);
+                    this.BeginInvoke(new Action(delegate()
+                    {
+                        _lblNextSchedule.Text = string.Format("Configured Schedule: Offers @ {0} | Prices @ {1}", _txtOfferTime.Text.Trim(), _txtPriceTime.Text.Trim());
+                        AppendLog("CONFIG", string.Format("Saved daily schedule: Offers @ {0}, Prices @ {1}", _txtOfferTime.Text.Trim(), _txtPriceTime.Text.Trim()), Color.Cyan);
+                        RefreshStatus();
+                        MessageBox.Show("Schedule updated successfully!", "Saved", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    }));
+                }
+                catch (HttpStatusException hex)
+                {
+                    string errMsg = ExtractJsonError(hex.ResponseBody, hex.Message);
+                    this.BeginInvoke(new Action(delegate()
+                    {
+                        if (hex.StatusCode == 401) ShowLoginDialog();
+                        else MessageBox.Show("Could not save schedule: " + errMsg, "Schedule Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    }));
+                }
+                catch (Exception ex)
+                {
+                    this.BeginInvoke(new Action(delegate()
+                    {
+                        MessageBox.Show("Could not save schedule: " + ex.Message, "Schedule Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    }));
+                }
+            });
         }
 
         private void BtnSaveSettings_Click(object sender, EventArgs e)
         {
-            AppendLog("CONFIG", "Settings updated. Concurrency: " + _numWorkers.Value + ", Batch size: " + _numBatchSize.Value, Color.Cyan);
-            MessageBox.Show("Configuration saved successfully!", "Saved", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            Dictionary<string, object> payload = new Dictionary<string, object>();
+            if (_txtServerUrl != null && !string.IsNullOrEmpty(_txtServerUrl.Text.Trim()))
+            {
+                payload.Add("serverUrl", _txtServerUrl.Text.Trim());
+            }
+            string dbVal = _txtDbUrl != null ? _txtDbUrl.Text.Trim() : "";
+            if (!string.IsNullOrEmpty(dbVal) && dbVal.IndexOf("user:password@host", StringComparison.OrdinalIgnoreCase) < 0)
+            {
+                payload.Add("databaseUrl", dbVal);
+            }
+            payload.Add("priceWorkers", (int)_numWorkers.Value);
+            payload.Add("priceBatchSize", (int)_numBatchSize.Value);
+
+            JavaScriptSerializer js = new JavaScriptSerializer();
+            string body = js.Serialize(payload);
+
+            ThreadPool.QueueUserWorkItem(delegate(object state)
+            {
+                try
+                {
+                    HttpPost(_appUrl + "/api/config", body);
+                    this.BeginInvoke(new Action(delegate()
+                    {
+                        _uiConfigSynced = false;
+                        AppendLog("CONFIG", "Settings saved to engine (Workers: " + _numWorkers.Value + ", Batch size: " + _numBatchSize.Value + ")", Color.Cyan);
+                        RefreshStatus();
+                        MessageBox.Show("Configuration saved successfully!", "Saved", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    }));
+                }
+                catch (HttpStatusException hex)
+                {
+                    string errMsg = ExtractJsonError(hex.ResponseBody, hex.Message);
+                    this.BeginInvoke(new Action(delegate()
+                    {
+                        if (hex.StatusCode == 401) ShowLoginDialog();
+                        else MessageBox.Show("Could not save configuration: " + errMsg, "Configuration Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    }));
+                }
+                catch (Exception ex)
+                {
+                    this.BeginInvoke(new Action(delegate()
+                    {
+                        MessageBox.Show("Could not save configuration: " + ex.Message, "Configuration Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    }));
+                }
+            });
         }
 
         private void BtnTestDb_Click(object sender, EventArgs e)
         {
-            AppendLog("DB", "Testing connection to " + _txtDbUrl.Text + "...", Color.Yellow);
-            RefreshStatus();
-            MessageBox.Show("PostgreSQL connection verified online!", "Database OK", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            string dbVal = _txtDbUrl != null ? _txtDbUrl.Text.Trim() : "";
+            if (dbVal.IndexOf("user:password@host", StringComparison.OrdinalIgnoreCase) >= 0) dbVal = "";
+
+            Dictionary<string, object> payload = new Dictionary<string, object>();
+            if (!string.IsNullOrEmpty(dbVal)) payload.Add("databaseUrl", dbVal);
+            JavaScriptSerializer js = new JavaScriptSerializer();
+            string body = js.Serialize(payload);
+
+            AppendLog("DB", "Testing PostgreSQL connection...", Color.Yellow);
+            ThreadPool.QueueUserWorkItem(delegate(object state)
+            {
+                try
+                {
+                    string res = HttpPost(_appUrl + "/api/db/test", body);
+                    Dictionary<string, object> parsed = SafeParseJson(res);
+                    bool ok = SafeBool(parsed, "ok", false);
+                    int lat = SafeInt(parsed, "latencyMs", 0);
+                    string err = SafeStr(parsed, "error", "Connection failed");
+                    string hint = SafeStr(parsed, "hint", "");
+                    this.BeginInvoke(new Action(delegate()
+                    {
+                        RefreshStatus();
+                        if (ok)
+                        {
+                            AppendLog("DB", string.Format("PostgreSQL connection verified ({0}ms).", lat), Color.FromArgb(52, 211, 153));
+                            MessageBox.Show(string.Format("PostgreSQL connection verified online ({0}ms)!", lat), "Database OK", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                        }
+                        else
+                        {
+                            string details = string.IsNullOrEmpty(hint) ? err : (err + "\n\n" + hint);
+                            AppendLog("DB", "PostgreSQL check failed: " + err, Color.FromArgb(248, 113, 113));
+                            MessageBox.Show(details, "Database Connection Failed", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        }
+                    }));
+                }
+                catch (Exception ex)
+                {
+                    this.BeginInvoke(new Action(delegate()
+                    {
+                        AppendLog("DB", "PostgreSQL test error: " + ex.Message, Color.FromArgb(248, 113, 113));
+                        MessageBox.Show("PostgreSQL test failed: " + ex.Message, "Database Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    }));
+                }
+            });
         }
 
         private void BtnCheckUpdates_Click(object sender, EventArgs e)
@@ -1179,7 +1618,10 @@ namespace FlipkartScraperDesktop
                     req.Method = "POST";
                     req.ContentType = "application/json";
                     req.Timeout = 240000; // 4 min
-                    byte[] data = Encoding.UTF8.GetBytes("{\"downloadUrl\":\"" + downloadUrl.Replace("\"", "\\\"") + "\"}");
+                    Dictionary<string, object> upPayload = new Dictionary<string, object>();
+                    upPayload.Add("downloadUrl", downloadUrl);
+                    JavaScriptSerializer upJs = new JavaScriptSerializer();
+                    byte[] data = Encoding.UTF8.GetBytes(upJs.Serialize(upPayload));
                     req.ContentLength = data.Length;
                     using (Stream st = req.GetRequestStream()) { st.Write(data, 0, data.Length); }
 

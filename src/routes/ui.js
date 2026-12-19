@@ -36,11 +36,13 @@ router.use((req, res, next) => {
     const origin = req.headers.origin;
     const referer = req.headers.referer;
     const host = req.headers.host;
+    const forwardedHost = String(req.headers['x-forwarded-host'] || '').split(',')[0].trim();
+    const matchesAllowedHost = (candidateHost) => candidateHost === host || (forwardedHost && candidateHost === forwardedHost);
     if (origin) {
       try {
         const originHost = new URL(origin).host;
-        if (originHost !== host) {
-          logger.warn({ origin, host, path: req.path }, 'CSRF check failed: Origin does not match Host');
+        if (!matchesAllowedHost(originHost)) {
+          logger.warn({ origin, host, forwardedHost, path: req.path }, 'CSRF check failed: Origin does not match Host');
           return res.status(403).send('Cross-site request forgery detected.');
         }
       } catch (_) {
@@ -49,8 +51,8 @@ router.use((req, res, next) => {
     } else if (referer) {
       try {
         const refererHost = new URL(referer).host;
-        if (refererHost !== host) {
-          logger.warn({ referer, host, path: req.path }, 'CSRF check failed: Referer does not match Host');
+        if (!matchesAllowedHost(refererHost)) {
+          logger.warn({ referer, host, forwardedHost, path: req.path }, 'CSRF check failed: Referer does not match Host');
           return res.status(403).send('Cross-site request forgery detected.');
         }
       } catch (_) {

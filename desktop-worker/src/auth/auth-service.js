@@ -158,10 +158,22 @@ class AuthService {
       if (firewalled && !hasDirectDatabaseConfigured()) {
         return { success: false, code: 'firewall_challenge', error: agentResult.error };
       }
-      const rejected = !firewalled && (agentResult.status === 401 || agentResult.status === 403 || agentResult.status === 400);
       if (!firewalled && (agentResult.status === 429 || agentResult.code === 'rate_limited')) {
         return { success: false, code: 'rate_limited', error: 'Too many failed sign-in attempts. Wait a few minutes and try again.' };
       }
+      const missingDesktopApi = !firewalled && (
+        agentResult.status === 404 ||
+        (agentResult.status === 401 && (!agentResult.code || agentResult.code === 'server_error'))
+      );
+      if (missingDesktopApi) {
+        const srv = this.agentClient.serverUrl || 'the configured web server';
+        return {
+          success: false,
+          code: 'server_outdated',
+          error: `The server at ${srv} returned HTTP ${agentResult.status} without Desktop Agent support. Update the web server deployment or check Server URL.`,
+        };
+      }
+      const rejected = !firewalled && (agentResult.status === 401 || agentResult.status === 403 || agentResult.status === 400);
       if (rejected) {
         if (agentResult.code === 'not_admin') {
           return { success: false, code: 'not_admin', error: 'Desktop agent access is admin-only. Use an admin account.' };

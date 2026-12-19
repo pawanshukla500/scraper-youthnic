@@ -13,15 +13,23 @@ const JOB_TABLES = [
     key: 'offers',
     table: 'scrape_jobs',
     label: 'Offer Scrape',
-    columns: 'id, triggered_by',
-    runArgs: (job) => ({ skipToday: false, existingJobId: job.id }),
+    columns: 'id, triggered_by, options',
+    runArgs: (job) => ({
+      skipToday: job.options?.skipToday !== undefined ? Boolean(job.options.skipToday) : false,
+      maxOffers: Number(job.options?.maxOffers) || 0,
+      existingJobId: job.id,
+    }),
   },
   {
     key: 'prices',
     table: 'price_scrape_jobs',
     label: 'Price Scrape',
-    columns: 'id, triggered_by',
-    runArgs: (job) => ({ forceAll: false, existingJobId: job.id }),
+    columns: 'id, triggered_by, options',
+    runArgs: (job) => ({
+      forceAll: Boolean(job.options?.forceAll),
+      targetListings: Array.isArray(job.options?.targetListings) ? job.options.targetListings : null,
+      existingJobId: job.id,
+    }),
   },
   {
     key: 'recall',
@@ -48,13 +56,14 @@ const JOB_TABLES = [
     key: 'reviews',
     table: 'review_scrape_jobs',
     label: 'Reviews',
-    columns: 'id, marketplace, identifiers, lookback_days, max_pages, triggered_by',
+    columns: 'id, marketplace, identifiers, lookback_days, max_pages, options, triggered_by',
     runArgs: (job) => ({
       existingJobId: job.id,
       marketplace: job.marketplace,
       identifiers: job.identifiers,
       lookbackDays: job.lookback_days,
       maxPages: job.max_pages,
+      purgePrevious: Boolean(job.options?.purgePrevious),
       triggeredBy: job.triggered_by || 'web-dashboard',
     }),
   },
@@ -86,19 +95,26 @@ function createQueueClaimer({ db, workers, log = () => {}, deviceId = null } = {
     for (const spec of JOB_TABLES) {
       const worker = workers[spec.key];
       if (!worker || worker.isRunning) continue;
-      const claim = await db.query(
-        `UPDATE ${spec.table}
-         SET status = 'running', started_at = now(), claimed_by_device = $1, claimed_at = now()
-         WHERE id = (
-           SELECT id FROM ${spec.table}
-           WHERE status IN ('queued', 'pending')
-           ORDER BY id ASC
-           LIMIT 1
-           FOR UPDATE SKIP LOCKED
-         )
-         RETURNING ${spec.columns}`,
-        [deviceId]
-      );
+      let claim;
+      try {
+        claim = await db.query(
+          `UPDATE ${spec.table}
+           SET status = 'running', started_at = now(), claimed_by_device = $1, claimed_at = now()
+           WHERE id = (
+             SELECT id FROM ${spec.table}
+             WHERE status IN ('queued', 'pending')
+             ORDER BY id ASC
+             LIMIT 1
+             FOR UPDATE SKIP LOCKED
+           )
+           RETURNING ${spec.columns}`,
+          [deviceId]
+        );
+      } catch (err) {
+        // Optional marketplace table might not be initialized yet in single/split DBs.
+        if (err && err.code === '42P01') continue;
+        throw err;
+      }
       if (claim.rows.length > 0) {
         const job = claim.rows[0];
         log('info', `[INSTANT TRIGGER] Claimed queued ${spec.label} Job #${job.id}. Starting desktop scrape...`);

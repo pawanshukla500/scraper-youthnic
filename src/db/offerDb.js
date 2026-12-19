@@ -408,6 +408,23 @@ async function ensureSchema() {
   } catch (err) {
     logger.warn({ err: err.message }, 'Recall schema migrate skipped');
   }
+  try {
+    await pool.query(`
+      ALTER TABLE IF EXISTS scrape_jobs
+        ADD COLUMN IF NOT EXISTS options JSONB NOT NULL DEFAULT '{}'::jsonb,
+        ADD COLUMN IF NOT EXISTS claimed_by_device TEXT,
+        ADD COLUMN IF NOT EXISTS claimed_at TIMESTAMPTZ;
+      ALTER TABLE IF EXISTS recall_scrape_jobs
+        ADD COLUMN IF NOT EXISTS options JSONB NOT NULL DEFAULT '{}'::jsonb,
+        ADD COLUMN IF NOT EXISTS claimed_by_device TEXT,
+        ADD COLUMN IF NOT EXISTS claimed_at TIMESTAMPTZ;
+      ALTER TABLE IF EXISTS active_listing_jobs
+        ADD COLUMN IF NOT EXISTS claimed_by_device TEXT,
+        ADD COLUMN IF NOT EXISTS claimed_at TIMESTAMPTZ;
+    `);
+  } catch (err) {
+    logger.warn({ err: err.message }, 'Offer job claim columns migrate skipped');
+  }
   schemaReady = true;
   logger.info(
     { target: isRemote ? 'neon' : 'local', hostHint: isRemote ? 'neon.tech' : 'DATABASE_URL' },

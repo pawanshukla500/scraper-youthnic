@@ -71,6 +71,11 @@ let schemaReady = false;
 async function ensureSchema() {
   if (schemaReady) return;
   await db.query(SCHEMA_SQL);
+  await db.query(`
+    ALTER TABLE IF EXISTS amazon_asin_scrape_jobs
+      ADD COLUMN IF NOT EXISTS claimed_by_device TEXT,
+      ADD COLUMN IF NOT EXISTS claimed_at TIMESTAMPTZ;
+  `);
   schemaReady = true;
   logger.info('amazon_asin_scrape tables ready in primary DB');
 }

@@ -72,11 +72,12 @@ class ReviewsWorker extends EventEmitter {
 
       let mp = String(marketplace || 'flipkart').toLowerCase();
       let targetIds = Array.isArray(identifiers) ? identifiers : [];
+      let shouldPurge = Boolean(purgePrevious);
 
       if (existingJobId) {
         this.currentJobId = Number(existingJobId);
         const jobRow = await db.query(
-          `SELECT marketplace, identifiers, lookback_days, max_pages FROM review_scrape_jobs WHERE id = $1`,
+          `SELECT marketplace, identifiers, lookback_days, max_pages, options FROM review_scrape_jobs WHERE id = $1`,
           [this.currentJobId]
         );
         if (jobRow.rows.length) {
@@ -85,6 +86,9 @@ class ReviewsWorker extends EventEmitter {
           targetIds = r.identifiers || targetIds;
           lookbackDays = r.lookback_days || lookbackDays;
           maxPages = r.max_pages || maxPages;
+          if (r.options && typeof r.options.purgePrevious === 'boolean') {
+            shouldPurge = r.options.purgePrevious;
+          }
         }
         this.log('info', `Claimed existing Reviews Job #${this.currentJobId} (${mp}).`);
       } else {
@@ -116,7 +120,7 @@ class ReviewsWorker extends EventEmitter {
         identifiers: targetIds,
         lookbackDays,
         maxPages,
-        purgePrevious
+        purgePrevious: shouldPurge
       });
 
       this.log('success', `Reviews scrape completed successfully.`);

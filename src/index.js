@@ -199,6 +199,14 @@ async function boot() {
     }
 
     try {
+      const amazonAsinDb = require('./db/amazonAsinDb');
+      await amazonAsinDb.ensureSchema();
+      logger.info({ target: 'hostinger-local' }, 'Amazon ASIN DB ready');
+    } catch (err) {
+      logger.warn({ err: err.message }, 'Could not init Amazon ASIN DB schema');
+    }
+
+    try {
       await auth.ensureSeedAdmin();
     } catch (err) {
       logger.warn({ err: err.message }, 'Could not seed admin (run migrations if needed)');

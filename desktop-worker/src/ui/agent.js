@@ -206,6 +206,7 @@
     not_admin: 'This account is not an admin. Desktop access is limited to admins — ask an admin to approve or upgrade the account.',
     rate_limited: 'Too many failed attempts. Wait a few minutes before trying again.',
     unreachable: 'Cannot reach the server. Check your internet connection, then try again.',
+    server_outdated: 'The configured web server does not have the Desktop Agent API deployed yet. Deploy the latest server update or verify the Server URL.',
     https_required: 'The server only accepts a secure (HTTPS) connection. Check the server address in the configuration.',
     firewall_challenge: "The server's firewall (Cloudflare) is blocking this app. Ask whoever runs the server to allow /api/desktop/* in Cloudflare, then try again.",
   };

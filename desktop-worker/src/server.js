@@ -412,6 +412,23 @@ if (process.env.DESKTOP_NO_AUTOSTART !== '1') {
   db.startQueueListener(
     (event) => {
       addLog('Queue', 'info', `[NOTIFY] Instant event on table "${event.table}" for Job #${event.id} (Status: ${event.status})`);
+      if (event && event.status === 'cancelled' && event.table && event.id) {
+        const tableWorkerMap = {
+          scrape_jobs: offerWorker,
+          price_scrape_jobs: priceWorker,
+          recall_scrape_jobs: recallWorker,
+          active_listing_jobs: activeListingsWorker,
+          amazon_asin_scrape_jobs: amazonWorker,
+          myntra_scrape_jobs: myntraWorker,
+          review_scrape_jobs: reviewsWorker,
+        };
+        const targetWorker = tableWorkerMap[event.table];
+        if (targetWorker && targetWorker.isRunning && Number(targetWorker.currentJobId) === Number(event.id)) {
+          addLog('Queue', 'warn', `Web dashboard cancelled Job #${event.id} on ${event.table}; stopping local worker...`);
+          Promise.resolve(targetWorker.stop()).catch(() => {});
+        }
+        return;
+      }
       checkRemotePendingJobs();
     },
     (level, msg) => addLog('Queue', level, msg)
@@ -491,8 +508,8 @@ app.get('/api/auth/me', (req, res) => {
   res.json({ authenticated: Boolean(user), user });
 });
 
-app.post('/api/auth/logout', (req, res) => {
-  authService.logout();
+app.post('/api/auth/logout', async (req, res) => {
+  await authService.logout();
   addLog('Auth', 'info', 'User logged out from Desktop Worker.');
   broadcastSSE('auth_change', { authenticated: false, user: null });
   broadcastSSE('agent_state', { agent: agentClient.getStatus() });
@@ -906,12 +923,33 @@ app.get('/api/config', (req, res) => {
 
 app.post('/api/config', requireAuth, (req, res) => {
   const current = getConfig();
-  const updated = { ...current, ...req.body };
-  saveConfig(updated);
-  if (req.body.databaseUrl) {
-    db.updateDatabaseUrl(req.body.databaseUrl);
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const nextAllowInsecure = body.allowInsecureServer !== undefined
+    ? body.allowInsecureServer === true || body.allowInsecureServer === 'true'
+    : current.allowInsecureServer === true;
+
+  let normalizedServerUrl = current.serverUrl;
+  if (typeof body.serverUrl === 'string' && body.serverUrl.trim()) {
+    try {
+      normalizedServerUrl = agentClient.setServerUrl(body.serverUrl.trim(), { allowInsecure: nextAllowInsecure });
+    } catch (err) {
+      return res.status(400).json({ success: false, error: err.message });
+    }
+  } else if (body.allowInsecureServer !== undefined) {
+    agentClient.allowInsecureServer = nextAllowInsecure;
   }
-  res.json({ success: true, config: updated });
+
+  const updated = {
+    ...current,
+    ...body,
+    allowInsecureServer: nextAllowInsecure,
+    ...(normalizedServerUrl ? { serverUrl: normalizedServerUrl } : {}),
+  };
+  saveConfig(updated);
+  if (body.databaseUrl) {
+    db.updateDatabaseUrl(body.databaseUrl);
+  }
+  res.json({ success: true, config: updated, agent: agentClient.getStatus() });
 });
 
 app.post('/api/db/test', async (req, res) => {

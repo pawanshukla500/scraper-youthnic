@@ -189,6 +189,9 @@ DO $$ BEGIN
 EXCEPTION WHEN others THEN NULL;
 END $$;
 CREATE UNIQUE INDEX IF NOT EXISTS idx_users_neon_user_id ON users(neon_user_id) WHERE neon_user_id IS NOT NULL;
+ALTER TABLE IF EXISTS active_listing_jobs
+  ADD COLUMN IF NOT EXISTS claimed_by_device TEXT,
+  ADD COLUMN IF NOT EXISTS claimed_at TIMESTAMPTZ;
 `;
 
 let appSchemaReady = false;

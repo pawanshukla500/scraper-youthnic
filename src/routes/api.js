@@ -23,6 +23,7 @@ const auth = require('../utils/auth');
 const neonAuth = require('../utils/neonAuth');
 const accessUtil = require('../utils/access');
 const { sanitizeUserError } = require('../utils/userError');
+const jobQueue = require('../utils/jobQueue');
 
 /** Automatically sanitize any error messages sent in JSON API responses */
 router.use((req, res, next) => {
@@ -202,32 +203,41 @@ router.post('/scrape', requireScrapeAdmin, async (req, res) => {
     const force = req.query.force === '1' || req.body?.force === true;
     const triggeredBy = req.body?.triggeredBy || req.user?.email || 'web-dashboard';
 
-    // Offload to Desktop Worker: queue as pending so desktop worker runs it locally
-    if (!force) {
-      const db = require('../db/offerDb');
+    if (await jobQueue.shouldQueueForDesktop(req)) {
+      await db.ensureSchema();
+      await jobQueue.checkOrSupersedeActive({
+        db,
+        table: 'scrape_jobs',
+        force,
+        label: 'Offer scrape',
+      });
+      const options = {
+        force: Boolean(force),
+        skipToday: !force,
+      };
       const insertRes = await db.query(
-        `INSERT INTO scrape_jobs (status, started_at, scrape_date, triggered_by, total_offers, processed)
-         VALUES ('queued', now(), CURRENT_DATE, $1, 0, 0)
+        `INSERT INTO scrape_jobs (status, started_at, scrape_date, triggered_by, total_offers, processed, options)
+         VALUES ('queued', now(), CURRENT_DATE, $1, 0, 0, $2::jsonb)
          RETURNING id`,
-        [triggeredBy]
+        [triggeredBy, JSON.stringify(options)]
       );
       const jobId = insertRes.rows[0].id;
-      try {
-        await db.query(`NOTIFY job_queue_events, '${JSON.stringify({ table: 'scrape_jobs', id: jobId, status: 'queued' })}'`);
-      } catch (_) {}
+      await jobQueue.notifyQueueEvent(db, 'scrape_jobs', jobId, 'queued');
       return res.status(202).json({
         ok: true,
         jobId,
         status: 'queued',
-        message: 'Offer scrape job queued! Your Flipkart Desktop Worker will execute this job automatically and sync data here.'
+        executionMode: 'desktop',
+        force: Boolean(force),
+        message: 'Offer scrape job queued! Your Desktop Worker will execute this job automatically and sync data here.',
       });
     }
 
     const jobId = await jobManager.startScrape({ triggeredBy, force });
-    res.status(202).json({ jobId, status: 'queued' });
+    res.status(202).json({ ok: true, jobId, status: 'queued', executionMode: 'vps' });
   } catch (err) {
     logger.warn({ err: err.message }, 'start scrape failed');
-    res.status(err.status || 500).json({
+    res.status(err.status || (err.code === 'ALREADY_RUNNING' ? 409 : 500)).json({
       error: err.message,
       jobId: err.jobId || null,
     });
@@ -249,8 +259,21 @@ router.post('/otp', requireScrapeAdmin, async (req, res) => {
 
 router.post('/jobs/:id/stop', requireScrapeAdmin, async (req, res) => {
   try {
-    const result = await jobManager.stopScrape(Number(req.params.id));
-    res.json(result);
+    const id = Number(req.params.id);
+    if (jobManager.jobs && jobManager.jobs.get(id)?.worker) {
+      const result = await jobManager.stopScrape(id);
+      return res.json(result);
+    }
+    await db.ensureSchema();
+    const { rows } = await db.query(`SELECT id, status FROM scrape_jobs WHERE id = $1`, [id]);
+    if (!rows[0]) {
+      return res.status(404).json({ error: `Job #${id} not found` });
+    }
+    if (!jobQueue.DEFAULT_ACTIVE_STATUSES.includes(rows[0].status)) {
+      return res.status(409).json({ error: `Job #${id} is already ${rows[0].status}` });
+    }
+    await jobQueue.cancelJobs({ db, table: 'scrape_jobs', jobId: id, reason: 'Stopped by user' });
+    res.json({ ok: true, jobId: id, status: 'cancelled' });
   } catch (err) {
     res.status(err.status || 500).json({ error: err.message });
   }
@@ -669,28 +692,6 @@ router.post('/price-scrape', requireScrapeAdmin, async (req, res) => {
   try {
     const force = req.query.force === '1' || req.body?.force === true;
     const { listings, fileBase64, filename, rawText } = req.body || {};
-    const triggeredBy = req.body?.triggeredBy || req.user?.email || 'web-dashboard';
-
-    // Offload to Desktop Worker: queue as pending so desktop worker runs it locally
-    if (!force) {
-      const db = require('../db/offerDb');
-      const insertRes = await db.query(
-        `INSERT INTO price_scrape_jobs (status, started_at, scrape_date, triggered_by, total, processed, ok_count, fail_count)
-         VALUES ('queued', now(), CURRENT_DATE, $1, 0, 0, 0, 0)
-         RETURNING id`,
-        [triggeredBy]
-      );
-      const jobId = insertRes.rows[0].id;
-      try {
-        await db.query(`NOTIFY job_queue_events, '${JSON.stringify({ table: 'price_scrape_jobs', id: jobId, status: 'queued' })}'`);
-      } catch (_) {}
-      return res.status(202).json({
-        ok: true,
-        jobId,
-        status: 'queued',
-        message: 'Price scrape job queued! Your Flipkart Desktop Worker will execute this job automatically and sync data here.'
-      });
-    }
     let targetListings = null;
 
     if ((Array.isArray(listings) && listings.length > 0) || fileBase64 || rawText) {
@@ -705,26 +706,91 @@ router.post('/price-scrape', requireScrapeAdmin, async (req, res) => {
       }
     }
 
+    const triggeredBy =
+      req.body?.triggeredBy ||
+      (targetListings ? 'ui:urgent_upload' : req.user?.email || 'web-dashboard');
+
+    if (await jobQueue.shouldQueueForDesktop(req)) {
+      await priceDb.ensureSchema();
+      const readyTargetListings = targetListings
+        ? await urgentListingParser.upsertTargetListings(targetListings)
+        : null;
+      const supersede = Boolean(force || readyTargetListings);
+
+      await jobQueue.checkOrSupersedeActive({
+        db: priceDb,
+        table: 'price_scrape_jobs',
+        force: supersede,
+        label: 'Price scrape',
+      });
+
+      if (supersede || /retry/i.test(String(triggeredBy || ''))) {
+        try {
+          if (force) {
+            await priceDb.query(`UPDATE listing_selling_prices SET attempt_count = 0 WHERE price_date = CURRENT_DATE`);
+          } else {
+            await priceDb.query(
+              `UPDATE listing_selling_prices
+               SET attempt_count = 0
+               WHERE price_date = CURRENT_DATE
+                 AND selling_price IS NULL
+                 AND status IN ('error','unavailable')`
+            );
+          }
+        } catch (_) {}
+      }
+
+      const options = {
+        forceAll: Boolean(force),
+        ...(readyTargetListings ? { targetListings: readyTargetListings } : {}),
+      };
+      const insertRes = await priceDb.query(
+        `INSERT INTO price_scrape_jobs
+           (status, started_at, scrape_date, triggered_by, total, processed, ok_count, fail_count, options)
+         VALUES ('queued', now(), CURRENT_DATE, $1, $2, 0, 0, 0, $3::jsonb)
+         RETURNING id`,
+        [triggeredBy, readyTargetListings ? readyTargetListings.length : 0, JSON.stringify(options)]
+      );
+      const jobId = insertRes.rows[0].id;
+      await jobQueue.notifyQueueEvent(priceDb, 'price_scrape_jobs', jobId, 'queued');
+      return res.status(202).json({
+        ok: true,
+        jobId,
+        status: 'queued',
+        executionMode: 'desktop',
+        urgent: Boolean(readyTargetListings),
+        count: readyTargetListings ? readyTargetListings.length : null,
+        message: 'Price scrape job queued! Your Desktop Worker will execute this job automatically and sync data here.',
+      });
+    }
+
     const jobId = await priceJobManager.startPriceScrape({
       triggeredBy: req.body?.triggeredBy || (targetListings ? 'ui:urgent_upload' : req.ip || 'api'),
       force: targetListings ? true : force,
       targetListings,
     });
     res.status(202).json({
+      ok: true,
       jobId,
       status: 'queued',
+      executionMode: 'vps',
       urgent: Boolean(targetListings),
       count: targetListings ? targetListings.length : null,
     });
   } catch (err) {
-    res.status(err.status || 500).json({ error: err.message, jobId: err.jobId || null });
+    res.status(err.status || (err.code === 'ALREADY_RUNNING' ? 409 : 500)).json({
+      error: err.message,
+      jobId: err.jobId || null,
+    });
   }
 });
 
 router.post('/price-scrape/stop', requireScrapeAdmin, async (req, res) => {
   try {
-    const id = await priceJobManager.stopPriceScrape();
-    res.json({ ok: true, jobId: id });
+    await priceDb.ensureSchema();
+    const dbCancel = await jobQueue.cancelJobs({ db: priceDb, table: 'price_scrape_jobs', reason: 'Stopped by user' });
+    const localId = await priceJobManager.stopPriceScrape().catch(() => null);
+    res.json({ ok: true, jobId: dbCancel.jobId || localId || null });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -807,24 +873,28 @@ router.post('/recall-scrape', requireScrapeAdmin, requireRecallAccess, async (re
     const force = req.query.force === '1' || req.body?.force === true;
     const triggeredBy = req.body?.triggeredBy || req.user?.email || 'web-dashboard';
 
-    // Offload to Desktop Worker: queue as pending so desktop worker runs it locally
-    if (!force) {
-      const db = require('../db/offerDb');
+    if (await jobQueue.shouldQueueForDesktop(req)) {
+      await db.ensureSchema();
+      await jobQueue.checkOrSupersedeActive({
+        db,
+        table: 'recall_scrape_jobs',
+        force,
+        label: 'FBF Recall scrape',
+      });
       const insertRes = await db.query(
-        `INSERT INTO recall_scrape_jobs (status, started_at, scrape_date, triggered_by, total_recalls, processed)
-         VALUES ('queued', now(), CURRENT_DATE, $1, 0, 0)
+        `INSERT INTO recall_scrape_jobs (status, started_at, scrape_date, triggered_by, total_recalls, processed, options)
+         VALUES ('queued', now(), CURRENT_DATE, $1, 0, 0, $2::jsonb)
          RETURNING id`,
-        [triggeredBy]
+        [triggeredBy, JSON.stringify({ force: Boolean(force) })]
       );
       const jobId = insertRes.rows[0].id;
-      try {
-        await db.query(`NOTIFY job_queue_events, '${JSON.stringify({ table: 'recall_scrape_jobs', id: jobId, status: 'queued' })}'`);
-      } catch (_) {}
+      await jobQueue.notifyQueueEvent(db, 'recall_scrape_jobs', jobId, 'queued');
       return res.status(202).json({
         ok: true,
         jobId,
         status: 'queued',
-        message: 'FBF Recall scrape job queued! Your Flipkart Desktop Worker will execute this job automatically and sync data here.'
+        executionMode: 'desktop',
+        message: 'FBF Recall scrape job queued! Your Desktop Worker will execute this job automatically and sync data here.',
       });
     }
 
@@ -832,16 +902,21 @@ router.post('/recall-scrape', requireScrapeAdmin, requireRecallAccess, async (re
       triggeredBy,
       force,
     });
-    res.status(202).json({ jobId, status: 'queued' });
+    res.status(202).json({ ok: true, jobId, status: 'queued', executionMode: 'vps' });
   } catch (err) {
-    res.status(err.status || 500).json({ error: err.message, jobId: err.jobId || null });
+    res.status(err.status || (err.code === 'ALREADY_RUNNING' ? 409 : 500)).json({
+      error: err.message,
+      jobId: err.jobId || null,
+    });
   }
 });
 
 router.post('/recall-scrape/stop', requireScrapeAdmin, requireRecallAccess, async (_req, res) => {
   try {
-    const id = await recallJobManager.stopRecallScrape();
-    res.json({ ok: true, jobId: id });
+    await db.ensureSchema();
+    const dbCancel = await jobQueue.cancelJobs({ db, table: 'recall_scrape_jobs', reason: 'Stopped by user' });
+    const localId = await recallJobManager.stopRecallScrape().catch(() => null);
+    res.json({ ok: true, jobId: dbCancel.jobId || localId || null });
   } catch (err) {
     res.status(err.status || 500).json({ error: err.message });
   }
@@ -930,27 +1005,54 @@ router.post('/price-scrape/skip-login', requireScrapeAdmin, async (req, res) => 
 router.post('/listings-active/start', requireAuth, requireScrapeAdmin, async (req, res) => {
   try {
     const force = req.body?.force === true || req.query.force === '1';
+    const triggeredBy = req.body?.triggeredBy || req.user?.email || 'ui';
+
+    if (await jobQueue.shouldQueueForDesktop(req)) {
+      await offerDb.ensureSchema();
+      await jobQueue.checkOrSupersedeActive({
+        db: offerDb,
+        table: 'active_listing_jobs',
+        force,
+        label: 'Active listings scrape',
+      });
+      const insertRes = await offerDb.query(
+        `INSERT INTO active_listing_jobs (status, triggered_by, scrape_date)
+         VALUES ('queued', $1, CURRENT_DATE)
+         RETURNING id`,
+        [triggeredBy]
+      );
+      const jobId = insertRes.rows[0].id;
+      await jobQueue.notifyQueueEvent(offerDb, 'active_listing_jobs', jobId, 'queued');
+      return res.status(202).json({
+        ok: true,
+        jobId,
+        status: 'queued',
+        executionMode: 'desktop',
+        message: 'Active Listings scrape queued for Desktop Worker!',
+      });
+    }
+
     const jobId = await activeListingsJobManager.startJob({
-      triggeredBy: req.user?.email || req.ip || 'ui',
+      triggeredBy,
       force,
     });
-    try {
-      const offerDb = require('../db/offerDb');
-      await offerDb.query(`NOTIFY job_queue_events, '${JSON.stringify({ table: 'active_listing_jobs', id: jobId, status: 'queued' })}'`);
-    } catch (_) {}
-    res.json({ ok: true, jobId, status: 'queued', message: 'Active Listings scrape queued for Desktop Worker!' });
+    res.status(202).json({ ok: true, jobId, status: 'queued', executionMode: 'vps', message: 'Active Listings scrape started on server!' });
   } catch (err) {
-    res.status(err.status || 500).json({ ok: false, error: err.message, jobId: err.jobId || null });
+    res.status(err.status || (err.code === 'ALREADY_RUNNING' ? 409 : 500)).json({ ok: false, error: err.message, jobId: err.jobId || null });
   }
 });
 
 router.post('/listings-active/stop', requireAuth, requireScrapeAdmin, async (req, res) => {
   try {
-    const jobId = Number(req.body?.jobId);
+    const jobId = Number(req.body?.jobId) || null;
+    await offerDb.ensureSchema();
+    const dbCancel = await jobQueue.cancelJobs({ db: offerDb, table: 'active_listing_jobs', jobId, reason: 'Cancelled by user' });
     if (jobId) {
-      await activeListingsJobManager.stopJob(jobId);
+      await activeListingsJobManager.stopJob(jobId).catch(() => {});
+    } else {
+      activeListingsJobManager.abortRequested = true;
     }
-    res.json({ ok: true });
+    res.json({ ok: true, jobId: dbCancel.jobId });
   } catch (err) {
     res.status(500).json({ ok: false, error: err.message });
   }
@@ -1461,24 +1563,79 @@ router.post('/myntra/scrape', requireScrapeAdmin, requireMyntraScrapeAccess, asy
     const force = req.query.force === '1' || req.body?.force === true;
     const startUrl = String(req.body?.startUrl || '').trim() || null;
     const categoryIds = parseCsvList(req.body?.categoryIds || req.body?.categoryId || req.query.category);
+    const maxPages = optionalNumber(req.body?.maxPages);
+    const maxProducts = optionalNumber(req.body?.maxProducts);
+    const delayMs = optionalNumber(req.body?.delayMs);
+    const sendWeeklyReport = req.body?.sendWeeklyReport === true || req.body?.sendWeeklyReport === '1';
+    const triggeredBy = req.body?.triggeredBy || req.user?.email || req.ip || 'api';
+
+    if (await jobQueue.shouldQueueForDesktop(req)) {
+      const myntraDb = require('../db/myntraDb');
+      const { resolveCategories, DEFAULT_START_URL } = require('../scraper/myntra/runner');
+      await myntraDb.ensureSchema();
+      await jobQueue.checkOrSupersedeActive({
+        db: myntraDb,
+        table: 'myntra_scrape_jobs',
+        force,
+        label: 'Myntra scrape',
+      });
+      const resolvedCategories = await resolveCategories({
+        categoryIds,
+        startUrl,
+        maxPages,
+        maxProducts,
+        delayMs,
+      });
+      const selectedIds = resolvedCategories.map((c) => c.id);
+      const firstUrl = resolvedCategories[0]?.listingUrl || startUrl || DEFAULT_START_URL;
+      const mode = resolvedCategories.length === 1 && selectedIds[0] === 'manual' ? 'manual' : 'category';
+      const { rows } = await myntraDb.query(
+        `INSERT INTO myntra_scrape_jobs
+          (status, scrape_date, start_url, category_id, category_ids, mode, max_pages, max_products, delay_ms, triggered_by)
+         VALUES ('queued', CURRENT_DATE, $1, $2, $3::jsonb, $4, $5, $6, $7, $8)
+         RETURNING id`,
+        [
+          firstUrl,
+          selectedIds.length === 1 ? selectedIds[0] : null,
+          JSON.stringify(selectedIds),
+          mode,
+          Math.max(...resolvedCategories.map((c) => c.maxPages)),
+          Math.max(...resolvedCategories.map((c) => c.maxProducts)),
+          Math.max(...resolvedCategories.map((c) => c.delayMs)),
+          triggeredBy,
+        ]
+      );
+      const jobId = rows[0].id;
+      await jobQueue.notifyQueueEvent(myntraDb, 'myntra_scrape_jobs', jobId, 'queued');
+      return res.status(202).json({ ok: true, jobId, status: 'queued', executionMode: 'desktop', message: 'Myntra scrape queued for Desktop Worker!' });
+    }
+
     const jobId = await myntraJobManager.startScrape({
-      triggeredBy: req.body?.triggeredBy || req.ip || 'api',
+      triggeredBy,
       startUrl,
       categoryIds,
-      maxPages: optionalNumber(req.body?.maxPages),
-      maxProducts: optionalNumber(req.body?.maxProducts),
-      delayMs: optionalNumber(req.body?.delayMs),
-      sendWeeklyReport: req.body?.sendWeeklyReport === true || req.body?.sendWeeklyReport === '1',
+      maxPages,
+      maxProducts,
+      delayMs,
+      sendWeeklyReport,
       force,
     });
-    try {
-      const myntraDb = require('../db/myntraDb');
-      await myntraDb.query(`NOTIFY job_queue_events, '${JSON.stringify({ table: 'myntra_scrape_jobs', id: jobId, status: 'queued' })}'`);
-    } catch (_) {}
-    res.status(202).json({ jobId, status: 'queued', message: 'Myntra scrape queued for Desktop Worker!' });
+    res.status(202).json({ ok: true, jobId, status: 'queued', executionMode: 'vps', message: 'Myntra scrape started on server!' });
   } catch (err) {
-    const status = err.code === 'ALREADY_RUNNING' ? 409 : 500;
-    res.status(status).json({ error: err.message });
+    const status = err.status || (err.code === 'ALREADY_RUNNING' ? 409 : 500);
+    res.status(status).json({ error: err.message, jobId: err.jobId || null });
+  }
+});
+
+router.post('/myntra/stop', requireScrapeAdmin, requireMyntraScrapeAccess, async (req, res) => {
+  try {
+    const myntraDb = require('../db/myntraDb');
+    await myntraDb.ensureSchema();
+    const jobId = Number(req.body?.jobId) || null;
+    const dbCancel = await jobQueue.cancelJobs({ db: myntraDb, table: 'myntra_scrape_jobs', jobId, reason: 'Stopped by user' });
+    res.json({ ok: true, jobId: dbCancel.jobId });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
   }
 });
 
@@ -1545,24 +1702,58 @@ router.post('/amazon/asin-scraper/start', requireScrapeAdmin, async (req, res) =
       });
     }
 
+    const cleanMode = mode === 'browser' ? 'browser' : 'fast';
+    const cleanWorkers = Math.min(Math.max(Number(workers) || 3, 1), 6);
+    const triggeredBy = req.body?.triggeredBy || req.user?.email || req.ip || 'ui';
+
+    if (await jobQueue.shouldQueueForDesktop(req)) {
+      const amazonAsinDb = require('../db/amazonAsinDb');
+      await amazonAsinDb.ensureSchema();
+      await jobQueue.checkOrSupersedeActive({
+        db: amazonAsinDb,
+        table: 'amazon_asin_scrape_jobs',
+        force: Boolean(force),
+        label: 'Amazon ASIN scrape',
+      });
+      const { rows } = await amazonAsinDb.query(
+        `INSERT INTO amazon_asin_scrape_jobs
+           (status, total, processed, ok_count, fail_count, asins, options, triggered_by, started_at)
+         VALUES ('queued', $1, 0, 0, 0, $2::jsonb, $3::jsonb, $4, now())
+         RETURNING id`,
+        [
+          parsedAsins.length,
+          JSON.stringify(parsedAsins),
+          JSON.stringify({ mode: cleanMode, workers: cleanWorkers }),
+          triggeredBy,
+        ]
+      );
+      const jobId = Number(rows[0].id);
+      await jobQueue.notifyQueueEvent(amazonAsinDb, 'amazon_asin_scrape_jobs', jobId, 'queued');
+      return res.status(202).json({
+        ok: true,
+        jobId,
+        count: parsedAsins.length,
+        status: 'queued',
+        executionMode: 'desktop',
+        message: 'Amazon ASIN scrape queued! Desktop Worker will execute this locally on your PC.',
+      });
+    }
+
     const jobId = await amazonAsinJobManager.startAsinScrape({
       asins: parsedAsins,
-      mode: mode === 'browser' ? 'browser' : 'fast',
-      workers: Number(workers) || 3,
-      triggeredBy: req.user?.email || req.body?.triggeredBy || req.ip || 'ui',
+      mode: cleanMode,
+      workers: cleanWorkers,
+      triggeredBy,
       force: Boolean(force),
     });
 
-    try {
-      const amazonAsinDb = require('../db/amazonAsinDb');
-      await amazonAsinDb.query(`NOTIFY job_queue_events, '${JSON.stringify({ table: 'amazon_asin_scrape_jobs', id: jobId, status: 'queued' })}'`);
-    } catch (_) {}
     res.status(202).json({
       ok: true,
       jobId,
       count: parsedAsins.length,
-      status: 'queued',
-      message: 'Amazon ASIN scrape queued! Desktop Worker will execute this locally on your PC.',
+      status: 'running',
+      executionMode: 'vps',
+      message: 'Amazon ASIN scrape started on server.',
     });
   } catch (err) {
     const status = err.status || (err.code === 'ALREADY_RUNNING' ? 409 : 500);
@@ -1572,11 +1763,17 @@ router.post('/amazon/asin-scraper/start', requireScrapeAdmin, async (req, res) =
 
 router.post('/amazon/asin-scraper/stop', requireScrapeAdmin, async (req, res) => {
   try {
+    const amazonAsinDb = require('../db/amazonAsinDb');
     const amazonAsinJobManager = require('../jobs/amazonAsinJobManager');
-    const jobId = Number(req.body?.jobId);
-    if (!jobId) return res.status(400).json({ error: 'jobId is required' });
-    await amazonAsinJobManager.stopJob(jobId);
-    res.json({ ok: true, jobId });
+    const jobId = Number(req.body?.jobId) || null;
+    await amazonAsinDb.ensureSchema();
+    const dbCancel = await jobQueue.cancelJobs({ db: amazonAsinDb, table: 'amazon_asin_scrape_jobs', jobId, reason: 'Cancelled by user' });
+    if (jobId) {
+      await amazonAsinJobManager.stopJob(jobId).catch(() => {});
+    } else {
+      amazonAsinJobManager.stopRequested = true;
+    }
+    res.json({ ok: true, jobId: dbCancel.jobId });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -1938,30 +2135,66 @@ function requireReviewScrapeAccess(req, res, next) {
 router.post('/reviews/start', requireReviewScrapeAccess, async (req, res) => {
   try {
     const marketplace = String(req.body?.marketplace || '').toLowerCase();
+    if (!['flipkart', 'amazon'].includes(marketplace)) {
+      return res.status(400).json({ error: `Invalid marketplace: ${marketplace || 'missing'}` });
+    }
     const lookbackDays = Number(req.body?.lookback_days ?? req.body?.lookbackDays ?? 20);
     const maxPages = Number(req.body?.max_pages ?? req.body?.maxPages ?? 10);
     const force = req.body?.force === true || req.query.force === '1';
     const purgePrevious = req.body?.purge_previous === true || req.body?.purgePrevious === true || req.query.purge_previous === '1';
+    const triggeredBy = req.body?.triggeredBy || req.user?.email || req.ip || 'api';
 
     const identifiers = reviewsRunner.cleanIdentifiers(req.body?.identifiers, marketplace);
+
+    if (await jobQueue.shouldQueueForDesktop(req)) {
+      const reviewsDb = require('../db/reviewsDb');
+      await reviewsDb.ensureSchema();
+      await jobQueue.checkOrSupersedeActive({
+        db: reviewsDb,
+        table: 'review_scrape_jobs',
+        force,
+        label: 'Reviews scrape',
+      });
+      const { rows } = await reviewsDb.query(
+        `INSERT INTO review_scrape_jobs
+           (marketplace, status, identifiers, total, processed, ok_count, fail_count,
+            lookback_days, max_pages, triggered_by, options)
+         VALUES ($1, 'queued', $2::jsonb, 0, 0, 0, 0, $3, $4, $5, $6::jsonb)
+         RETURNING id`,
+        [
+          marketplace,
+          JSON.stringify(Array.isArray(identifiers) ? identifiers : []),
+          lookbackDays,
+          maxPages,
+          triggeredBy,
+          JSON.stringify({ purgePrevious }),
+        ]
+      );
+      const jobId = rows[0].id;
+      await jobQueue.notifyQueueEvent(reviewsDb, 'review_scrape_jobs', jobId, 'queued');
+      return res.status(202).json({
+        ok: true,
+        jobId,
+        status: 'queued',
+        executionMode: 'desktop',
+        identifiers,
+        message: 'Reviews scrape queued for Desktop Worker!',
+      });
+    }
 
     const jobId = await reviewsJobManager.startScrape({
       marketplace,
       identifiers,
       lookbackDays,
       maxPages,
-      triggeredBy: req.user?.email || req.ip || 'api',
+      triggeredBy,
       force,
       purgePrevious,
     });
-    try {
-      const reviewsDb = require('../db/reviewsDb');
-      await reviewsDb.query(`NOTIFY job_queue_events, '${JSON.stringify({ table: 'review_scrape_jobs', id: jobId, status: 'queued' })}'`);
-    } catch (_) {}
-    res.status(202).json({ jobId, status: 'queued', identifiers, message: 'Reviews scrape queued for Desktop Worker!' });
+    res.status(202).json({ ok: true, jobId, status: 'queued', executionMode: 'vps', identifiers, message: 'Reviews scrape started on server!' });
   } catch (err) {
     logger.warn({ err: err.message }, 'reviews start failed');
-    res.status(err.status || 500).json({ error: err.message, jobId: err.jobId || null });
+    res.status(err.status || (err.code === 'ALREADY_RUNNING' ? 409 : 500)).json({ error: err.message, jobId: err.jobId || null });
   }
 });
 
@@ -1978,9 +2211,12 @@ router.post('/reviews/purge', requireReviewScrapeAccess, async (req, res) => {
 
 router.post('/reviews/stop', requireReviewScrapeAccess, async (req, res) => {
   try {
-    const jobId = Number(req.body?.jobId);
-    const result = await reviewsJobManager.stopJob(jobId || null);
-    res.json(result);
+    const reviewsDb = require('../db/reviewsDb');
+    await reviewsDb.ensureSchema();
+    const jobId = Number(req.body?.jobId) || null;
+    const dbCancel = await jobQueue.cancelJobs({ db: reviewsDb, table: 'review_scrape_jobs', jobId, reason: 'Stopped by user' });
+    const result = await reviewsJobManager.stopJob(dbCancel.jobId || jobId || null).catch(() => ({ ok: true }));
+    res.json({ ...result, ok: true, jobId: dbCancel.jobId || jobId || null });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
