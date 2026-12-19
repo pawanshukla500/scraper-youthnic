@@ -195,6 +195,8 @@ async function ensureSchema() {
   if (schemaReady) return;
   await db.query(SCHEMA_SQL);
   await db.query(`
+    ALTER TABLE IF EXISTS myntra_scrape_jobs ADD COLUMN IF NOT EXISTS claimed_by_device TEXT;
+    ALTER TABLE IF EXISTS myntra_scrape_jobs ADD COLUMN IF NOT EXISTS claimed_at TIMESTAMPTZ;
     ALTER TABLE myntra_scrape_jobs ADD COLUMN IF NOT EXISTS category_id TEXT;
     ALTER TABLE myntra_scrape_jobs ADD COLUMN IF NOT EXISTS category_ids JSONB NOT NULL DEFAULT '[]'::jsonb;
     ALTER TABLE myntra_scrape_jobs ADD COLUMN IF NOT EXISTS mode TEXT NOT NULL DEFAULT 'manual';

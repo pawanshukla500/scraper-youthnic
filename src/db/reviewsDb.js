@@ -138,6 +138,9 @@ async function ensureSchema() {
   await db.query(SCHEMA_SQL);
   // Idempotent column migrations for existing databases
   await db.query(`
+    ALTER TABLE IF EXISTS review_scrape_jobs ADD COLUMN IF NOT EXISTS options JSONB NOT NULL DEFAULT '{}'::jsonb;
+    ALTER TABLE IF EXISTS review_scrape_jobs ADD COLUMN IF NOT EXISTS claimed_by_device TEXT;
+    ALTER TABLE IF EXISTS review_scrape_jobs ADD COLUMN IF NOT EXISTS claimed_at TIMESTAMPTZ;
     ALTER TABLE reviews ADD COLUMN IF NOT EXISTS variant TEXT;
     ALTER TABLE reviews ADD COLUMN IF NOT EXISTS size TEXT;
     ALTER TABLE reviews ADD COLUMN IF NOT EXISTS color TEXT;

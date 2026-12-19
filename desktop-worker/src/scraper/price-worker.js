@@ -216,7 +216,7 @@ class PriceWorker extends EventEmitter {
     return { ok, fail };
   }
 
-  async run({ forceAll = false, limit = 0, batchSize = 60, workers = 3, existingJobId = null } = {}) {
+  async run({ forceAll = false, limit = 0, batchSize = 60, workers = 3, targetListings = null, existingJobId = null } = {}) {
     if (this.isRunning) {
       throw new Error('Price scraper is already running.');
     }
@@ -250,34 +250,58 @@ class PriceWorker extends EventEmitter {
           updated_at = now()
       `);
 
-      // 2. Fetch pending listings for today
-      let querySql = '';
-      let queryParams = [scrapeDate];
-      if (forceAll) {
-        querySql = `SELECT listing_id, fsn, sku FROM unique_listings ORDER BY listing_id`;
-        queryParams = [];
+      // 2. Determine target listings (urgent subset or pending today)
+      let pendingListings = [];
+      if (Array.isArray(targetListings) && targetListings.length > 0) {
+        const cleanUrgent = targetListings
+          .filter((r) => r && r.listing_id && r.fsn)
+          .map((r) => ({
+            listing_id: String(r.listing_id).trim(),
+            fsn: String(r.fsn).trim(),
+            sku: r.sku ? String(r.sku).trim() : null,
+          }));
+        for (const r of cleanUrgent) {
+          await db.query(
+            `INSERT INTO unique_listings (listing_id, fsn, sku, first_seen_on, last_seen_on, updated_at)
+             VALUES ($1, $2, $3, CURRENT_DATE, CURRENT_DATE, now())
+             ON CONFLICT (listing_id) DO UPDATE SET
+               fsn = EXCLUDED.fsn,
+               sku = COALESCE(EXCLUDED.sku, unique_listings.sku),
+               updated_at = now()`,
+            [r.listing_id, r.fsn, r.sku]
+          ).catch(() => {});
+        }
+        pendingListings = limit > 0 ? cleanUrgent.slice(0, Math.floor(limit)) : cleanUrgent;
+        this.log('info', `Urgent price queue targeting ${pendingListings.length} listing(s).`);
       } else {
-        querySql = `
-          SELECT u.listing_id, u.fsn, u.sku
-          FROM unique_listings u
-          LEFT JOIN listing_selling_prices p
-            ON p.listing_id = u.listing_id AND p.price_date = $1
-          WHERE p.id IS NULL
-             OR (
-               p.selling_price IS NULL
-               AND p.status IN ('error','unavailable')
-               AND COALESCE(p.attempt_count, 0) < 2
-             )
-          ORDER BY u.listing_id
-        `;
-      }
+        let querySql = '';
+        let queryParams = [scrapeDate];
+        if (forceAll) {
+          querySql = `SELECT listing_id, fsn, sku FROM unique_listings ORDER BY listing_id`;
+          queryParams = [];
+        } else {
+          querySql = `
+            SELECT u.listing_id, u.fsn, u.sku
+            FROM unique_listings u
+            LEFT JOIN listing_selling_prices p
+              ON p.listing_id = u.listing_id AND p.price_date = $1
+            WHERE p.id IS NULL
+               OR (
+                 p.selling_price IS NULL
+                 AND p.status IN ('error','unavailable')
+                 AND COALESCE(p.attempt_count, 0) < 2
+               )
+            ORDER BY u.listing_id
+          `;
+        }
 
-      if (limit > 0) {
-        querySql += ` LIMIT ${Math.floor(limit)}`;
-      }
+        if (limit > 0) {
+          querySql += ` LIMIT ${Math.floor(limit)}`;
+        }
 
-      const pendingRes = await db.query(querySql, queryParams);
-      const pendingListings = pendingRes.rows;
+        const pendingRes = await db.query(querySql, queryParams);
+        pendingListings = pendingRes.rows;
+      }
       const totalPending = pendingListings.length;
 
       this.log('info', `Found ${totalPending} listing(s) pending price extraction for ${scrapeDate}.`);

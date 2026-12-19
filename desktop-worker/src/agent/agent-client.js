@@ -73,9 +73,10 @@ class AgentClient extends EventEmitter {
     log = () => {},
   } = {}) {
     super();
+    this.allowInsecureServer = Boolean(allowInsecureServer);
     this.serverUrl = assertUsableServerUrl(
       resolveServerUrl({ baseUrl, configServerUrl }),
-      { allowInsecure: Boolean(allowInsecureServer) }
+      { allowInsecure: this.allowInsecureServer }
     );
     this.dataDir = dataDir || path.join(__dirname, '..', '..', 'data');
     this.fetchImpl = fetchImpl;
@@ -143,6 +144,21 @@ class AgentClient extends EventEmitter {
     this.tokenExpiresAt = null;
     this.store.delete('agent-session');
     this.store.delete('agent-grant');
+  }
+
+  setServerUrl(nextUrl, { allowInsecure } = {}) {
+    if (allowInsecure !== undefined) this.allowInsecureServer = Boolean(allowInsecure);
+    const normalized = assertUsableServerUrl(
+      resolveServerUrl({ configServerUrl: nextUrl }),
+      { allowInsecure: this.allowInsecureServer }
+    );
+    if (normalized !== this.serverUrl) {
+      this.serverUrl = normalized;
+      this._clearSession();
+      this.lastError = null;
+      this._setState('signed-out');
+    }
+    return this.serverUrl;
   }
 
   async _request(method, pathname, body) {

@@ -286,6 +286,22 @@ CREATE INDEX IF NOT EXISTS idx_price_job_logs_job ON price_scrape_job_logs(job_i
 `;
 
 let schemaChecked = false;
+const QUEUE_JOB_TABLES = [
+  'scrape_jobs',
+  'price_scrape_jobs',
+  'recall_scrape_jobs',
+  'active_listing_jobs',
+  'amazon_asin_scrape_jobs',
+  'myntra_scrape_jobs',
+  'review_scrape_jobs',
+];
+const OPTIONS_JOB_TABLES = new Set([
+  'scrape_jobs',
+  'price_scrape_jobs',
+  'recall_scrape_jobs',
+  'review_scrape_jobs',
+]);
+
 async function ensureSchema() {
   if (schemaChecked) return;
   await query(SCHEMA_SQL);
@@ -297,28 +313,30 @@ async function ensureSchema() {
       CREATE OR REPLACE FUNCTION notify_job_queue_event()
       RETURNS trigger AS $$
       BEGIN
-        IF NEW.status IN ('queued', 'pending') THEN
+        IF NEW.status IN ('queued', 'pending', 'cancelled') THEN
           PERFORM pg_notify('job_queue_events', json_build_object('table', TG_TABLE_NAME, 'id', NEW.id, 'status', NEW.status)::text);
         END IF;
         RETURN NEW;
       END;
       $$ LANGUAGE plpgsql;
-
-      DROP TRIGGER IF EXISTS trg_notify_scrape_jobs ON scrape_jobs;
-      CREATE TRIGGER trg_notify_scrape_jobs
-      AFTER INSERT OR UPDATE OF status ON scrape_jobs
-      FOR EACH ROW EXECUTE FUNCTION notify_job_queue_event();
-
-      DROP TRIGGER IF EXISTS trg_notify_price_scrape_jobs ON price_scrape_jobs;
-      CREATE TRIGGER trg_notify_price_scrape_jobs
-      AFTER INSERT OR UPDATE OF status ON price_scrape_jobs
-      FOR EACH ROW EXECUTE FUNCTION notify_job_queue_event();
-
-      DROP TRIGGER IF EXISTS trg_notify_recall_scrape_jobs ON recall_scrape_jobs;
-      CREATE TRIGGER trg_notify_recall_scrape_jobs
-      AFTER INSERT OR UPDATE OF status ON recall_scrape_jobs
-      FOR EACH ROW EXECUTE FUNCTION notify_job_queue_event();
     `);
+    for (const table of QUEUE_JOB_TABLES) {
+      await query(`
+        DO $$
+        BEGIN
+          IF to_regclass('public.${table}') IS NOT NULL THEN
+            ALTER TABLE ${table}
+              ADD COLUMN IF NOT EXISTS claimed_by_device TEXT,
+              ADD COLUMN IF NOT EXISTS claimed_at TIMESTAMPTZ;
+            ${OPTIONS_JOB_TABLES.has(table) ? `ALTER TABLE ${table} ADD COLUMN IF NOT EXISTS options JSONB NOT NULL DEFAULT '{}'::jsonb;` : ''}
+            DROP TRIGGER IF EXISTS trg_notify_${table} ON ${table};
+            CREATE TRIGGER trg_notify_${table}
+            AFTER INSERT OR UPDATE OF status ON ${table}
+            FOR EACH ROW EXECUTE FUNCTION notify_job_queue_event();
+          END IF;
+        END $$;
+      `).catch(() => {});
+    }
   } catch (_) {}
   schemaChecked = true;
 }
