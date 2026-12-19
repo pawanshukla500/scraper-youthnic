@@ -54,13 +54,17 @@ function defaultTaskState(name, enabled) {
   };
 }
 
-function loadRawConfig() {
+function loadFileRootConfig() {
   try {
     if (fs.existsSync(configPath)) {
-      return JSON.parse(fs.readFileSync(configPath, 'utf8')).scheduler || {};
+      return JSON.parse(fs.readFileSync(configPath, 'utf8')) || {};
     }
   } catch (_) {}
   return {};
+}
+
+function loadRawConfig() {
+  return loadFileRootConfig().scheduler || {};
 }
 
 /** Merge stored config with defaults; keeps legacy offerTime/priceTime working. */
@@ -197,12 +201,22 @@ const WORKERS = {
   reviews: () => reviewsWorker,
 };
 
+function getPriceTuningFromConfig() {
+  const root = loadFileRootConfig();
+  const scraping = root.scraping && typeof root.scraping === 'object' ? root.scraping : {};
+  const workers = Math.max(1, Math.min(8, Number(root.priceWorkers || scraping.priceWorkers) || 3));
+  const batchSize = Math.max(10, Math.min(200, Number(root.priceBatchSize || scraping.priceBatchSize) || 60));
+  return { workers, batchSize };
+}
+
 function defaultRunArgs(name) {
   switch (name) {
     case 'offers':
       return { skipToday: true };
-    case 'prices':
-      return { forceAll: false, workers: 3, batchSize: 60 };
+    case 'prices': {
+      const tuning = getPriceTuningFromConfig();
+      return { forceAll: false, workers: tuning.workers, batchSize: tuning.batchSize };
+    }
     case 'amazon':
       return { asins: [], options: {} };
     case 'myntra':
@@ -645,8 +659,9 @@ class CronManager extends EventEmitter {
       await offerWorker.run({ skipToday: false });
 
       // Step 2: Price Scraper
-      this.log('info', 'Stage 2/2: Running Flipkart Price Scraper...');
-      await priceWorker.run({ forceAll: false, workers: 3, batchSize: 60 });
+      const tuning = getPriceTuningFromConfig();
+      this.log('info', `Stage 2/2: Running Flipkart Price Scraper (${tuning.workers} workers, batch ${tuning.batchSize})...`);
+      await priceWorker.run({ forceAll: false, workers: tuning.workers, batchSize: tuning.batchSize });
 
       this.log('info', '=== Full Pipeline Completed Successfully! ===');
     } catch (err) {

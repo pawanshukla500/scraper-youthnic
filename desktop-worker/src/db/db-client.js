@@ -8,6 +8,7 @@ const DEFAULT_DATABASE_URL = 'postgresql://postgres:postgres@localhost:5432/flip
 
 function loadConfig() {
   const candidates = [
+    ...(process.env.WORKER_CONFIG_PATH ? [path.resolve(process.env.WORKER_CONFIG_PATH)] : []),
     path.resolve(__dirname, '..', '..', 'worker-config.json'),
     path.resolve(__dirname, '..', '..', '..', 'worker-config.json'),
     path.resolve(__dirname, '..', 'worker-config.json'),
@@ -362,6 +363,7 @@ async function ensureSchema() {
 
 let listenerClient = null;
 let listenerReconnectTimeout = null;
+let activeListenerHooks = null;
 
 function isQueueListenerConnected() {
   return Boolean(listenerClient);
@@ -462,6 +464,7 @@ async function getQueueJobsSnapshot({ limitPerTable = 8, currentDeviceId = null 
       }
     } catch (err) {
       if (err && err.code === '42P01') continue;
+      console.warn(`[QUEUE SNAPSHOT] Skipped ${spec.table}:`, err.message);
     }
   }
   const rank = (s) => (s === 'awaiting_otp' ? 0 : s === 'running' ? 1 : (s === 'queued' || s === 'pending') ? 2 : 3);
@@ -474,18 +477,25 @@ async function getQueueJobsSnapshot({ limitPerTable = 8, currentDeviceId = null 
     return tb - ta || b.id - a.id;
   });
   const today = new Date().toISOString().slice(0, 10);
+  const toUtcDate = (v) => {
+    if (!v) return '';
+    const d = v instanceof Date ? v : new Date(v);
+    return Number.isNaN(d.getTime()) ? String(v).slice(0, 10) : d.toISOString().slice(0, 10);
+  };
+  const completedStatuses = new Set(['success', 'completed', 'partial']);
   const summary = {
     queued: jobs.filter((j) => j.status === 'queued' || j.status === 'pending').length,
     running: jobs.filter((j) => j.status === 'running').length,
     awaitingOtp: jobs.filter((j) => j.status === 'awaiting_otp').length,
-    completedToday: jobs.filter((j) => j.status === 'success' && String(j.finishedAt || j.startedAt || '').slice(0, 10) === today).length,
-    failedToday: jobs.filter((j) => j.status === 'failed' && String(j.finishedAt || j.startedAt || '').slice(0, 10) === today).length,
+    completedToday: jobs.filter((j) => completedStatuses.has(j.status) && toUtcDate(j.finishedAt || j.startedAt) === today).length,
+    failedToday: jobs.filter((j) => j.status === 'failed' && toUtcDate(j.finishedAt || j.startedAt) === today).length,
     listenerConnected: isQueueListenerConnected(),
   };
   return { jobs: jobs.slice(0, 40), summary };
 }
 
 function startQueueListener(onNotification, onLog) {
+  activeListenerHooks = { onNotification, onLog };
   if (listenerClient) {
     try { listenerClient.end(); } catch (_) {}
     listenerClient = null;
@@ -580,6 +590,9 @@ function updateDatabaseUrl(newUrl) {
   currentConfig.databaseUrl = newUrl;
   schemaChecked = false;
   initPool(newUrl);
+  if (activeListenerHooks) {
+    startQueueListener(activeListenerHooks.onNotification, activeListenerHooks.onLog);
+  }
 }
 
 module.exports = {

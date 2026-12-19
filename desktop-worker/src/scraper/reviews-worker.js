@@ -26,6 +26,7 @@ class ReviewsWorker extends EventEmitter {
     this.isRunning = false;
     this.shouldAbort = false;
     this.currentJobId = null;
+    this._runSeq = 0;
   }
 
   log(level, message) {
@@ -63,6 +64,7 @@ class ReviewsWorker extends EventEmitter {
       throw new Error('Reviews scraper is already running.');
     }
 
+    const myRunSeq = ++this._runSeq;
     this.isRunning = true;
     this.shouldAbort = false;
 
@@ -120,7 +122,8 @@ class ReviewsWorker extends EventEmitter {
         identifiers: targetIds,
         lookbackDays,
         maxPages,
-        purgePrevious: shouldPurge
+        purgePrevious: shouldPurge,
+        shouldAbort: () => this.shouldAbort,
       });
 
       this.log('success', `Reviews scrape completed successfully.`);
@@ -139,10 +142,14 @@ class ReviewsWorker extends EventEmitter {
       this.emit('error', err);
       throw err;
     } finally {
-      this.isRunning = false;
-      this.currentJobId = null;
+      if (this._runSeq === myRunSeq) {
+        this.isRunning = false;
+        this.currentJobId = null;
+      }
     }
   }
 }
 
-module.exports = new ReviewsWorker();
+const reviewsWorkerInstance = new ReviewsWorker();
+reviewsWorkerInstance.cleanIdentifiers = cleanIdentifiers;
+module.exports = reviewsWorkerInstance;

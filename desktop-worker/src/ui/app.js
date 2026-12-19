@@ -744,16 +744,18 @@ async function refreshStats() {
 // 7. Button Event Listeners
 btnStartOffers.addEventListener('click', async () => {
   const skipToday = chkSkipTodayOffer.checked;
+  const maxOffers = Number(document.getElementById('cfg-offer-cap')?.value || 0);
+  const pauseMs = Number(document.getElementById('cfg-offer-pause')?.value || 2500);
   const res = await fetch('/api/offers/start', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ skipToday })
+    body: JSON.stringify({ skipToday, maxOffers, pauseMs })
   });
-  const data = await res.json();
+  const data = await res.json().catch(() => ({}));
   if (data.success) {
     setOfferUiState(true);
   } else {
-    alert(data.error);
+    alert(data.error || 'Could not start offer scraper.');
     if (res.status === 401) checkAuth();
   }
 });
@@ -767,8 +769,16 @@ document.getElementById('btn-tab-start-offers')?.addEventListener('click', () =>
   btnStartOffers.click();
 });
 
+const cfgPriceForceAll = document.getElementById('cfg-price-force-all');
+chkForceAllPrices?.addEventListener('change', () => {
+  if (cfgPriceForceAll) cfgPriceForceAll.checked = chkForceAllPrices.checked;
+});
+cfgPriceForceAll?.addEventListener('change', () => {
+  if (chkForceAllPrices) chkForceAllPrices.checked = cfgPriceForceAll.checked;
+});
+
 btnStartPrices.addEventListener('click', async () => {
-  const forceAll = chkForceAllPrices.checked;
+  const forceAll = Boolean(chkForceAllPrices?.checked || cfgPriceForceAll?.checked);
   const limit = Number(document.getElementById('cfg-price-limit')?.value || 0);
   const workers = Number(document.getElementById('cfg-price-workers')?.value || 3);
   const batchSize = Number(document.getElementById('cfg-price-batch-size')?.value || 60);
@@ -778,11 +788,11 @@ btnStartPrices.addEventListener('click', async () => {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ forceAll, limit, workers, batchSize })
   });
-  const data = await res.json();
+  const data = await res.json().catch(() => ({}));
   if (data.success) {
     setPriceUiState(true);
   } else {
-    alert(data.error);
+    alert(data.error || 'Could not start price scraper.');
     if (res.status === 401) checkAuth();
   }
 });
@@ -840,7 +850,8 @@ function formatRelativeTime(iso) {
 }
 
 function queueBadgeClass(status) {
-  if (status === 'success') return 'badge-success';
+  if (status === 'success' || status === 'completed') return 'badge-success';
+  if (status === 'partial') return 'badge-warn';
   if (status === 'failed' || status === 'cancelled') return 'badge-error';
   if (status === 'awaiting_otp') return 'badge-warn';
   if (status === 'running') return 'badge-running';
@@ -870,7 +881,7 @@ function renderQueueTable(jobs, summary) {
   const filter = queueFilterSelect?.value || 'all';
   const filtered = (jobs || []).filter((j) => {
     if (filter === 'active') return ['queued', 'pending', 'running', 'awaiting_otp'].includes(j.status);
-    if (filter === 'finished') return ['success', 'partial', 'failed', 'cancelled'].includes(j.status);
+    if (filter === 'finished') return ['success', 'completed', 'partial', 'failed', 'cancelled'].includes(j.status);
     return true;
   });
 
@@ -888,7 +899,7 @@ function renderQueueTable(jobs, summary) {
     const errHtml = j.errorMessage ? `<div class="queue-err-line">${escapeHtml(j.errorMessage)}</div>` : '';
     const actionHtml = isActive
       ? `<button type="button" class="btn btn-danger btn-sm" data-cancel-key="${escapeHtml(j.key)}" data-cancel-id="${j.id}">Cancel</button>`
-      : `<span class="hint">${j.status === 'success' ? 'Done' : escapeHtml(j.status)}</span>`;
+      : `<span class="hint">${j.status === 'success' || j.status === 'completed' ? 'Done' : escapeHtml(j.status)}</span>`;
     return `
       <tr>
         <td>
@@ -1119,12 +1130,12 @@ btnStartReviews?.addEventListener('click', async () => {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ marketplace, identifiers, lookbackDays, maxPages: 5 })
   });
-  const data = await res.json();
+  const data = await res.json().catch(() => ({}));
   if (data.success) {
     setReviewsUiState(true);
     refreshQueue();
   } else {
-    alert(data.error);
+    alert(data.error || 'Could not start reviews scraper.');
     if (res.status === 401) checkAuth();
   }
 });

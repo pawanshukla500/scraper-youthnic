@@ -26,6 +26,7 @@ class MyntraWorker extends EventEmitter {
     this.isRunning = false;
     this.shouldAbort = false;
     this.currentJobId = null;
+    this._runSeq = 0;
   }
 
   log(level, message) {
@@ -64,6 +65,7 @@ class MyntraWorker extends EventEmitter {
       throw new Error('Myntra scraper is already running.');
     }
 
+    const myRunSeq = ++this._runSeq;
     this.isRunning = true;
     this.shouldAbort = false;
 
@@ -125,7 +127,8 @@ class MyntraWorker extends EventEmitter {
         maxPages: maxPages || 10,
         maxProducts: maxProducts || 500,
         delayMs: delayMs || 1000,
-        sendWeeklyReport
+        sendWeeklyReport,
+        shouldAbort: () => this.shouldAbort,
       });
 
       this.log('success', `Myntra scrape completed successfully.`);
@@ -144,8 +147,10 @@ class MyntraWorker extends EventEmitter {
       this.emit('error', err);
       throw err;
     } finally {
-      this.isRunning = false;
-      this.currentJobId = null;
+      if (this._runSeq === myRunSeq) {
+        this.isRunning = false;
+        this.currentJobId = null;
+      }
     }
   }
 }

@@ -107,7 +107,10 @@ class AmazonAsinJobManager {
   }
 
   async runScrape({ jobId, asins, mode = 'fast', workers = 3 }) {
-    await this.appendLog(jobId, 'info', `Started scraping ${asins.length} ASINs in ${mode} mode with ${workers} workers`);
+    const numericJobId = Number(jobId);
+    this.activeJobId = numericJobId;
+    this.stopRequested = false;
+    await this.appendLog(numericJobId, 'info', `Started scraping ${asins.length} ASINs in ${mode} mode with ${workers} workers`);
 
     let sharedBrowser = null;
     if (mode === 'browser') {
@@ -126,7 +129,7 @@ class AmazonAsinJobManager {
 
     const worker = async (workerId) => {
       while (jobIndex < asins.length) {
-        if (this.stopRequested && this.activeJobId === jobId) {
+        if (this.stopRequested && this.activeJobId === numericJobId) {
           break;
         }
 
@@ -236,16 +239,20 @@ class AmazonAsinJobManager {
         }
       }
 
-      const finalStatus = this.stopRequested ? 'cancelled' : failCount === asins.length ? 'failed' : 'completed';
+      if (this.activeJobId === numericJobId) {
+        this.activeJobId = null;
+      }
+      const aborted = this.stopRequested;
+      const finalStatus = aborted ? 'cancelled' : failCount === asins.length ? 'failed' : 'completed';
       await amazonAsinDb.query(
         `UPDATE amazon_asin_scrape_jobs
             SET status = $1, processed = $2, ok_count = $3, fail_count = $4, finished_at = now()
           WHERE id = $5`,
-        [finalStatus, processed, okCount, failCount, jobId]
+        [finalStatus, processed, okCount, failCount, numericJobId]
       );
 
       await this.appendLog(
-        jobId,
+        numericJobId,
         'info',
         `Job ${finalStatus}. Processed ${processed}/${asins.length} (OK: ${okCount}, Failed: ${failCount})`
       );

@@ -152,11 +152,18 @@ async function runReviewScrape(opts) {
   let ok = 0;
   let fail = 0;
   let processed = 0;
+  let aborted = false;
+  const shouldAbort = typeof opts.shouldAbort === 'function' ? opts.shouldAbort : () => false;
   const startedAt = Date.now();
 
   try {
     browser = await launchBrowser();
     for (const identifier of identifiers) {
+      if (shouldAbort()) {
+        aborted = true;
+        await appendLog(jobId, 'warn', 'Reviews scrape stopped by user request.');
+        break;
+      }
       processed += 1;
       await appendLog(
         jobId,
@@ -343,13 +350,14 @@ async function runReviewScrape(opts) {
       await sleep(pauseMs());
     }
 
+    const finalStatus = aborted || shouldAbort() ? 'cancelled' : 'completed';
     await reviewsDb.query(
       `UPDATE review_scrape_jobs
-          SET status = 'completed', finished_at = now(), processed = $2, ok_count = $3, fail_count = $4
+          SET status = $5, finished_at = now(), processed = $2, ok_count = $3, fail_count = $4
         WHERE id = $1`,
-      [jobId, processed, ok, fail]
+      [jobId, processed, ok, fail, finalStatus]
     );
-    await appendLog(jobId, 'info', `Done — ok=${ok} fail=${fail} processed=${processed}`);
+    await appendLog(jobId, 'info', `Done (${finalStatus}) — ok=${ok} fail=${fail} processed=${processed}`);
   } catch (err) {
     await reviewsDb.query(
       `UPDATE review_scrape_jobs

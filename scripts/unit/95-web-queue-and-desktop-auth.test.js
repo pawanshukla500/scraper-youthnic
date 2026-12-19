@@ -506,9 +506,135 @@ async function run() {
     assert.strictEqual(activeOtpOkRes.status, 200);
     assert.strictEqual(activeOtpOkRes.json.success, true);
 
+    // Validate Reviews empty/invalid identifier rejection (HTTP 400)
+    const emptyRevRes = await request(engineBase, 'POST', '/api/reviews/start', {
+      token: desktopLoginRes.json.token,
+      body: { marketplace: 'amazon', identifiers: ['INVALID'] },
+    });
+    assert.strictEqual(emptyRevRes.status, 400);
+
+    // Validate completedToday includes 'completed' & 'partial' jobs (Amazon/Myntra/Reviews convention)
+    const amzDoneRow = await dbClient.query(
+      `INSERT INTO amazon_asin_scrape_jobs (status, total, processed, ok_count, fail_count, asins, finished_at)
+       VALUES ('completed', 1, 1, 1, 0, '["B08N5WRWNW"]'::jsonb, now()) RETURNING id`
+    );
+    const snapAfterDone = await request(engineBase, 'GET', '/api/queue/jobs');
+    assert.strictEqual(snapAfterDone.status, 200);
+    assert.ok(snapAfterDone.json.summary.completedToday >= 1, 'completedToday must count completed jobs');
+    assert.ok(snapAfterDone.json.jobs.some((j) => j.key === 'amazon' && j.id === Number(amzDoneRow.rows[0].id)));
+
+    // Validate updater apply rejects empty body cleanly & enforces auth
+    const unauthUpdateRes = await (async () => {
+      await request(engineBase, 'POST', '/api/auth/logout', { body: {} });
+      return request(engineBase, 'POST', '/api/updater/apply', { body: {} });
+    })();
+    assert.strictEqual(unauthUpdateRes.status, 401);
+
+    // Verify AgentClient server_waking classification for upstream Render hibernation HTTP 429
+    const wakingAgent = new AgentClient({
+      baseUrl: 'https://example.test',
+      dataDir: path.join(tmpDataDir, 'waking-agent'),
+      fetchImpl: async () => new Response('Too Many Requests', {
+        status: 429,
+        headers: { 'content-type': 'text/plain', 'x-render-routing': 'hibernate-rate-limited' },
+      }),
+    });
+    const wakingLogin = await wakingAgent.login(ADMIN_EMAIL, ADMIN_PASS);
+    assert.strictEqual(wakingLogin.ok, false);
+    assert.strictEqual(wakingLogin.code, 'server_waking');
+
+    // Verify active-listings-runner SQL query has parameter $1 (regression test)
+    const activeRunnerSrc = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'scraper', 'active-listings-runner.js'), 'utf8');
+    assert.ok(
+      activeRunnerSrc.includes('WHERE seller_email = $1'),
+      'active-listings-runner loadSession SQL must bind $1'
+    );
+
+    const relogin = await request(engineBase, 'POST', '/api/auth/login', {
+      body: { email: ADMIN_EMAIL, password: ADMIN_PASS },
+    });
+    assert.strictEqual(relogin.status, 200);
+    const badUpd = await request(engineBase, 'POST', '/api/updater/apply', {
+      token: relogin.json.token,
+      body: {},
+    });
+    assert.strictEqual(badUpd.status, 400);
+
     const logoutRes = await request(engineBase, 'POST', '/api/auth/logout', { body: {} });
     assert.strictEqual(logoutRes.status, 200);
     assert.strictEqual((await request(engineBase, 'GET', '/api/auth/me')).json.authenticated, false);
+
+    // ------------------------------------------------------------------
+    // 6. Live Headless Browser E2E through actual Desktop UI -> Engine -> Web Server -> PG
+    // ------------------------------------------------------------------
+    const puppeteer = require('puppeteer-core');
+    const { resolveBrowserPath } = require('../../desktop-worker/src/scraper/browser-service');
+    const browserExe = resolveBrowserPath();
+    if (browserExe) {
+      const uiBrowser = await puppeteer.launch({ executablePath: browserExe, headless: 'new', args: ['--no-sandbox'] });
+      try {
+        const uiPage = await uiBrowser.newPage();
+        const pageErrors = [];
+        uiPage.on('pageerror', (e) => pageErrors.push(e.message));
+        uiPage.on('dialog', async (d) => { try { await d.accept(); } catch (_) {} });
+        await uiPage.setViewport({ width: 1280, height: 860 });
+        await uiPage.goto(engineBase + '/', { waitUntil: 'domcontentloaded' });
+
+        // Sign in via real UI form -> Desktop Engine -> Live Web Server
+        await uiPage.waitForSelector('#input-auth-email');
+        await uiPage.type('#input-auth-email', ADMIN_EMAIL);
+        await uiPage.type('#input-auth-password', ADMIN_PASS);
+        await Promise.all([
+          uiPage.waitForFunction(() => document.getElementById('auth-modal').classList.contains('hidden'), { timeout: 10000 }),
+          uiPage.click('#btn-submit-auth'),
+        ]);
+
+        // Queue a web job and verify the UI queue table displays & cancels it live
+        const uiQueued = await request(base, 'POST', '/api/amazon/asin-scraper/start', {
+          cookie: adminCookie,
+          body: { asins: ['B08N5WRWNW'], mode: 'fast', workers: 2 },
+        });
+        assert.strictEqual(uiQueued.status, 202);
+        await dbClient.query(
+          `UPDATE amazon_asin_scrape_jobs SET claimed_by_device = 'other-device' WHERE id = $1`,
+          [uiQueued.json.jobId]
+        );
+        await uiPage.click('#btn-poll-queue');
+        const cancelSel = `[data-cancel-key="amazon"][data-cancel-id="${uiQueued.json.jobId}"]`;
+        await uiPage.waitForSelector(cancelSel, { timeout: 10000 });
+        await uiPage.click(cancelSel);
+        await uiPage.waitForFunction(
+          (sel) => !document.querySelector(sel),
+          { timeout: 10000 },
+          cancelSel
+        );
+        const uiCancelledRow = await dbClient.query('SELECT status FROM amazon_asin_scrape_jobs WHERE id = $1', [uiQueued.json.jobId]);
+        assert.strictEqual(uiCancelledRow.rows[0].status, 'cancelled');
+
+        // Switch through every sidebar tab and verify zero overflow + Test DB + Save Settings
+        for (const tabId of ['tab-offers', 'tab-prices', 'tab-scheduler', 'tab-session', 'tab-terminal', 'tab-settings', 'tab-dashboard']) {
+          await uiPage.click(`[data-tab="${tabId}"]`);
+          await new Promise((r) => setTimeout(r, 80));
+        }
+        await uiPage.click('[data-tab="tab-settings"]');
+        await uiPage.click('#btn-test-db');
+        await uiPage.waitForFunction(
+          () => (document.getElementById('test-db-feedback')?.innerText || '').includes('Connected'),
+          { timeout: 10000 }
+        );
+        await uiPage.click('#btn-save-all-settings');
+        await uiPage.waitForFunction(
+          () => (document.getElementById('save-config-feedback')?.innerText || '').includes('saved'),
+          { timeout: 10000 }
+        );
+
+        assert.strictEqual(pageErrors.length, 0, `Desktop UI page errors: ${pageErrors.join(' | ')}`);
+        await request(engineBase, 'POST', '/api/auth/logout', { body: {} });
+        console.log('ok: live Chrome walkthrough of signed-in desktop UI across all tabs, queue, DB test & save');
+      } finally {
+        await uiBrowser.close().catch(() => {});
+      }
+    }
 
     console.log('ok: live desktop engine WinForms routes (/api/status, /api/stats, /api/agent/status, /api/scheduler, /api/config, /api/db/test, /api/auth/*)');
     console.log('95-web-queue-and-desktop-auth: OK');

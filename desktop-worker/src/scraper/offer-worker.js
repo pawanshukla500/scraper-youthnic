@@ -38,6 +38,7 @@ class OfferWorker extends EventEmitter {
     this.shouldAbort = false;
     this.currentJobId = null;
     this.activeBrowser = null;
+    this._runSeq = 0;
   }
 
   log(level, message) {
@@ -67,11 +68,13 @@ class OfferWorker extends EventEmitter {
     this.emit('cancelled');
   }
 
-  async run({ skipToday = true, maxOffers = 0, existingJobId = null } = {}) {
+  async run({ skipToday = true, maxOffers = 0, pauseMs = 2500, existingJobId = null } = {}) {
     if (this.isRunning) {
       throw new Error('Offer scraper is already running.');
     }
 
+    const myRunSeq = ++this._runSeq;
+    const offerDelayMs = Math.max(500, Math.min(15000, Number(pauseMs) || 2500));
     this.isRunning = true;
     this.shouldAbort = false;
     const startTime = Date.now();
@@ -402,7 +405,7 @@ class OfferWorker extends EventEmitter {
         }
 
         try { cleanupDownloadDir(); } catch (_) {}
-        await sleep(2500);
+        await sleep(offerDelayMs);
       }
 
       // 5. Automatically synchronize catalog into unique_listings for Price Scraper!
@@ -454,12 +457,14 @@ class OfferWorker extends EventEmitter {
       }
       this.emit('error', err);
     } finally {
-      if (this.activeBrowser) {
-        try { await this.activeBrowser.close(); } catch (_) {}
-        this.activeBrowser = null;
+      if (this._runSeq === myRunSeq) {
+        if (this.activeBrowser) {
+          try { await this.activeBrowser.close(); } catch (_) {}
+          this.activeBrowser = null;
+        }
+        this.isRunning = false;
+        this.currentJobId = null;
       }
-      this.isRunning = false;
-      this.currentJobId = null;
     }
   }
 }
