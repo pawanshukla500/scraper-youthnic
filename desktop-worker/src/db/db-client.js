@@ -302,9 +302,28 @@ const OPTIONS_JOB_TABLES = new Set([
   'review_scrape_jobs',
 ]);
 
+async function ensureRootModuleSchemas() {
+  const candidates = [
+    path.resolve(__dirname, '..', '..', '..', 'src'),
+    path.resolve(__dirname, '..', '..', 'src'),
+    path.resolve(process.cwd(), 'src'),
+  ];
+  const rootSrc = candidates.find((c) => fs.existsSync(path.join(c, 'db', 'offerDb.js')));
+  if (!rootSrc) return;
+  for (const mod of ['offerDb', 'priceDb', 'amazonAsinDb', 'myntraDb', 'reviewsDb']) {
+    try {
+      const m = require(path.join(rootSrc, 'db', `${mod}.js`));
+      if (m && typeof m.ensureSchema === 'function') {
+        await m.ensureSchema();
+      }
+    } catch (_) {}
+  }
+}
+
 async function ensureSchema() {
   if (schemaChecked) return;
   await query(SCHEMA_SQL);
+  await ensureRootModuleSchemas();
   try {
     await query(`ALTER TABLE listing_selling_prices ADD COLUMN IF NOT EXISTS attempt_count INT NOT NULL DEFAULT 0;`);
   } catch (_) {}
@@ -343,6 +362,128 @@ async function ensureSchema() {
 
 let listenerClient = null;
 let listenerReconnectTimeout = null;
+
+function isQueueListenerConnected() {
+  return Boolean(listenerClient);
+}
+
+const QUEUE_SPECS = [
+  {
+    key: 'offers',
+    table: 'scrape_jobs',
+    label: 'Flipkart Offers',
+    sql: `SELECT id, status, COALESCE(processed, 0) AS processed, COALESCE(total_offers, 0) AS total,
+                 0 AS ok_count, 0 AS fail_count, triggered_by, claimed_by_device, claimed_at,
+                 started_at, finished_at, error_message
+          FROM scrape_jobs ORDER BY id DESC LIMIT $1`,
+  },
+  {
+    key: 'prices',
+    table: 'price_scrape_jobs',
+    label: 'Selling Prices',
+    sql: `SELECT id, status, COALESCE(processed, 0) AS processed, COALESCE(total, 0) AS total,
+                 COALESCE(ok_count, 0) AS ok_count, COALESCE(fail_count, 0) AS fail_count,
+                 triggered_by, claimed_by_device, claimed_at, started_at, finished_at, error_message
+          FROM price_scrape_jobs ORDER BY id DESC LIMIT $1`,
+  },
+  {
+    key: 'recall',
+    table: 'recall_scrape_jobs',
+    label: 'FBF Recalls',
+    sql: `SELECT id, status, COALESCE(processed, 0) AS processed, COALESCE(total_recalls, 0) AS total,
+                 COALESCE(appended_rows, 0) AS ok_count, COALESCE(skipped, 0) AS fail_count,
+                 triggered_by, claimed_by_device, claimed_at, started_at, finished_at, error_message
+          FROM recall_scrape_jobs ORDER BY id DESC LIMIT $1`,
+  },
+  {
+    key: 'activeListings',
+    table: 'active_listing_jobs',
+    label: 'Active Listings',
+    sql: `SELECT id, status, COALESCE(updated_listings, 0) AS processed, COALESCE(total_listings, 0) AS total,
+                 COALESCE(new_listings, 0) AS ok_count, 0 AS fail_count,
+                 triggered_by, claimed_by_device, claimed_at, started_at, finished_at, error_message
+          FROM active_listing_jobs ORDER BY id DESC LIMIT $1`,
+  },
+  {
+    key: 'amazon',
+    table: 'amazon_asin_scrape_jobs',
+    label: 'Amazon ASINs',
+    sql: `SELECT id, status, COALESCE(processed, 0) AS processed, COALESCE(total, 0) AS total,
+                 COALESCE(ok_count, 0) AS ok_count, COALESCE(fail_count, 0) AS fail_count,
+                 triggered_by, claimed_by_device, claimed_at, COALESCE(started_at, created_at) AS started_at,
+                 finished_at, error_message
+          FROM amazon_asin_scrape_jobs ORDER BY id DESC LIMIT $1`,
+  },
+  {
+    key: 'myntra',
+    table: 'myntra_scrape_jobs',
+    label: 'Myntra Catalog',
+    sql: `SELECT id, status, COALESCE(processed, 0) AS processed, COALESCE(total, 0) AS total,
+                 COALESCE(ok_count, 0) AS ok_count, COALESCE(fail_count, 0) AS fail_count,
+                 triggered_by, claimed_by_device, claimed_at, started_at, finished_at, error_message
+          FROM myntra_scrape_jobs ORDER BY id DESC LIMIT $1`,
+  },
+  {
+    key: 'reviews',
+    table: 'review_scrape_jobs',
+    label: 'Product Reviews',
+    sql: `SELECT id, status, COALESCE(processed, 0) AS processed, COALESCE(total, 0) AS total,
+                 COALESCE(ok_count, 0) AS ok_count, COALESCE(fail_count, 0) AS fail_count,
+                 triggered_by, claimed_by_device, claimed_at, started_at, finished_at, error_message
+          FROM review_scrape_jobs ORDER BY id DESC LIMIT $1`,
+  },
+];
+
+async function getQueueJobsSnapshot({ limitPerTable = 8, currentDeviceId = null } = {}) {
+  const jobs = [];
+  for (const spec of QUEUE_SPECS) {
+    try {
+      const res = await query(spec.sql, [limitPerTable]);
+      for (const r of res.rows) {
+        jobs.push({
+          key: spec.key,
+          table: spec.table,
+          label: spec.label,
+          id: Number(r.id),
+          status: r.status,
+          processed: Number(r.processed || 0),
+          total: Number(r.total || 0),
+          okCount: Number(r.ok_count || 0),
+          failCount: Number(r.fail_count || 0),
+          triggeredBy: r.triggered_by || 'manual',
+          claimedByDevice: r.claimed_by_device || null,
+          thisDevice: Boolean(currentDeviceId && r.claimed_by_device && r.claimed_by_device === currentDeviceId),
+          claimedAt: r.claimed_at || null,
+          startedAt: r.started_at || null,
+          finishedAt: r.finished_at || null,
+          errorMessage: r.error_message || null,
+          waitingOtp: r.status === 'awaiting_otp',
+        });
+      }
+    } catch (err) {
+      if (err && err.code === '42P01') continue;
+    }
+  }
+  const rank = (s) => (s === 'awaiting_otp' ? 0 : s === 'running' ? 1 : (s === 'queued' || s === 'pending') ? 2 : 3);
+  jobs.sort((a, b) => {
+    const ra = rank(a.status);
+    const rb = rank(b.status);
+    if (ra !== rb) return ra - rb;
+    const ta = a.startedAt ? new Date(a.startedAt).getTime() : 0;
+    const tb = b.startedAt ? new Date(b.startedAt).getTime() : 0;
+    return tb - ta || b.id - a.id;
+  });
+  const today = new Date().toISOString().slice(0, 10);
+  const summary = {
+    queued: jobs.filter((j) => j.status === 'queued' || j.status === 'pending').length,
+    running: jobs.filter((j) => j.status === 'running').length,
+    awaitingOtp: jobs.filter((j) => j.status === 'awaiting_otp').length,
+    completedToday: jobs.filter((j) => j.status === 'success' && String(j.finishedAt || j.startedAt || '').slice(0, 10) === today).length,
+    failedToday: jobs.filter((j) => j.status === 'failed' && String(j.finishedAt || j.startedAt || '').slice(0, 10) === today).length,
+    listenerConnected: isQueueListenerConnected(),
+  };
+  return { jobs: jobs.slice(0, 40), summary };
+}
 
 function startQueueListener(onNotification, onLog) {
   if (listenerClient) {
@@ -452,4 +593,7 @@ module.exports = {
   getDatabaseUrl,
   updateDatabaseUrl,
   startQueueListener,
+  isQueueListenerConnected,
+  getQueueJobsSnapshot,
+  QUEUE_SPECS,
 };

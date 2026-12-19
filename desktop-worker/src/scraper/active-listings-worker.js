@@ -19,6 +19,7 @@ function findRootSrc() {
 
 const rootSrc = findRootSrc();
 const { runActiveListingsScrape } = require(path.join(rootSrc, 'scraper', 'active-listings-runner'));
+const otpBus = require(path.join(rootSrc, 'utils', 'otp-bus'));
 
 class ActiveListingsWorker extends EventEmitter {
   constructor() {
@@ -26,6 +27,65 @@ class ActiveListingsWorker extends EventEmitter {
     this.isRunning = false;
     this.shouldAbort = false;
     this.currentJobId = null;
+    this._otpRelayTimer = null;
+  }
+
+  submitOtp(jobId, code) {
+    const id = Number(jobId || this.currentJobId);
+    if (!id) throw new Error('No Active Listings job is waiting for an OTP right now.');
+    const clean = String(code || '').trim();
+    if (!clean) throw new Error('OTP code is required.');
+    otpBus.submitOtp(`active_listings:${id}`, clean);
+    db.query(`UPDATE active_listing_jobs SET status = 'running' WHERE id = $1 AND status = 'awaiting_otp'`, [id]).catch(() => {});
+    this.log('info', `OTP submitted for Active Listings Job #${id}.`);
+    return { jobId: id };
+  }
+
+  /**
+   * Claim OTP codes relayed via active_listings_otp_relay when submitted from the web dashboard.
+   */
+  async claimRelayedOtp() {
+    if (!this.isRunning || this.currentJobId == null) return 0;
+    let rows = [];
+    try {
+      const res = await db.query(
+        `SELECT id, job_id, code FROM active_listings_otp_relay
+         WHERE consumed_at IS NULL AND job_id = $1 ORDER BY id`,
+        [this.currentJobId]
+      );
+      rows = res.rows;
+    } catch (_) {
+      return 0;
+    }
+    let handled = 0;
+    for (const row of rows) {
+      try {
+        otpBus.submitOtp(`active_listings:${Number(row.job_id)}`, String(row.code).trim());
+        await db.query('UPDATE active_listings_otp_relay SET consumed_at = now() WHERE id = $1', [row.id]);
+        await db.query(`UPDATE active_listing_jobs SET status = 'running' WHERE id = $1 AND status = 'awaiting_otp'`, [Number(row.job_id)]).catch(() => {});
+        this.log('info', `Relayed OTP delivered for Active Listings Job #${row.job_id}.`);
+        handled += 1;
+      } catch (_) {}
+    }
+    try {
+      await db.query(`DELETE FROM active_listings_otp_relay WHERE consumed_at < now() - interval '1 day'`);
+    } catch (_) {}
+    return handled;
+  }
+
+  startOtpRelayPolling(intervalMs = 4000) {
+    this.stopOtpRelayPolling();
+    this._otpRelayTimer = setInterval(() => {
+      this.claimRelayedOtp().catch(() => {});
+    }, intervalMs);
+    if (typeof this._otpRelayTimer.unref === 'function') this._otpRelayTimer.unref();
+  }
+
+  stopOtpRelayPolling() {
+    if (this._otpRelayTimer) {
+      clearInterval(this._otpRelayTimer);
+      this._otpRelayTimer = null;
+    }
   }
 
   log(level, message) {
@@ -99,15 +159,19 @@ class ActiveListingsWorker extends EventEmitter {
         } catch (_) {}
       };
 
-      // 3. Execute active listings scrape
+      // 3. Execute active listings scrape with cross-process OTP relay polling
+      this.startOtpRelayPolling();
       const outcome = await runActiveListingsScrape({
         jobId: this.currentJobId,
         triggeredBy,
         isAborted: () => this.shouldAbort,
         log: logAdapter,
         onPreview: (img) => this.emit('preview', { jobId: this.currentJobId, image: img }),
-        onOtpRequired: () => {
+        onOtpRequired: async () => {
           this.log('warn', 'OTP required for Active Listings login. Please enter OTP.');
+          try {
+            await db.query(`UPDATE active_listing_jobs SET status = 'awaiting_otp' WHERE id = $1`, [this.currentJobId]);
+          } catch (_) {}
           this.emit('otp_required', { jobId: this.currentJobId });
         }
       });
@@ -128,6 +192,7 @@ class ActiveListingsWorker extends EventEmitter {
       this.emit('error', err);
       throw err;
     } finally {
+      this.stopOtpRelayPolling();
       this.isRunning = false;
       this.currentJobId = null;
     }

@@ -373,6 +373,14 @@ CREATE TABLE IF NOT EXISTS recall_otp_relay (
   consumed_at TIMESTAMPTZ
 );
 CREATE INDEX IF NOT EXISTS idx_recall_otp_relay_open ON recall_otp_relay(job_id) WHERE consumed_at IS NULL;
+CREATE TABLE IF NOT EXISTS active_listings_otp_relay (
+  id          SERIAL PRIMARY KEY,
+  job_id      INTEGER NOT NULL,
+  code        TEXT NOT NULL,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+  consumed_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_active_listings_otp_relay_open ON active_listings_otp_relay(job_id) WHERE consumed_at IS NULL;
 `;
 
 let schemaReady = false;
