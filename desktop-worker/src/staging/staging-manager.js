@@ -5,8 +5,8 @@ const path = require('path');
 const db = require('../db/db-client');
 
 function resolveDataDir() {
-  if (process.env.WORKER_DATA_DIR && fs.existsSync(process.env.WORKER_DATA_DIR)) {
-    return process.env.WORKER_DATA_DIR;
+  if (process.env.WORKER_DATA_DIR) {
+    return path.resolve(process.env.WORKER_DATA_DIR);
   }
   const candidates = [
     path.resolve(__dirname, '..', '..', 'data'),

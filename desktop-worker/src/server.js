@@ -309,6 +309,12 @@ function applyRemoteGrant(grant) {
 
 agentClient.on('grant', (grant) => applyRemoteGrant(grant));
 agentClient.on('state', (state) => {
+  if (state === 'signed-out') {
+    const cleared = authService.clearLocalAgentSession();
+    if (cleared) {
+      broadcastSSE('auth_change', { authenticated: false, user: null });
+    }
+  }
   addLog('Agent', 'info', `Agent state: ${state}`);
   broadcastSSE('agent_state', { agent: agentClient.getStatus() });
 });
@@ -602,19 +608,31 @@ app.post('/api/sessions/:marketplace/validate', requireAuth, async (req, res) =>
   if (!['flipkart', 'amazon', 'myntra'].includes(marketplace)) {
     return res.status(400).json({ error: `Unknown marketplace: ${marketplace}` });
   }
-  const result = await marketplaceAuth.validateSession(marketplace, {
-    notify: (msg) => addLog('Session', 'info', msg),
-    updatedByDevice: agentClient.deviceId,
-  });
-  const { page, ...rest } = result;
-  void page;
-  res.json({ success: true, marketplace, ...rest });
+  try {
+    const result = await marketplaceAuth.validateSession(marketplace, {
+      notify: (msg) => addLog('Session', 'info', msg),
+      updatedByDevice: agentClient.deviceId,
+    });
+    const { page, ...rest } = result;
+    void page;
+    return res.json({ success: true, marketplace, ...rest });
+  } catch (err) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
 });
 
 // 1. Status & Health
 app.get('/api/status', async (req, res) => {
-  const dbTest = await db.testConnection();
-  const loginState = await browserService.checkSavedLoginState();
+  let dbTest = { ok: false, error: 'Database status unavailable' };
+  let loginState = { loggedIn: false, reason: 'check_failed' };
+  try {
+    dbTest = await db.testConnection();
+  } catch (err) {
+    dbTest = { ok: false, error: err.message };
+  }
+  try {
+    loginState = await browserService.checkSavedLoginState();
+  } catch (_) {}
   const cfg = getConfig();
   const currentUser = authService.getSavedUser();
   const stagingStats = stagingManager.getStagingStats();
@@ -654,28 +672,36 @@ app.get('/api/status', async (req, res) => {
 
 // 1b. Shared Server Request Queue & Worker Job History
 app.get('/api/queue/jobs', async (req, res) => {
-  const snapshot = await db.getQueueJobsSnapshot({
-    currentDeviceId: agentClient.deviceId,
-  });
-  res.json({
-    success: true,
-    deviceId: agentClient.deviceId,
-    serverUrl: agentClient.serverUrl,
-    ...snapshot,
-  });
+  try {
+    const snapshot = await db.getQueueJobsSnapshot({
+      currentDeviceId: agentClient.deviceId,
+    });
+    res.json({
+      success: true,
+      deviceId: agentClient.deviceId,
+      serverUrl: agentClient.serverUrl,
+      ...snapshot,
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message, jobs: [], summary: { queued: 0, running: 0, awaitingOtp: 0, completedToday: 0, failedToday: 0, listenerConnected: db.isQueueListenerConnected() } });
+  }
 });
 
 app.post('/api/queue/poll', requireAuth, async (req, res) => {
-  await checkRemotePendingJobs();
-  const snapshot = await db.getQueueJobsSnapshot({
-    currentDeviceId: agentClient.deviceId,
-  });
-  addLog('Queue', 'info', `Manual queue sync checked (${snapshot.summary.queued} queued, ${snapshot.summary.running} running).`);
-  res.json({
-    success: true,
-    deviceId: agentClient.deviceId,
-    ...snapshot,
-  });
+  try {
+    await checkRemotePendingJobs();
+    const snapshot = await db.getQueueJobsSnapshot({
+      currentDeviceId: agentClient.deviceId,
+    });
+    addLog('Queue', 'info', `Manual queue sync checked (${snapshot.summary.queued} queued, ${snapshot.summary.running} running).`);
+    res.json({
+      success: true,
+      deviceId: agentClient.deviceId,
+      ...snapshot,
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
 });
 
 app.post('/api/queue/jobs/:key/:id/cancel', requireAuth, async (req, res) => {
@@ -694,29 +720,37 @@ app.post('/api/queue/jobs/:key/:id/cancel', requireAuth, async (req, res) => {
   if (!spec || !Number.isInteger(id) || id < 1) {
     return res.status(400).json({ error: 'Invalid queue job reference.' });
   }
-  const targetWorker = workerMap[key];
-  if (targetWorker && targetWorker.isRunning && Number(targetWorker.currentJobId) === id) {
-    await targetWorker.stop();
-  } else {
-    await db.query(
-      `UPDATE ${spec.table}
-       SET status = 'cancelled', error_message = COALESCE(error_message, 'Cancelled from Desktop App'), finished_at = now()
-       WHERE id = $1 AND status IN ('queued','pending','running','awaiting_otp')`,
-      [id]
-    );
-    await db.query('SELECT pg_notify($1, $2)', [
-      'job_queue_events',
-      JSON.stringify({ table: spec.table, id, status: 'cancelled' }),
-    ]).catch(() => {});
+  try {
+    const targetWorker = workerMap[key];
+    if (targetWorker && targetWorker.isRunning && Number(targetWorker.currentJobId) === id) {
+      await targetWorker.stop();
+    } else {
+      await db.query(
+        `UPDATE ${spec.table}
+         SET status = 'cancelled', error_message = COALESCE(error_message, 'Cancelled from Desktop App'), finished_at = now()
+         WHERE id = $1 AND status IN ('queued','pending','running','awaiting_otp')`,
+        [id]
+      );
+      await db.query('SELECT pg_notify($1, $2)', [
+        'job_queue_events',
+        JSON.stringify({ table: spec.table, id, status: 'cancelled' }),
+      ]).catch(() => {});
+    }
+    addLog('Queue', 'warn', `Cancelled ${spec.label} Job #${id}.`);
+    return res.json({ success: true, key, id, status: 'cancelled' });
+  } catch (err) {
+    return res.status(500).json({ success: false, error: err.message });
   }
-  addLog('Queue', 'warn', `Cancelled ${spec.label} Job #${id}.`);
-  res.json({ success: true, key, id, status: 'cancelled' });
 });
 
 // 2. Database Stats
 app.get('/api/stats', async (req, res) => {
-  const stats = await db.getDbStats();
-  res.json(stats);
+  try {
+    const stats = await db.getDbStats();
+    res.json(stats);
+  } catch (err) {
+    res.status(500).json({ error: err.message, totalOffers: 0, totalOfferListings: 0, totalUniqueListings: 0, todayPrices: 0 });
+  }
 });
 
 // 3. Staging Queue Status
@@ -725,8 +759,12 @@ app.get('/api/staging/status', (req, res) => {
 });
 
 app.post('/api/staging/flush', requireAuth, async (req, res) => {
-  const result = await stagingManager.flushPendingStagedData((m) => addLog('Staging', 'info', m));
-  res.json(result);
+  try {
+    const result = await stagingManager.flushPendingStagedData((m) => addLog('Staging', 'info', m));
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
 });
 
 // 4. Offer Scraper Controls (Guarded with requireAuth)
@@ -734,14 +772,18 @@ app.post('/api/offers/start', requireAuth, async (req, res) => {
   if (offerWorker.isRunning) {
     return res.status(400).json({ error: 'Offer scraper is already running.' });
   }
-  const { skipToday = true, maxOffers = 0 } = req.body || {};
-  offerWorker.run({ skipToday, maxOffers }).catch(() => {});
+  const { skipToday = true, maxOffers = 0, pauseMs = 2500 } = req.body || {};
+  offerWorker.run({ skipToday, maxOffers, pauseMs }).catch(() => {});
   res.json({ success: true, message: 'Offer scraper started.' });
 });
 
 app.post('/api/offers/stop', requireAuth, async (req, res) => {
-  await offerWorker.stop();
-  res.json({ success: true, message: 'Offer scraper stopped.' });
+  try {
+    await offerWorker.stop();
+    res.json({ success: true, message: 'Offer scraper stopped.' });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
 });
 
 // 5. Price Scraper Controls (Guarded with requireAuth)
@@ -749,14 +791,22 @@ app.post('/api/prices/start', requireAuth, async (req, res) => {
   if (priceWorker.isRunning) {
     return res.status(400).json({ error: 'Price scraper is already running.' });
   }
-  const { forceAll = false, limit = 0, batchSize = 60, workers = 3 } = req.body || {};
+  const cfg = getConfig();
+  const body = req.body || {};
+  const workers = Number(body.workers || cfg.priceWorkers || cfg.scraping?.priceWorkers || 3);
+  const batchSize = Number(body.batchSize || cfg.priceBatchSize || cfg.scraping?.priceBatchSize || 60);
+  const { forceAll = false, limit = 0 } = body;
   priceWorker.run({ forceAll, limit, batchSize, workers }).catch(() => {});
   res.json({ success: true, message: 'Price scraper started.' });
 });
 
 app.post('/api/prices/stop', requireAuth, async (req, res) => {
-  await priceWorker.stop();
-  res.json({ success: true, message: 'Price scraper stopped.' });
+  try {
+    await priceWorker.stop();
+    res.json({ success: true, message: 'Price scraper stopped.' });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
 });
 
 // 6. Full Pipeline (Guarded with requireAuth)
@@ -870,19 +920,37 @@ app.post('/api/myntra/stop', requireAuth, async (req, res) => {
 // 7f. Reviews Scraper Controls
 app.post('/api/reviews/start', requireAuth, async (req, res) => {
   if (reviewsWorker.isRunning) return res.status(400).json({ error: 'Reviews scraper is already running.' });
-  const { marketplace = 'flipkart', identifiers = [], lookbackDays = 20, maxPages = 10, purgePrevious = false } = req.body || {};
-  reviewsWorker.run({ marketplace, identifiers, lookbackDays, maxPages, purgePrevious, triggeredBy: req.user?.email || 'desktop-manual' }).catch(() => {});
-  res.json({ success: true, message: 'Reviews scraper started.' });
+  const { marketplace = 'flipkart', identifiers = [], rawText = '', lookbackDays = 20, maxPages = 10, purgePrevious = false } = req.body || {};
+  const mp = String(marketplace || 'flipkart').toLowerCase();
+  if (!['flipkart', 'amazon'].includes(mp)) {
+    return res.status(400).json({ error: 'Marketplace must be flipkart or amazon.' });
+  }
+  const rawInput = Array.isArray(identifiers) && identifiers.length ? identifiers : rawText;
+  const cleaned = typeof reviewsWorker.cleanIdentifiers === 'function' ? reviewsWorker.cleanIdentifiers(rawInput, mp) : [];
+  if (!cleaned.length) {
+    const hint = mp === 'amazon' ? '10-character Amazon ASIN (e.g. B08N5WRWNW)' : 'Flipkart FSN (8-24 alphanumeric chars)';
+    return res.status(400).json({ error: `Enter at least one valid ${hint}.` });
+  }
+  reviewsWorker.run({ marketplace: mp, identifiers: cleaned, lookbackDays, maxPages, purgePrevious, triggeredBy: req.user?.email || 'desktop-manual' }).catch(() => {});
+  res.json({ success: true, count: cleaned.length, message: `Reviews scraper started (${cleaned.length} ${mp} product(s)).` });
 });
 
 app.post('/api/reviews/stop', requireAuth, async (req, res) => {
-  await reviewsWorker.stop();
-  res.json({ success: true, message: 'Reviews scraper stopped.' });
+  try {
+    await reviewsWorker.stop();
+    res.json({ success: true, message: 'Reviews scraper stopped.' });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
 });
 
 app.post('/api/recalls/stop', requireAuth, async (req, res) => {
-  await recallWorker.stop();
-  res.json({ success: true, message: 'FBF Recall scraper stopped.' });
+  try {
+    await recallWorker.stop();
+    res.json({ success: true, message: 'FBF Recall scraper stopped.' });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
 });
 
 app.get('/api/recalls/status', (req, res) => {
@@ -981,8 +1049,8 @@ app.post('/api/updater/apply-pending', requireAuth, async (req, res) => {
   res.json({ success: true, applied: true, updater: status });
 });
 
-app.post('/api/updater/apply', async (req, res) => {
-  const { downloadUrl } = req.body;
+app.post('/api/updater/apply', requireAuth, async (req, res) => {
+  const { downloadUrl } = req.body || {};
   if (!downloadUrl) return res.status(400).json({ error: 'Missing downloadUrl.' });
   
   addLog('Updater', 'info', 'Downloading update package from GitHub Releases...');
@@ -1029,18 +1097,30 @@ app.post('/api/config', requireAuth, (req, res) => {
     ...body,
     allowInsecureServer: nextAllowInsecure,
     ...(normalizedServerUrl ? { serverUrl: normalizedServerUrl } : {}),
+    scraping: {
+      ...(current.scraping && typeof current.scraping === 'object' ? current.scraping : {}),
+      ...(body.priceWorkers != null ? { priceWorkers: Number(body.priceWorkers) } : {}),
+      ...(body.priceBatchSize != null ? { priceBatchSize: Number(body.priceBatchSize) } : {}),
+    },
   };
   saveConfig(updated);
   if (body.databaseUrl) {
     db.updateDatabaseUrl(body.databaseUrl);
+    if (bootDatabaseUrl && body.databaseUrl !== bootDatabaseUrl) {
+      requestRestart('the database connection setting was updated');
+    }
   }
   res.json({ success: true, config: updated, agent: agentClient.getStatus() });
 });
 
 app.post('/api/db/test', async (req, res) => {
-  const { databaseUrl } = req.body;
-  const result = await db.testConnection(databaseUrl);
-  res.json(result);
+  try {
+    const { databaseUrl } = req.body || {};
+    const result = await db.testConnection(databaseUrl);
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err.message });
+  }
 });
 
 app.get('/api/logs', (req, res) => {
@@ -1055,6 +1135,10 @@ if (process.env.DESKTOP_NO_AUTOSTART !== '1') {
   agentClient.restore().then((restored) => {
     if (restored.restored) {
       addLog('Agent', 'success', `Agent session restored (${restored.state}) as ${restored.user?.email || 'user'}.`);
+    } else if (restored.expired) {
+      const cleared = authService.clearLocalAgentSession();
+      if (cleared) broadcastSSE('auth_change', { authenticated: false, user: null });
+      addLog('Agent', 'warn', 'Saved web console session expired; please sign in again.');
     }
   }).catch(() => {});
   cronManager.start();

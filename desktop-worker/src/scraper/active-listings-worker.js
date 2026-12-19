@@ -28,6 +28,7 @@ class ActiveListingsWorker extends EventEmitter {
     this.shouldAbort = false;
     this.currentJobId = null;
     this._otpRelayTimer = null;
+    this._runSeq = 0;
   }
 
   submitOtp(jobId, code) {
@@ -115,6 +116,7 @@ class ActiveListingsWorker extends EventEmitter {
       throw new Error('Active listings scraper is already running.');
     }
 
+    const myRunSeq = ++this._runSeq;
     this.isRunning = true;
     this.shouldAbort = false;
 
@@ -192,9 +194,11 @@ class ActiveListingsWorker extends EventEmitter {
       this.emit('error', err);
       throw err;
     } finally {
-      this.stopOtpRelayPolling();
-      this.isRunning = false;
-      this.currentJobId = null;
+      if (this._runSeq === myRunSeq) {
+        this.stopOtpRelayPolling();
+        this.isRunning = false;
+        this.currentJobId = null;
+      }
     }
   }
 }

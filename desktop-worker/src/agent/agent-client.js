@@ -42,6 +42,25 @@ function assertUsableServerUrl(serverUrl, { allowInsecure = false, config = {} }
 
 const FIREWALL_MESSAGE = "The server's firewall (Cloudflare) is challenging this app instead of passing the request through. "
   + 'An administrator must allow /api/desktop/* in Cloudflare (a WAF "Skip" rule), then try again.';
+const WAKING_MESSAGE = 'The web server is waking up from hosting hibernation or temporarily busy (HTTP 429/503). Wait 30 seconds and try again.';
+
+function isServerWakingResponse(res, json) {
+  try {
+    const header = (name) => (res && res.headers && typeof res.headers.get === 'function' ? String(res.headers.get(name) || '') : '');
+    const renderRouting = header('x-render-routing').toLowerCase();
+    const contentType = header('content-type').toLowerCase();
+    if (renderRouting.includes('hibernate')) return true;
+    if ((res.status === 429 || res.status === 502 || res.status === 503 || res.status === 504)
+      && !isFirewallChallenge(res)
+      && (!json || (!json.code && !json.error))
+      && !contentType.includes('application/json')) {
+      return true;
+    }
+    return false;
+  } catch (_) {
+    return false;
+  }
+}
 
 /**
  * Cloudflare answers non-browser clients with an HTML "Just a moment..." challenge (usually HTTP 429/403) when a
@@ -188,6 +207,12 @@ class AgentClient extends EventEmitter {
         const err = new Error(FIREWALL_MESSAGE);
         err.status = res.status;
         err.code = 'firewall_challenge';
+        throw err;
+      }
+      if (!res.ok && isServerWakingResponse(res, json)) {
+        const err = new Error(WAKING_MESSAGE);
+        err.status = res.status;
+        err.code = 'server_waking';
         throw err;
       }
       if (!res.ok) {
@@ -377,4 +402,4 @@ class AgentClient extends EventEmitter {
   }
 }
 
-module.exports = { AgentClient, resolveServerUrl, assertUsableServerUrl, isFirewallChallenge, DEFAULT_SERVER_URL };
+module.exports = { AgentClient, resolveServerUrl, assertUsableServerUrl, isFirewallChallenge, isServerWakingResponse, DEFAULT_SERVER_URL };

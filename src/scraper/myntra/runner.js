@@ -526,7 +526,7 @@ async function clickNextListingPage(page) {
   return true;
 }
 
-async function collectListings({ jobId, category, maxPages, maxProducts, delayMs, browser = null }) {
+async function collectListings({ jobId, category, maxPages, maxProducts, delayMs, browser = null, shouldAbort = () => false }) {
   const byProduct = new Map();
   let globalRank = 0;
   const pages = clampInt(maxPages ?? category.maxPages, category.maxPages || 10, 1, 10);
@@ -551,6 +551,7 @@ async function collectListings({ jobId, category, maxPages, maxProducts, delayMs
     await waitForListingCards(page);
 
     for (let pageNo = 1; pageNo <= pages; pageNo += 1) {
+      if (shouldAbort()) break;
       await appendLog(jobId, 'info', `${category.label}: scrolling page ${pageNo}/${pages}`);
       let payload = null;
       for (let attempt = 1; attempt <= 3; attempt += 1) {
@@ -622,6 +623,7 @@ async function runMyntraScrape({
   delayMs = null,
   scrapeDate = null,
   sendWeeklyReport = false,
+  shouldAbort = () => false,
 } = {}) {
   await myntraDb.ensureSchema();
   const date = scrapeDate || todayIst();
@@ -679,6 +681,7 @@ async function runMyntraScrape({
   try {
     listingBrowser = await launchBrowser();
     for (const category of resolvedCategories) {
+      if (shouldAbort()) break;
       const categoryListings = await collectListings({
         jobId,
         category,
@@ -686,6 +689,7 @@ async function runMyntraScrape({
         maxProducts: category.maxProducts,
         delayMs: category.delayMs,
         browser: listingBrowser,
+        shouldAbort,
       });
       await persistListingSnapshots({
         jobId,
@@ -709,6 +713,10 @@ async function runMyntraScrape({
     await appendLog(jobId, 'info', `Collected ${listings.length} category/product row(s) from listing pages`);
 
     for (const listing of listings) {
+      if (shouldAbort()) {
+        await appendLog(jobId, 'warn', 'Myntra scrape stopped by user request.');
+        break;
+      }
       processed += 1;
       try {
         const productUrl = listing.productUrl || absoluteMyntraUrl(listing.landingPageUrl);
@@ -778,6 +786,18 @@ async function runMyntraScrape({
       }
     } catch (err) {
       await appendLog(jobId, 'warn', `Analysis/report step skipped: ${err.message}`);
+    }
+
+    if (shouldAbort()) {
+      await myntraDb.query(
+        `UPDATE myntra_scrape_jobs
+         SET status = 'cancelled', finished_at = now(), processed = $1, ok_count = $2, fail_count = $3
+         WHERE id = $4`,
+        [processed, ok, fail, jobId]
+      );
+      clearStaleChromeProfiles({ olderThanMs: 60 * 60 * 1000 });
+      await appendLog(jobId, 'warn', `Myntra scrape cancelled: processed=${processed}`);
+      return { ok, fail, processed, total: listings.length, categories: selectedIds, status: 'cancelled' };
     }
 
     await myntraDb.query(

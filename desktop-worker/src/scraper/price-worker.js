@@ -75,6 +75,7 @@ class PriceWorker extends EventEmitter {
     this.shouldAbort = false;
     this.currentJobId = null;
     this.activeBrowser = null;
+    this._runSeq = 0;
   }
 
   log(level, message) {
@@ -221,6 +222,7 @@ class PriceWorker extends EventEmitter {
       throw new Error('Price scraper is already running.');
     }
 
+    const myRunSeq = ++this._runSeq;
     this.isRunning = true;
     this.shouldAbort = false;
     const startTime = Date.now();
@@ -316,7 +318,6 @@ class PriceWorker extends EventEmitter {
         }
         this.emit('progress', { processed: 0, total: 0, okCount: 0, failCount: 0, percent: 100 });
         this.emit('complete', { totalListings: 0, okCount: 0, failCount: 0, durationSec: 0 });
-        this.isRunning = false;
         return;
       }
 
@@ -475,11 +476,14 @@ class PriceWorker extends EventEmitter {
       }
       this.emit('error', err);
     } finally {
-      if (this.activeBrowser) {
-        try { await this.activeBrowser.close(); } catch (_) {}
-        this.activeBrowser = null;
+      if (this._runSeq === myRunSeq) {
+        if (this.activeBrowser) {
+          try { await this.activeBrowser.close(); } catch (_) {}
+          this.activeBrowser = null;
+        }
+        this.isRunning = false;
+        this.currentJobId = null;
       }
-      this.isRunning = false;
     }
   }
 }

@@ -105,7 +105,7 @@ async function persistSession(page, email) {
 }
 
 async function loadSession(email) {
-  let { rows } = await db.query('SELECT * FROM seller_sessions WHERE seller_email = ', [email]);
+  let { rows } = await db.query('SELECT * FROM seller_sessions WHERE seller_email = $1', [email]);
   if (!rows.length) {
     const fallback = await db.query('SELECT * FROM seller_sessions WHERE is_logged_in = true ORDER BY updated_at DESC LIMIT 1');
     rows = fallback.rows;

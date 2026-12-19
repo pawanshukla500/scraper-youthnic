@@ -26,6 +26,7 @@ class AmazonWorker extends EventEmitter {
     this.isRunning = false;
     this.shouldAbort = false;
     this.currentJobId = null;
+    this._runSeq = 0;
   }
 
   log(level, message) {
@@ -50,6 +51,7 @@ class AmazonWorker extends EventEmitter {
       throw new Error('Amazon ASIN scraper is already running.');
     }
 
+    const myRunSeq = ++this._runSeq;
     this.isRunning = true;
     this.shouldAbort = false;
 
@@ -123,8 +125,10 @@ class AmazonWorker extends EventEmitter {
       this.emit('error', err);
       throw err;
     } finally {
-      this.isRunning = false;
-      this.currentJobId = null;
+      if (this._runSeq === myRunSeq) {
+        this.isRunning = false;
+        this.currentJobId = null;
+      }
     }
   }
 }

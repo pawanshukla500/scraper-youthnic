@@ -18,8 +18,8 @@ const db = require('../db/db-client');
 const bootGrant = require('../agent/boot-grant');
 
 function resolveDataDir() {
-  if (process.env.WORKER_DATA_DIR && fs.existsSync(process.env.WORKER_DATA_DIR)) {
-    return process.env.WORKER_DATA_DIR;
+  if (process.env.WORKER_DATA_DIR) {
+    return path.resolve(process.env.WORKER_DATA_DIR);
   }
   const candidates = [
     path.resolve(__dirname, '..', '..', 'data'),
@@ -69,6 +69,7 @@ function ensureTokenDir() {
 function hasDirectDatabaseConfigured() {
   if (process.env.DESKTOP_DATABASE_URL) return true;
   const candidates = [
+    ...(process.env.WORKER_CONFIG_PATH ? [path.resolve(process.env.WORKER_CONFIG_PATH)] : []),
     path.resolve(__dirname, '..', '..', 'worker-config.json'),
     path.resolve(__dirname, '..', '..', '..', 'worker-config.json'),
     path.resolve(process.cwd(), 'worker-config.json'),
@@ -158,6 +159,11 @@ class AuthService {
       if (firewalled && !hasDirectDatabaseConfigured()) {
         return { success: false, code: 'firewall_challenge', error: agentResult.error };
       }
+      if (agentResult.code === 'server_waking') {
+        if (!hasDirectDatabaseConfigured()) {
+          return { success: false, code: 'server_waking', error: agentResult.error };
+        }
+      }
       if (!firewalled && (agentResult.status === 429 || agentResult.code === 'rate_limited')) {
         return { success: false, code: 'rate_limited', error: 'Too many failed sign-in attempts. Wait a few minutes and try again.' };
       }
@@ -232,6 +238,20 @@ class AuthService {
     if (this.agentClient?.user) return this.agentClient.user;
     if (this.currentUser) return this.currentUser;
     return this.loadSavedToken();
+  }
+
+  clearLocalAgentSession() {
+    try {
+      if (fs.existsSync(tokenFilePath)) {
+        const parsed = JSON.parse(fs.readFileSync(tokenFilePath, 'utf8'));
+        if (parsed && parsed.mode === 'agent') {
+          fs.unlinkSync(tokenFilePath);
+          this.currentUser = null;
+          return true;
+        }
+      }
+    } catch (_) {}
+    return false;
   }
 
   async logout() {

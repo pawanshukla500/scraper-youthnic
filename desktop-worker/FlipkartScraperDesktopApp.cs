@@ -1567,8 +1567,9 @@ namespace FlipkartScraperDesktop
 
                     if (waitOtp) lvi.ForeColor = StatusWarn;
                     else if (status == "running" || status == "pending" || status == "queued") lvi.ForeColor = AccentTeal;
-                    else if (status == "failed" || status == "error") lvi.ForeColor = StatusErr;
-                    else if (status == "success") lvi.ForeColor = StatusOk;
+                    else if (status == "failed" || status == "error" || status == "cancelled") lvi.ForeColor = StatusErr;
+                    else if (status == "partial") lvi.ForeColor = StatusWarn;
+                    else if (status == "success" || status == "completed") lvi.ForeColor = StatusOk;
                     else lvi.ForeColor = TextSecondary;
 
                     string itemPrefix = key + "|" + idVal + "|";
@@ -2325,6 +2326,10 @@ namespace FlipkartScraperDesktop
                     req.Method = "POST";
                     req.ContentType = "application/json";
                     req.Timeout = 240000; // 4 min
+                    if (!string.IsNullOrEmpty(_authToken))
+                    {
+                        req.Headers["Authorization"] = "Bearer " + _authToken;
+                    }
                     Dictionary<string, object> upPayload = new Dictionary<string, object>();
                     upPayload.Add("downloadUrl", downloadUrl);
                     JavaScriptSerializer upJs = new JavaScriptSerializer();
