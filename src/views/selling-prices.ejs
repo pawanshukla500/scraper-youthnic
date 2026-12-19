@@ -253,6 +253,13 @@
       const res = await fetch('/api/bbd-sheet/stats', { credentials: 'same-origin' });
       if (!res.ok) throw new Error('Failed to load sheet stats');
       const data = await res.json();
+      if (data.ok === false && data.error) {
+        if (bbdStatusText) {
+          bbdStatusText.textContent = data.error;
+          bbdStatusText.style.color = '#d97706';
+        }
+        return;
+      }
       const st = data.stats || {};
       if (bbdStatTotal) bbdStatTotal.textContent = st.total != null ? st.total.toLocaleString() : '—';
       if (bbdStatCol) bbdStatCol.textContent = (st.colLetter || 'M') + ' (' + (st.headerLabel || 'Today') + ')';

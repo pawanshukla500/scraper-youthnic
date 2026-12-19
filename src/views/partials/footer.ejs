@@ -109,7 +109,9 @@
     var toast = document.createElement('div');
     toast.className = 'toast ' + (type || 'info');
     toast.setAttribute('role', 'status');
-    toast.innerHTML = '<span>' + message + '</span>';
+    var toastText = document.createElement('span');
+    toastText.textContent = String(message == null ? '' : message);
+    toast.appendChild(toastText);
 
     container.appendChild(toast);
 
@@ -339,14 +341,29 @@
   var btnCloseModal = document.getElementById('btn-close-global-info');
   var btnDismissModal = document.getElementById('btn-dismiss-global-info');
 
+  var lastInfoTrigger = null;
+
   function openInfoModal(title, subtitle, contentHtml) {
     if (!infoModal) return;
+    lastInfoTrigger = document.activeElement;
     if (infoTitle) infoTitle.textContent = title || 'Operational Guidelines';
     if (infoSub) infoSub.textContent = subtitle || 'System specifications & runbook';
     if (infoBody) infoBody.innerHTML = contentHtml || '';
     infoModal.classList.add('open');
     infoModal.setAttribute('aria-hidden', 'false');
     document.body.style.overflow = 'hidden';
+    // The backdrop animates visibility (opacity/visibility transition), so
+    // computed visibility stays `hidden` until the transition flips it and
+    // an immediate focus() is silently dropped. Focus now, then retry once
+    // after the transition if focus still hasn't landed inside the dialog.
+    void infoModal.offsetHeight;
+    if (btnCloseModal) btnCloseModal.focus();
+    setTimeout(function () {
+      var fresh = document.getElementById('btn-close-global-info');
+      if (fresh && infoModal.classList.contains('open') && !infoModal.contains(document.activeElement)) {
+        fresh.focus();
+      }
+    }, 250);
   }
 
   function closeInfoModal() {
@@ -354,6 +371,9 @@
     infoModal.classList.remove('open');
     infoModal.setAttribute('aria-hidden', 'true');
     document.body.style.overflow = '';
+    if (lastInfoTrigger && typeof lastInfoTrigger.focus === 'function') {
+      lastInfoTrigger.focus();
+    }
   }
 
   window.openInfoModal = openInfoModal;
