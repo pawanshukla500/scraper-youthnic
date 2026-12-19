@@ -34,6 +34,9 @@ const iSmoke = wf.indexOf('./scripts/windows-smoke.ps1');
 const iRelease = wf.indexOf('softprops/action-gh-release');
 assert.ok(iBuild > 0 && iSmoke > iBuild && iRelease > iSmoke, 'smoke step sits between the build and the release');
 
+const pr = read('.github/workflows/desktop-smoke.yml');
+assert.ok(/pull_request:/.test(pr) && pr.includes('./scripts/windows-smoke.ps1') && pr.includes('./build-desktop-worker.ps1'), 'PR smoke workflow builds then smokes');
+
 assert.ok(fs.existsSync(path.join(root, 'scripts', 'windows-smoke-dpapi.js')), 'dpapi probe exists');
 assert.ok(read('scripts/windows-smoke-dpapi.js').includes("process.platform, 'win32'"), 'dpapi probe is Windows-only');
 console.log('Windows smoke wiring: OK');

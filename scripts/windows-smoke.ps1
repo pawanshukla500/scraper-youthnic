@@ -62,9 +62,36 @@ try {
   if ($LASTEXITCODE -ne 0) { Fail 'DPAPI round trip failed' }
   Ok 'DPAPI round trip'
 
-  Write-Host "[3/5] Start the real shell: Flipkart-Scraper-Worker.exe" -ForegroundColor Cyan
+  Write-Host "[3/5] Packaged engine alone, then the real shell" -ForegroundColor Cyan
   $existing = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue
   if ($existing) { Fail "port $Port is already in use on this machine" }
+
+  # 3a. bundled node.exe + engine\src\server.js on a spare port, output captured. If this fails the package is broken;
+  #     if it passes and 3b fails, the shell is not starting the engine.
+  $prePort = $Port + 100
+  $preOut = Join-Path $root 'preflight.out.log'
+  $preErr = Join-Path $root 'preflight.err.log'
+  $env:DESKTOP_PORT = "$prePort"
+  $pre = Start-Process -FilePath $node -ArgumentList ('"' + (Join-Path $root 'engine\src\server.js') + '"') -WorkingDirectory $root `
+    -RedirectStandardOutput $preOut -RedirectStandardError $preErr -PassThru -WindowStyle Hidden
+  Remove-Item Env:\DESKTOP_PORT -ErrorAction SilentlyContinue
+  $preOk = $false
+  $preDeadline = (Get-Date).AddSeconds(60)
+  while ((Get-Date) -lt $preDeadline) {
+    if ($pre.HasExited) { break }
+    try { Invoke-RestMethod -Uri "http://127.0.0.1:$prePort/api/agent/status" -TimeoutSec 3 | Out-Null; $preOk = $true; break } catch { Start-Sleep -Seconds 2 }
+  }
+  if (-not $preOk) {
+    Write-Host '--- engine stdout ---'; if (Test-Path $preOut) { Get-Content $preOut -Tail 60 }
+    Write-Host '--- engine stderr ---'; if (Test-Path $preErr) { Get-Content $preErr -Tail 60 }
+    if (-not $pre.HasExited) { & taskkill /PID $pre.Id /T /F 2>$null | Out-Null }
+    Fail "packaged engine did not start by itself (exited=$($pre.HasExited))"
+  }
+  & taskkill /PID $pre.Id /T /F | Out-Null
+  Start-Sleep -Seconds 2
+  Ok 'packaged engine starts on its own'
+
+  # 3b. the actual shell
   $proc = Start-Process -FilePath (Join-Path $root 'Flipkart-Scraper-Worker.exe') -WorkingDirectory $root -PassThru
   $base = "http://127.0.0.1:$Port"
   $status = $null
@@ -73,7 +100,15 @@ try {
     if ($proc.HasExited) { Fail "the shell exited early with code $($proc.ExitCode)" }
     try { $status = Invoke-RestMethod -Uri "$base/api/agent/status" -TimeoutSec 3; break } catch { Start-Sleep -Seconds 2 }
   }
-  if (-not $status) { Fail "engine did not answer on $base within $TimeoutSec s" }
+  if (-not $status) {
+    Write-Host '--- processes ---'
+    Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'node|Flipkart' } | Select-Object ProcessId, ParentProcessId, Name, CommandLine | Format-List | Out-String | Write-Host
+    Write-Host '--- listening ports (node / shell) ---'
+    $pids = @(Get-Process | Where-Object { $_.ProcessName -match 'node|Flipkart' } | ForEach-Object { $_.Id })
+    Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Where-Object { $pids -contains $_.OwningProcess } | Format-Table LocalAddress, LocalPort, OwningProcess | Out-String | Write-Host
+    Write-Host "shell: MainWindowTitle='$($proc.MainWindowTitle)' Responding=$($proc.Responding)"
+    Fail "the shell is running but the engine did not answer on $base within $TimeoutSec s"
+  }
   Ok 'engine answers behind the shell'
 
   Write-Host "[4/5] Engine state" -ForegroundColor Cyan
