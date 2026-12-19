@@ -53,10 +53,12 @@ let configPath = resolvedConfig.path;
 // the operator pinned their own databaseUrl in worker-config.json.
 const bootGrant = require('./agent/boot-grant');
 const databaseUrlPinned = !bootGrant.isPlaceholderDatabaseUrl(initialConfig.databaseUrl);
-if (!databaseUrlPinned && !process.env.FDW_DATABASE_URL_OVERRIDE) {
-  const granted = bootGrant.cachedDatabaseUrl(DATA_DIR);
-  if (granted) process.env.FDW_DATABASE_URL_OVERRIDE = granted;
-}
+bootGrant.applyCachedGrantEnvAtBoot(DATA_DIR, { databaseUrlPinned });
+const bootEnv = {
+  PRICE_DATABASE_URL: process.env.PRICE_DATABASE_URL || null,
+  OFFER_DATABASE_URL: process.env.OFFER_DATABASE_URL || null,
+  AMAZON_DATABASE_URL: process.env.AMAZON_DATABASE_URL || null,
+};
 process.env.DATABASE_URL = require('./db/db-client').getDatabaseUrl();
 if (!process.env.FLIPKART_EMAIL) {
   process.env.FLIPKART_EMAIL = 'seller@local';
@@ -96,6 +98,7 @@ const { executeCommand } = require('./agent/command-executor');
 const { createQueueClaimer } = require('./queue/queue-claimer');
 const { createRunClaimer } = require('./scheduler/run-claimer');
 const marketplaceAuth = require('./auth/marketplace-auth');
+const { formatErrorMessage } = require('./utils/format-error');
 
 const app = express();
 const server = http.createServer(app);
@@ -150,6 +153,7 @@ function saveConfig(data) {
 
 // In-Memory Log Buffer (Keeps last 300 logs for streaming & UI viewing)
 const logBuffer = [];
+const CONSOLE_LOG_SOURCES = new Set(['Agent', 'DB', 'Queue', 'Auth', 'System', 'Updater', 'Staging']);
 function addLog(source, level, message) {
   const item = {
     id: Date.now() + Math.random(),
@@ -160,6 +164,9 @@ function addLog(source, level, message) {
   };
   logBuffer.push(item);
   if (logBuffer.length > 300) logBuffer.shift();
+  if (CONSOLE_LOG_SOURCES.has(source)) {
+    console.log(`[${String(source).toUpperCase()}] [${String(level || 'info').toUpperCase()}] ${message}`);
+  }
   broadcastSSE('log', item);
 }
 
@@ -171,8 +178,9 @@ offerWorker.on('complete', (c) => {
   broadcastSSE('offer_complete', c);
 });
 offerWorker.on('error', (err) => {
-  addLog('Offers', 'error', `Offer Scrape Failed: ${err.message}`);
-  broadcastSSE('offer_error', { message: err.message });
+  const msg = formatErrorMessage(err);
+  addLog('Offers', 'error', `Offer Scrape Failed: ${msg}`);
+  broadcastSSE('offer_error', { message: msg });
 });
 
 priceWorker.on('log', (e) => addLog('Prices', e.level, e.message));
@@ -182,8 +190,9 @@ priceWorker.on('complete', (c) => {
   broadcastSSE('price_complete', c);
 });
 priceWorker.on('error', (err) => {
-  addLog('Prices', 'error', `Price Scrape Failed: ${err.message}`);
-  broadcastSSE('price_error', { message: err.message });
+  const msg = formatErrorMessage(err);
+  addLog('Prices', 'error', `Price Scrape Failed: ${msg}`);
+  broadcastSSE('price_error', { message: msg });
 });
 
 // Recall Worker Events
@@ -194,8 +203,9 @@ recallWorker.on('complete', (c) => {
   broadcastSSE('recall_complete', c);
 });
 recallWorker.on('error', (err) => {
-  addLog('Recall', 'error', `FBF Recall Scrape Failed: ${err.message}`);
-  broadcastSSE('recall_error', { message: err.message });
+  const msg = formatErrorMessage(err);
+  addLog('Recall', 'error', `FBF Recall Scrape Failed: ${msg}`);
+  broadcastSSE('recall_error', { message: msg });
 });
 
 // Active Listings Worker Events
@@ -205,8 +215,9 @@ activeListingsWorker.on('complete', (c) => {
   broadcastSSE('active_listings_complete', c);
 });
 activeListingsWorker.on('error', (err) => {
-  addLog('ActiveListings', 'error', `Active Listings Scrape Failed: ${err.message}`);
-  broadcastSSE('active_listings_error', { message: err.message });
+  const msg = formatErrorMessage(err);
+  addLog('ActiveListings', 'error', `Active Listings Scrape Failed: ${msg}`);
+  broadcastSSE('active_listings_error', { message: msg });
 });
 
 // Amazon Worker Events
@@ -216,8 +227,9 @@ amazonWorker.on('complete', (c) => {
   broadcastSSE('amazon_complete', c);
 });
 amazonWorker.on('error', (err) => {
-  addLog('Amazon', 'error', `Amazon ASIN Scrape Failed: ${err.message}`);
-  broadcastSSE('amazon_error', { message: err.message });
+  const msg = formatErrorMessage(err);
+  addLog('Amazon', 'error', `Amazon ASIN Scrape Failed: ${msg}`);
+  broadcastSSE('amazon_error', { message: msg });
 });
 
 // Myntra Worker Events
@@ -227,8 +239,9 @@ myntraWorker.on('complete', (c) => {
   broadcastSSE('myntra_complete', c);
 });
 myntraWorker.on('error', (err) => {
-  addLog('Myntra', 'error', `Myntra Scrape Failed: ${err.message}`);
-  broadcastSSE('myntra_error', { message: err.message });
+  const msg = formatErrorMessage(err);
+  addLog('Myntra', 'error', `Myntra Scrape Failed: ${msg}`);
+  broadcastSSE('myntra_error', { message: msg });
 });
 
 // Reviews Worker Events
@@ -238,8 +251,9 @@ reviewsWorker.on('complete', (c) => {
   broadcastSSE('reviews_complete', c);
 });
 reviewsWorker.on('error', (err) => {
-  addLog('Reviews', 'error', `Reviews Scrape Failed: ${err.message}`);
-  broadcastSSE('reviews_error', { message: err.message });
+  const msg = formatErrorMessage(err);
+  addLog('Reviews', 'error', `Reviews Scrape Failed: ${msg}`);
+  broadcastSSE('reviews_error', { message: msg });
 });
 
 cronManager.on('log', (e) => addLog('Scheduler', e.level, e.message));
@@ -260,6 +274,15 @@ const agentClient = new AgentClient({
 });
 authService.setAgentClient(agentClient);
 process.env.WORKER_DEVICE_ID = agentClient.deviceId;
+db.setRelay(agentClient, {
+  onLog: (level, msg) => addLog('DB', level, msg),
+  onTransportSwitch: (info) => broadcastSSE('db_transport', info),
+});
+cronManager.setReadinessGate(() => {
+  if (databaseUrlPinned) return true;
+  if (agentClient.token || authService.getSavedUser()) return true;
+  return !bootGrant.isPlaceholderDatabaseUrl(db.getDatabaseUrl());
+});
 
 const queueClaimer = createQueueClaimer({
   db,
@@ -302,14 +325,29 @@ function applyRemoteGrant(grant) {
     saveMarketplaceCredentials: (name, creds) => marketplaceAuth.saveCredentials(name, creds),
     databaseUrlPinned,
     bootDatabaseUrl,
+    bootEnv,
   });
-  if (summary.restartRequired) requestRestart('the server granted a different database connection');
+  if (summary.restartRequired) {
+    requestRestart('the server granted a different database connection');
+  } else if (grant && grant.database && grant.database.url == null) {
+    // Server DB is loopback-only: activate Admin HTTPS DB Relay in the background and wake scheduler/queue.
+    db.testConnection().then((res) => {
+      if (res && res.ok) {
+        lastQueuePollError = null;
+        if (process.env.DESKTOP_NO_AUTOSTART !== '1') {
+          checkRemotePendingJobs();
+          cronManager.notifyReady();
+        }
+      }
+    }).catch(() => {});
+  }
   return summary;
 }
 
 agentClient.on('grant', (grant) => applyRemoteGrant(grant));
 agentClient.on('state', (state) => {
   if (state === 'signed-out') {
+    db.resetTransportState();
     const cleared = authService.clearLocalAgentSession();
     if (cleared) {
       broadcastSSE('auth_change', { authenticated: false, user: null });
@@ -403,14 +441,18 @@ autoUpdater.on('state', (status) => broadcastSSE('updater_state', { updater: sta
 // queue/queue-claimer.js (FOR UPDATE SKIP LOCKED + device stamps).
 let lastQueuePollError = null;
 async function checkRemotePendingJobs() {
+  if (!databaseUrlPinned && !agentClient.token && !authService.getSavedUser() && bootGrant.isPlaceholderDatabaseUrl(db.getDatabaseUrl())) {
+    return;
+  }
   try {
     await queueClaimer.checkPendingJobs();
     lastQueuePollError = null;
   } catch (err) {
+    const msg = formatErrorMessage(err);
     // Report each new failure once (for example a missing job table) instead of hiding it.
-    if (err.message !== lastQueuePollError) {
-      lastQueuePollError = err.message;
-      addLog('Queue', 'error', `Job queue check failed: ${err.message}`);
+    if (msg !== lastQueuePollError) {
+      lastQueuePollError = msg;
+      addLog('Queue', 'error', `Job queue check failed: ${msg}`);
     }
   }
 }
@@ -505,6 +547,19 @@ app.post('/api/auth/login', async (req, res) => {
   const result = await authService.login(email, password);
   if (result.success) {
     addLog('Auth', 'success', `User authenticated: ${result.user.name} (${result.user.email}) [${result.user.role}] via ${result.mode || 'local'}`);
+    lastQueuePollError = null;
+    if (!restartPending) {
+      // Probe direct PG / Admin HTTPS DB Relay right away without blocking the sign-in response.
+      db.testConnection().then((dbRes) => {
+        if (dbRes && dbRes.ok) {
+          broadcastSSE('db_transport', { mode: dbRes.mode || 'direct', database: dbRes.database });
+          if (process.env.DESKTOP_NO_AUTOSTART !== '1') {
+            checkRemotePendingJobs();
+            cronManager.notifyReady();
+          }
+        }
+      }).catch(() => {});
+    }
     broadcastSSE('auth_change', { authenticated: true, user: result.user });
     res.json(result);
   } else {
@@ -520,6 +575,7 @@ app.get('/api/auth/me', (req, res) => {
 
 app.post('/api/auth/logout', async (req, res) => {
   await authService.logout();
+  db.resetTransportState();
   addLog('Auth', 'info', 'User logged out from Desktop Worker.');
   broadcastSSE('auth_change', { authenticated: false, user: null });
   broadcastSSE('agent_state', { agent: agentClient.getStatus() });
@@ -537,6 +593,7 @@ app.get('/api/agent/status', (_req, res) => {
       supervised: process.env.FDW_SUPERVISED === '1',
       databaseUrlPinned,
       appVersion: APP_VERSION,
+      dbTransport: db.getTransportState(),
     },
     scheduler: cronManager.getStatus(),
     otpPending: marketplaceAuth.otpGate.pending(),
@@ -628,7 +685,7 @@ app.get('/api/status', async (req, res) => {
   try {
     dbTest = await db.testConnection();
   } catch (err) {
-    dbTest = { ok: false, error: err.message };
+    dbTest = { ok: false, error: formatErrorMessage(err) };
   }
   try {
     loginState = await browserService.checkSavedLoginState();
@@ -1135,6 +1192,13 @@ if (process.env.DESKTOP_NO_AUTOSTART !== '1') {
   agentClient.restore().then((restored) => {
     if (restored.restored) {
       addLog('Agent', 'success', `Agent session restored (${restored.state}) as ${restored.user?.email || 'user'}.`);
+      db.testConnection().then((dbRes) => {
+        if (dbRes && dbRes.ok) {
+          lastQueuePollError = null;
+          checkRemotePendingJobs();
+          cronManager.notifyReady();
+        }
+      }).catch(() => {});
     } else if (restored.expired) {
       const cleared = authService.clearLocalAgentSession();
       if (cleared) broadcastSSE('auth_change', { authenticated: false, user: null });

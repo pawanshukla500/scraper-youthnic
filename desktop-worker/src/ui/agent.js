@@ -142,7 +142,12 @@
     set('srv-grant', a.grantVersion ? String(a.grantVersion).slice(0, 12) : '--');
     set('srv-schedule', a.scheduleVersion != null ? `v${a.scheduleVersion}` : '--');
     set('srv-expiry', a.tokenExpiresAt ? dateTime(a.tokenExpiresAt) : '--');
-    set('srv-db', a.databaseUrlPinned ? 'Set on this PC (overrides the server)' : (a.state === 'connected' ? 'Provided by the web console' : 'Provided after sign-in'));
+    const dbMode = a.dbTransport && a.dbTransport.mode;
+    set('srv-db', a.databaseUrlPinned
+      ? 'Set on this PC (overrides the server)'
+      : dbMode === 'relay'
+        ? 'Connected via Web Console HTTPS Relay'
+        : (a.state === 'connected' ? 'Provided by the web console' : 'Provided after sign-in'));
 
     const err = $('srv-error');
     if (err) {
@@ -487,6 +492,7 @@
   function bind(evtSource) {
     const parse = (e) => { try { return JSON.parse(e.data); } catch (_) { return {}; } };
     evtSource.addEventListener('agent_state', () => refreshAgent());
+    evtSource.addEventListener('db_transport', () => refreshAgent());
     evtSource.addEventListener('restart_pending', () => { ui.restartDismissed = false; refreshAgent(); });
     evtSource.addEventListener('need_otp', (e) => {
       const d = parse(e);

@@ -4,6 +4,7 @@ const EventEmitter = require('events');
 const fs = require('fs');
 const path = require('path');
 const db = require('../db/db-client');
+const { formatErrorMessage } = require('../utils/format-error');
 const browserService = require('./browser-service');
 const marketplaceAuth = require('../auth/marketplace-auth');
 const stagingManager = require('../staging/staging-manager');
@@ -450,10 +451,11 @@ class OfferWorker extends EventEmitter {
       });
 
     } catch (err) {
-      this.log('error', `Offer Scraper Fatal Error: ${err.message}`);
+      const errMsg = formatErrorMessage(err);
+      this.log('error', `Offer Scraper Fatal Error: ${errMsg}`);
       if (this.currentJobId) {
-        const finalStatus = (this.shouldAbort || /aborted|closed by user/i.test(err.message)) ? 'cancelled' : 'failed';
-        await db.query(`UPDATE scrape_jobs SET status = $1, error_message = $2, finished_at = now() WHERE id = $3`, [finalStatus, err.message, this.currentJobId]).catch(() => {});
+        const finalStatus = (this.shouldAbort || /aborted|closed by user/i.test(errMsg)) ? 'cancelled' : 'failed';
+        await db.query(`UPDATE scrape_jobs SET status = $1, error_message = $2, finished_at = now() WHERE id = $3`, [finalStatus, errMsg, this.currentJobId]).catch(() => {});
       }
       this.emit('error', err);
     } finally {

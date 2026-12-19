@@ -70,7 +70,10 @@ async function startFakeMarketplace({ username = 'fake-user', password = 'fake-p
     port: actualPort,
     username,
     password,
-    close: () => new Promise((resolve) => server.close(resolve)),
+    close: () => new Promise((resolve) => {
+      server.close(resolve);
+      if (typeof server.closeAllConnections === 'function') server.closeAllConnections();
+    }),
   };
 }
 

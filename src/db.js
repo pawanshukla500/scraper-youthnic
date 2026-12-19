@@ -26,11 +26,20 @@ pool.on('error', (err) => {
   logger.error({ err }, 'Unexpected PostgreSQL pool error');
 });
 
+function getRelay() {
+  const r = global.__fdwDbRelay;
+  return r && typeof r.isActive === 'function' && r.isActive('primary') ? r : null;
+}
+
 async function query(text, params) {
+  const relay = getRelay();
+  if (relay) return relay.query('primary', text, params);
   return pool.query(text, params);
 }
 
 async function withClient(fn) {
+  const relay = getRelay();
+  if (relay) return relay.withClient('primary', fn);
   const client = await pool.connect();
   try {
     return await fn(client);
@@ -40,6 +49,8 @@ async function withClient(fn) {
 }
 
 async function withTransaction(fn) {
+  const relay = getRelay();
+  if (relay) return relay.withTransaction('primary', fn);
   return withClient(async (client) => {
     await client.query('BEGIN');
     try {
@@ -198,8 +209,8 @@ let appSchemaReady = false;
 
 async function ensureAppSchema() {
   if (appSchemaReady) return;
-  await pool.query(APP_SCHEMA_SQL);
-  await pool.query(APP_SCHEMA_MIGRATIONS);
+  await query(APP_SCHEMA_SQL);
+  await query(APP_SCHEMA_MIGRATIONS);
   appSchemaReady = true;
   logger.info(
     { target: isNeon ? 'neon' : 'hostinger-local' },

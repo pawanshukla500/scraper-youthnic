@@ -143,7 +143,7 @@ async function buildGrant(req) {
     },
     schedule: { version, enabled: schedule.enabled, timezone: schedule.timezone, tasks: schedule.tasks },
     executionMode: mode,
-    features: { agentProtocol: 1 },
+    features: { agentProtocol: 1, dbRelay: true },
   };
   return {
     ok: true,

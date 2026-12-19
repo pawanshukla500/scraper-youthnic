@@ -36,11 +36,20 @@ pool.on('error', (err) => {
   logger.error({ err }, 'Unexpected price DB pool error');
 });
 
+function getRelay() {
+  const r = global.__fdwDbRelay;
+  return r && typeof r.isActive === 'function' && r.isActive('price') ? r : null;
+}
+
 async function query(text, params) {
+  const relay = getRelay();
+  if (relay) return relay.query('price', text, params);
   return pool.query(text, params);
 }
 
 async function withClient(fn) {
+  const relay = getRelay();
+  if (relay) return relay.withClient('price', fn);
   const client = await pool.connect();
   try {
     return await fn(client);
@@ -50,6 +59,15 @@ async function withClient(fn) {
 }
 
 async function ping() {
+  const relay = getRelay();
+  if (relay) {
+    try {
+      const r = await relay.ping('price');
+      return Boolean(r && r.ok);
+    } catch {
+      return false;
+    }
+  }
   try {
     await pool.query('SELECT 1');
     return true;
@@ -134,10 +152,10 @@ function maxListingAttempts() {
 
 async function ensureSchema() {
   if (schemaReady) return;
-  await pool.query(SCHEMA_SQL);
+  await query(SCHEMA_SQL);
   // Existing DBs may still have the old status CHECK without awaiting_otp
   try {
-    await pool.query(`
+    await query(`
       ALTER TABLE price_scrape_jobs DROP CONSTRAINT IF EXISTS price_scrape_jobs_status_check;
       ALTER TABLE price_scrape_jobs ADD CONSTRAINT price_scrape_jobs_status_check
         CHECK (status IN ('queued','running','awaiting_otp','success','partial','failed','cancelled'));
@@ -146,7 +164,7 @@ async function ensureSchema() {
     logger.warn({ err: err.message }, 'price_scrape_jobs status constraint migrate skipped');
   }
   try {
-    await pool.query(`
+    await query(`
       ALTER TABLE listing_selling_prices
         ADD COLUMN IF NOT EXISTS attempt_count INT NOT NULL DEFAULT 0
     `);
@@ -155,12 +173,12 @@ async function ensureSchema() {
   }
   // One-time: stop today's already-failed rows from being re-queued forever by resume cron
   try {
-    const { rows: flag } = await pool.query(
+    const { rows: flag } = await query(
       `SELECT value FROM price_sync_state WHERE key = 'attempt_count_backfill_v1'`
     );
     if (!flag.length) {
       const max = maxListingAttempts();
-      await pool.query(
+      await query(
         `UPDATE listing_selling_prices
          SET attempt_count = GREATEST(COALESCE(attempt_count, 0), $1)
          WHERE price_date = CURRENT_DATE
@@ -168,7 +186,7 @@ async function ensureSchema() {
            AND status IN ('error', 'unavailable')`,
         [max]
       );
-      await pool.query(
+      await query(
         `INSERT INTO price_sync_state (key, value, updated_at)
          VALUES ('attempt_count_backfill_v1', '1', now())
          ON CONFLICT (key) DO UPDATE SET value = '1', updated_at = now()`
@@ -179,7 +197,7 @@ async function ensureSchema() {
     logger.warn({ err: err.message }, 'attempt_count backfill skipped');
   }
   try {
-    await pool.query(`
+    await query(`
       ALTER TABLE IF EXISTS price_scrape_jobs
         ADD COLUMN IF NOT EXISTS options JSONB NOT NULL DEFAULT '{}'::jsonb,
         ADD COLUMN IF NOT EXISTS claimed_by_device TEXT,

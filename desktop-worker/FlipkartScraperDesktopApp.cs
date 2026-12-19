@@ -40,6 +40,9 @@ namespace FlipkartScraperDesktop
         private string _authToken = "";
         private string _userEmail = "";
         private bool _uiConfigSynced = false;
+        private int _refreshInFlight = 0;
+        private string _lastLoggedDbErr = "";
+        private ToolTip _toolTip = new ToolTip();
 
         // Active OTP prompt context
         private string _otpKind = "";
@@ -1279,6 +1282,7 @@ namespace FlipkartScraperDesktop
 
         private void RefreshStatus()
         {
+            if (Interlocked.CompareExchange(ref _refreshInFlight, 1, 0) != 0) return;
             ThreadPool.QueueUserWorkItem(delegate(object state)
             {
                 try
@@ -1310,6 +1314,10 @@ namespace FlipkartScraperDesktop
                         _lblDbStatus.ForeColor = StatusErr;
                     }));
                 }
+                finally
+                {
+                    Interlocked.Exchange(ref _refreshInFlight, 0);
+                }
             });
         }
 
@@ -1340,10 +1348,37 @@ namespace FlipkartScraperDesktop
                 {
                     bool ok = SafeBool(db, "ok", false);
                     int lat = SafeInt(db, "latencyMs", 0);
-                    _lblDbStatus.Text = ok ? string.Format("● DB: Online ({0}ms)", lat) : "● DB: Error";
+                    string mode = SafeStr(db, "mode", SafeStr(db, "transport", "direct"));
+                    bool isRelay = mode == "https-relay";
+                    string errTxt = SafeStr(db, "error", "");
+                    string hintTxt = SafeStr(db, "hint", "");
+                    string targetTxt = SafeStr(db, "target", "");
+
+                    _lblDbStatus.Text = ok
+                        ? string.Format(isRelay ? "● DB: Online ({0}ms · Relay)" : "● DB: Online ({0}ms)", lat)
+                        : "● DB: Error";
                     _lblDbStatus.ForeColor = ok ? StatusOk : StatusErr;
-                    _valDbHealth.Text = ok ? string.Format("{0}ms", lat) : "Offline";
+                    _valDbHealth.Text = ok
+                        ? string.Format(isRelay ? "{0}ms (Relay)" : "{0}ms", lat)
+                        : "Offline";
                     _valDbHealth.ForeColor = ok ? StatusOk : StatusErr;
+
+                    string tip = ok
+                        ? (isRelay ? "Connected via Admin HTTPS DB Relay" : "Connected to PostgreSQL (" + targetTxt + ")")
+                        : ((string.IsNullOrEmpty(targetTxt) ? "" : "[" + targetTxt + "] ") + errTxt + (string.IsNullOrEmpty(hintTxt) ? "" : " — " + hintTxt)).Trim();
+                    _toolTip.SetToolTip(_lblDbStatus, tip);
+                    _toolTip.SetToolTip(_valDbHealth, tip);
+
+                    if (!ok && !string.IsNullOrEmpty(errTxt) && errTxt != _lastLoggedDbErr)
+                    {
+                        _lastLoggedDbErr = errTxt;
+                        AppendLog("DB", "Database error" + (string.IsNullOrEmpty(targetTxt) ? "" : " [" + targetTxt + "]") + ": " + errTxt + (string.IsNullOrEmpty(hintTxt) ? "" : " — " + hintTxt), StatusErr);
+                    }
+                    else if (ok && !string.IsNullOrEmpty(_lastLoggedDbErr))
+                    {
+                        _lastLoggedDbErr = "";
+                        AppendLog("DB", isRelay ? "Database connected via Admin HTTPS DB Relay." : "Database connected directly (" + lat + "ms).", StatusOk);
+                    }
                 }
 
                 // 2. KPI Counts from /api/stats
@@ -1864,7 +1899,7 @@ namespace FlipkartScraperDesktop
         private string HttpGet(string url)
         {
             HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
-            req.Timeout = 5000;
+            req.Timeout = 20000;
             if (!string.IsNullOrEmpty(_authToken))
             {
                 req.Headers["Authorization"] = "Bearer " + _authToken;
@@ -1898,7 +1933,7 @@ namespace FlipkartScraperDesktop
             HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
             req.Method = "POST";
             req.ContentType = "application/json";
-            req.Timeout = 15000;
+            req.Timeout = 25000;
             if (!string.IsNullOrEmpty(_authToken))
             {
                 req.Headers["Authorization"] = "Bearer " + _authToken;

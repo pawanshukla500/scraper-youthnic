@@ -24,7 +24,14 @@ if (pool) {
   pool.on('error', (err) => logger.error({ err }, 'Amazon DB pool error'));
 }
 
+function getRelay() {
+  const r = global.__fdwDbRelay;
+  return r && typeof r.isActive === 'function' && r.isActive('amazon') ? r : null;
+}
+
 async function query(text, params) {
+  const relay = getRelay();
+  if (relay) return relay.query('amazon', text, params);
   if (!pool) throw new Error('AMAZON_DATABASE_URL is not configured');
   return pool.query(text, params);
 }
@@ -156,13 +163,14 @@ const SEED_CATEGORIES = [
 let schemaReady = false;
 
 async function ensureSchema() {
-  if (!pool) throw new Error('AMAZON_DATABASE_URL is not configured');
+  const relay = getRelay();
+  if (!pool && !relay) throw new Error('AMAZON_DATABASE_URL is not configured');
   if (schemaReady) return;
-  await pool.query(SCHEMA_SQL);
+  await query(SCHEMA_SQL);
   // Migrations for older installs
-  await pool.query(`ALTER TABLE amazon_categories ADD COLUMN IF NOT EXISTS feed_product_type TEXT`);
+  await query(`ALTER TABLE amazon_categories ADD COLUMN IF NOT EXISTS feed_product_type TEXT`);
   for (const c of SEED_CATEGORIES) {
-    await pool.query(
+    await query(
       `INSERT INTO amazon_categories (id, label, bestsellers_url, browse_node, feed_product_type, enabled, sort_order)
        VALUES ($1,$2,$3,$4,$5,true,$6)
        ON CONFLICT (id) DO UPDATE SET
@@ -171,13 +179,13 @@ async function ensureSchema() {
     );
   }
   schemaReady = true;
-  logger.info({ host: 'db.prisma.io' }, 'Amazon Prisma DB schema ready');
+  logger.info({ host: relay ? 'https-relay' : 'db.prisma.io' }, 'Amazon Prisma DB schema ready');
 }
 
 /** Wipe scrape data (keeps category URL config). */
 async function clearScrapeData() {
   await ensureSchema();
-  await pool.query(`
+  await query(`
     TRUNCATE TABLE
       amazon_scrape_job_logs,
       amazon_scrape_jobs,

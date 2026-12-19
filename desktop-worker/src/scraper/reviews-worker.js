@@ -4,6 +4,7 @@ const EventEmitter = require('events');
 const path = require('path');
 const fs = require('fs');
 const db = require('../db/db-client');
+const { formatErrorMessage } = require('../utils/format-error');
 
 function findRootSrc() {
   const candidates = [
@@ -130,12 +131,13 @@ class ReviewsWorker extends EventEmitter {
       this.emit('complete', outcome);
       return outcome;
     } catch (err) {
-      this.log('error', `Reviews scraper error: ${err.message}`);
+      const errMsg = formatErrorMessage(err);
+      this.log('error', `Reviews scraper error: ${errMsg}`);
       if (this.currentJobId) {
         try {
           await db.query(
             `UPDATE review_scrape_jobs SET status = 'failed', error_message = $1, finished_at = now() WHERE id = $2`,
-            [err.message, this.currentJobId]
+            [errMsg, this.currentJobId]
           );
         } catch (_) {}
       }

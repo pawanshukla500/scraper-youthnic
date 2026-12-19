@@ -119,7 +119,8 @@ function createQueueClaimer({ db, workers, log = () => {}, deviceId = null } = {
         const job = claim.rows[0];
         log('info', `[INSTANT TRIGGER] Claimed queued ${spec.label} Job #${job.id}. Starting desktop scrape...`);
         Promise.resolve(worker.run(spec.runArgs(job))).catch((err) => {
-          log('error', `Remote ${spec.key} job failed: ${err.message}`);
+          const msg = err && err.message ? err.message : (Array.isArray(err?.errors) ? err.errors.map((e) => e?.message || e?.code).filter(Boolean).join('; ') : String(err));
+          log('error', `Remote ${spec.key} job failed: ${msg}`);
         });
       }
     }

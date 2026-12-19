@@ -3,8 +3,56 @@
 const { Pool, Client } = require('pg');
 const fs = require('fs');
 const path = require('path');
+const httpsRelay = require('./https-relay');
+const { formatErrorMessage, primaryErrorCode } = require('../utils/format-error');
 
 const DEFAULT_DATABASE_URL = 'postgresql://postgres:postgres@localhost:5432/flipkart';
+const MANAGED_SSL_HOSTS = /(neon\.tech|render\.com|prisma\.io|supabase\.co|supabase\.com|aivencloud\.com|cockroachlabs\.cloud|amazonaws\.com|ondigitalocean\.com|railway\.app|rlwy\.net)/i;
+const DIRECT_COOLDOWN_MS = 60_000;
+
+const sslOverrideByUrl = new Map();
+let activeTransport = 'direct'; // 'direct' | 'relay'
+let directUnavailableUntil = 0;
+let lastDirectError = null;
+let transportHook = null;
+
+function isLoopbackUrl(url) {
+  try {
+    const host = new URL(String(url)).hostname.replace(/^\[(.*)\]$/, '$1').toLowerCase();
+    return host === '127.0.0.1' || host === 'localhost' || host === '::1';
+  } catch (_) {
+    return /@(127\.0\.0\.1|localhost|\[?::1\]?)(:|\/|$)/i.test(String(url || ''));
+  }
+}
+
+function resolveSslFlag(url) {
+  const s = String(url || '');
+  if (sslOverrideByUrl.has(s)) return sslOverrideByUrl.get(s);
+  if (/sslmode=disable/i.test(s)) return false;
+  if (/sslmode=(require|verify-ca|verify-full|no-verify|prefer)|[?&]ssl=(true|1)/i.test(s)) return true;
+  try {
+    const host = new URL(s).hostname;
+    if (MANAGED_SSL_HOSTS.test(host)) return true;
+  } catch (_) {
+    if (MANAGED_SSL_HOSTS.test(s)) return true;
+  }
+  return false;
+}
+
+function pgSslOption(enabled) {
+  return enabled ? { rejectUnauthorized: false } : undefined;
+}
+
+function sanitizeDbTarget(url) {
+  try {
+    const u = new URL(String(url));
+    const dbName = u.pathname ? decodeURIComponent(u.pathname.replace(/^\//, '')) : '';
+    const port = u.port || '5432';
+    return `${u.hostname}:${port}${dbName ? `/${dbName}` : ''}`;
+  } catch (_) {
+    return 'configured database';
+  }
+}
 
 function loadConfig() {
   const candidates = [
@@ -34,6 +82,50 @@ function loadConfig() {
 let currentConfig = loadConfig();
 let pool = null;
 
+function registerGlobalRelay() {
+  global.__fdwDbRelay = {
+    isActive: (_target) => activeTransport === 'relay' && httpsRelay.canUse(),
+    query: (target, text, params) => httpsRelay.query(target, text, params),
+    withClient: (target, fn) => httpsRelay.withClient(target, fn, { transactional: false }),
+    withTransaction: (target, fn) => httpsRelay.withTransaction(target, fn),
+    ping: (target) => httpsRelay.ping(target),
+  };
+}
+registerGlobalRelay();
+
+function setRelay(agentClient, { onLog, onTransportSwitch } = {}) {
+  httpsRelay.configure(agentClient);
+  transportHook = { onLog, onTransportSwitch };
+}
+
+function setTransportMode(mode, details = {}) {
+  const prev = activeTransport;
+  activeTransport = mode;
+  if (prev !== mode) {
+    if (transportHook && typeof transportHook.onLog === 'function') {
+      if (mode === 'relay') {
+        const srv = httpsRelay.getAgentClient()?.serverUrl || 'web console';
+        transportHook.onLog('info', `Direct PostgreSQL unavailable (${details.reason || 'timeout'}) — connected via Admin HTTPS DB Relay (${srv}).`);
+      } else {
+        transportHook.onLog('info', `Connected directly to PostgreSQL (${sanitizeDbTarget(currentConfig.databaseUrl)}).`);
+      }
+    }
+    if (mode === 'relay' && activeListenerHooks) {
+      if (listenerClient) {
+        try { listenerClient.end(); } catch (_) {}
+        listenerClient = null;
+      }
+      if (listenerReconnectTimeout) {
+        clearTimeout(listenerReconnectTimeout);
+        listenerReconnectTimeout = null;
+      }
+    }
+    if (transportHook && typeof transportHook.onTransportSwitch === 'function') {
+      transportHook.onTransportSwitch({ mode, ...details });
+    }
+  }
+}
+
 function initPool(connStr) {
   if (pool) {
     try { pool.end(); } catch (_) {}
@@ -41,50 +133,130 @@ function initPool(connStr) {
   const url = connStr || currentConfig.databaseUrl;
   // Root-app modules (src/config.js) read DATABASE_URL, so they must use the same database as this pool.
   process.env.DATABASE_URL = url;
-  const isSsl = /sslmode=require|neon\.tech/i.test(url);
+  const useSsl = resolveSslFlag(url);
   pool = new Pool({
     connectionString: url,
     max: 8,
     idleTimeoutMillis: 20000,
-    connectionTimeoutMillis: 10000,
-    ssl: isSsl ? { rejectUnauthorized: false } : undefined,
+    connectionTimeoutMillis: 15000,
+    ssl: pgSslOption(useSsl),
   });
 
   pool.on('error', (err) => {
-    console.error('[DB POOL ERROR]', err.message);
+    console.error('[DB POOL ERROR]', formatErrorMessage(err));
   });
   return pool;
 }
 
 initPool();
 
-async function query(text, params) {
-  if (!pool) initPool();
-  return pool.query(text, params);
+function isConnectionFailureError(err) {
+  if (!err) return false;
+  const code = primaryErrorCode(err);
+  if (code && ['ECONNREFUSED', 'ETIMEDOUT', 'ENOTFOUND', 'ECONNRESET', 'EHOSTUNREACH', 'ENETUNREACH', 'EAI_AGAIN'].includes(code)) {
+    return true;
+  }
+  const msg = formatErrorMessage(err);
+  return /connection timeout|connection terminated|connect ECONNREFUSED|does not support SSL|no pg_hba\.conf|ECONNRESET|timeout expired/i.test(msg);
 }
 
-async function withClient(fn) {
+function isSslNegotiationCandidate(res, usedSsl) {
+  const msg = String(res && (res.error || res.message) || '');
+  const code = String(res && (res.errorCode || res.code) || '');
+  if (!usedSsl) {
+    return /timeout|terminated|ECONNRESET|ETIMEDOUT|SSL|TLS|pg_hba|encryption|handshake/i.test(msg)
+      || ['ETIMEDOUT', 'ECONNRESET'].includes(code);
+  }
+  return /does not support SSL|no pg_hba\.conf|EPROTO|wrong version number/i.test(msg);
+}
+
+async function tryActivateRelay(directReason = null) {
+  if (!httpsRelay.canUse()) return null;
+  const ping = await httpsRelay.ping('primary');
+  if (!ping || !ping.ok) return null;
+  directUnavailableUntil = Date.now() + DIRECT_COOLDOWN_MS;
+  setTransportMode('relay', { reason: directReason, database: ping.database, latencyMs: ping.latencyMs });
+  return {
+    ok: true,
+    mode: 'https-relay',
+    transport: 'https-relay',
+    database: ping.database,
+    latencyMs: ping.latencyMs,
+    target: 'https-relay',
+    targets: ping.targets || {},
+  };
+}
+
+async function executeWithFailover(directFn, relayFn) {
+  if (activeTransport === 'relay' && httpsRelay.canUse()) {
+    return relayFn();
+  }
   if (!pool) initPool();
-  const client = await pool.connect();
   try {
-    return await fn(client);
-  } finally {
-    client.release();
+    return await directFn();
+  } catch (err) {
+    const cleanMsg = formatErrorMessage(err);
+    const code = primaryErrorCode(err);
+    if (isConnectionFailureError(err)) {
+      if (!isLoopbackUrl(currentConfig.databaseUrl) && !sslOverrideByUrl.has(currentConfig.databaseUrl)) {
+        const directProbe = await testDirectConnection(currentConfig.databaseUrl).catch(() => null);
+        if (directProbe && directProbe.ok) {
+          return directFn();
+        }
+      }
+      if (httpsRelay.canUse()) {
+        const relayRes = await tryActivateRelay(cleanMsg).catch(() => null);
+        if (relayRes && relayRes.ok) {
+          return relayFn();
+        }
+      }
+    }
+    if (!err.message && cleanMsg) {
+      const wrapped = new Error(cleanMsg);
+      if (code) wrapped.code = code;
+      wrapped.cause = err;
+      throw wrapped;
+    }
+    throw err;
   }
 }
 
+async function query(text, params) {
+  return executeWithFailover(
+    () => (Array.isArray(params) && params.length > 0 ? pool.query(text, params) : pool.query(text)),
+    () => httpsRelay.query('primary', text, params)
+  );
+}
+
+async function withClient(fn) {
+  return executeWithFailover(
+    async () => {
+      const client = await pool.connect();
+      try {
+        return await fn(client);
+      } finally {
+        client.release();
+      }
+    },
+    () => httpsRelay.withClient('primary', fn, { transactional: false })
+  );
+}
+
 async function withTransaction(fn) {
-  return withClient(async (client) => {
-    await client.query('BEGIN');
-    try {
-      const res = await fn(client);
-      await client.query('COMMIT');
-      return res;
-    } catch (err) {
-      await client.query('ROLLBACK');
-      throw err;
-    }
-  });
+  return executeWithFailover(
+    () => withClient(async (client) => {
+      await client.query('BEGIN');
+      try {
+        const result = await fn(client);
+        await client.query('COMMIT');
+        return result;
+      } catch (err) {
+        await client.query('ROLLBACK');
+        throw err;
+      }
+    }),
+    () => httpsRelay.withTransaction('primary', fn)
+  );
 }
 
 function connectionHint(err, url) {
@@ -98,7 +270,8 @@ function connectionHint(err, url) {
     database = decodeURIComponent(u.pathname.replace(/^\//, ''));
   } catch (_) {}
   const target = host ? `${host}:${port}` : 'the database server';
-  switch (err && err.code) {
+  const code = primaryErrorCode(err);
+  switch (code) {
     case 'ECONNREFUSED':
       return `Nothing is accepting PostgreSQL connections at ${target}. Start the database (docker compose up -d postgres, or node scripts/pg-embedded-start.js) or set "databaseUrl" in desktop-worker/worker-config.json.`;
     case 'ENOTFOUND':
@@ -109,18 +282,21 @@ function connectionHint(err, url) {
       return 'Password authentication failed. Check the user and password in "databaseUrl".';
     case '3D000':
       return `Database "${database}" does not exist. Create it, then run npm run migrate.`;
-    default:
+    default: {
+      const msg = formatErrorMessage(err);
+      if (/connection terminated due to connection timeout|timeout expired/i.test(msg)) {
+        return `Connection to ${target} timed out. Check firewall/SSL access on port ${port} or ensure the web server has the latest release deployed for HTTPS DB Relay.`;
+      }
       return null;
+    }
   }
 }
 
-async function testConnection(customUrl) {
-  const testConn = customUrl || currentConfig.databaseUrl;
-  const isSsl = /sslmode=require|neon\.tech/i.test(testConn);
+async function runSingleConnectionTest(url, useSsl, timeoutMs = 15000) {
   const tempPool = new Pool({
-    connectionString: testConn,
-    connectionTimeoutMillis: 7000,
-    ssl: isSsl ? { rejectUnauthorized: false } : undefined,
+    connectionString: url,
+    connectionTimeoutMillis: timeoutMs,
+    ssl: pgSslOption(useSsl),
   });
 
   const start = Date.now();
@@ -129,12 +305,97 @@ async function testConnection(customUrl) {
     const latencyMs = Date.now() - start;
     const dbName = res.rows[0].current_database;
     await tempPool.end();
-    return { ok: true, database: dbName, latencyMs };
+    return { ok: true, database: dbName, latencyMs, ssl: useSsl, target: sanitizeDbTarget(url) };
   } catch (err) {
     try { await tempPool.end(); } catch (_) {}
-    const hint = connectionHint(err, testConn);
-    return { ok: false, error: err.message, ...(hint ? { hint } : {}) };
+    const hint = connectionHint(err, url);
+    return {
+      ok: false,
+      error: formatErrorMessage(err),
+      errorCode: primaryErrorCode(err),
+      target: sanitizeDbTarget(url),
+      ...(hint ? { hint } : {}),
+    };
   }
+}
+
+async function testDirectConnection(url) {
+  const initialSsl = resolveSslFlag(url);
+  const res = await runSingleConnectionTest(url, initialSsl, 15000);
+  if (res.ok) return { ...res, mode: 'direct', transport: 'direct' };
+
+  const canRetrySsl =
+    !isLoopbackUrl(url) &&
+    !/sslmode=disable/i.test(String(url)) &&
+    !sslOverrideByUrl.has(url) &&
+    isSslNegotiationCandidate(res, initialSsl);
+
+  if (canRetrySsl) {
+    const altSsl = !initialSsl;
+    const altRes = await runSingleConnectionTest(url, altSsl, 12000);
+    if (altRes.ok) {
+      sslOverrideByUrl.set(url, altSsl);
+      if (url === currentConfig.databaseUrl) {
+        initPool(url);
+        if (activeListenerHooks) {
+          startQueueListener(activeListenerHooks.onNotification, activeListenerHooks.onLog);
+        }
+      }
+      return { ...altRes, mode: 'direct', transport: 'direct', negotiatedSsl: true };
+    }
+  }
+  return { ...res, mode: 'direct', transport: 'direct' };
+}
+
+async function testConnection(customUrl) {
+  if (customUrl) {
+    return testDirectConnection(customUrl);
+  }
+
+  if (activeTransport === 'relay' && Date.now() < directUnavailableUntil && httpsRelay.canUse()) {
+    try {
+      const ping = await httpsRelay.ping('primary');
+      if (ping && ping.ok) {
+        return {
+          ok: true,
+          mode: 'https-relay',
+          transport: 'https-relay',
+          database: ping.database,
+          latencyMs: ping.latencyMs,
+          target: 'https-relay',
+          targets: ping.targets || {},
+        };
+      }
+    } catch (err) {
+      if (err && (err.status === 401 || err.status === 403)) {
+        setTransportMode('direct', { reason: 'signed-out' });
+      }
+    }
+  }
+
+  const directRes = await testDirectConnection(currentConfig.databaseUrl);
+  if (directRes.ok) {
+    directUnavailableUntil = 0;
+    lastDirectError = null;
+    setTransportMode('direct', { database: directRes.database });
+    return directRes;
+  }
+
+  lastDirectError = directRes.error;
+  if (httpsRelay.canUse()) {
+    try {
+      const relayRes = await tryActivateRelay(directRes.error);
+      if (relayRes && relayRes.ok) return relayRes;
+    } catch (relayErr) {
+      const rMsg = formatErrorMessage(relayErr);
+      if (httpsRelay.isSupported() === false) {
+        directRes.hint = `${directRes.hint ? directRes.hint + ' ' : ''}Web server responded HTTP 404 on /api/desktop/db/ping — update the server deployment to enable HTTPS DB Relay.`;
+      } else {
+        directRes.relayError = rMsg;
+      }
+    }
+  }
+  return directRes;
 }
 
 const SCHEMA_SQL = `
@@ -464,7 +725,7 @@ async function getQueueJobsSnapshot({ limitPerTable = 8, currentDeviceId = null 
       }
     } catch (err) {
       if (err && err.code === '42P01') continue;
-      console.warn(`[QUEUE SNAPSHOT] Skipped ${spec.table}:`, err.message);
+      console.warn(`[QUEUE SNAPSHOT] Skipped ${spec.table}:`, formatErrorMessage(err));
     }
   }
   const rank = (s) => (s === 'awaiting_otp' ? 0 : s === 'running' ? 1 : (s === 'queued' || s === 'pending') ? 2 : 3);
@@ -505,12 +766,18 @@ function startQueueListener(onNotification, onLog) {
     listenerReconnectTimeout = null;
   }
 
+  if (activeTransport === 'relay') {
+    if (onLog) onLog('info', 'Queue using 15s polling over Admin HTTPS DB Relay (LISTEN bypassed).');
+    listenerReconnectTimeout = setTimeout(() => startQueueListener(onNotification, onLog), 60000);
+    return;
+  }
+
   const url = currentConfig.databaseUrl;
-  const isSsl = /sslmode=require|neon\.tech/i.test(url);
+  const useSsl = resolveSslFlag(url);
   const client = new Client({
     connectionString: url,
-    ssl: isSsl ? { rejectUnauthorized: false } : undefined,
-    connectionTimeoutMillis: 10000,
+    ssl: pgSslOption(useSsl),
+    connectionTimeoutMillis: 15000,
   });
 
   client.connect().then(async () => {
@@ -527,12 +794,16 @@ function startQueueListener(onNotification, onLog) {
       }
     });
   }).catch((err) => {
-    if (onLog) onLog('warn', `PostgreSQL LISTEN connect error: ${err.message}. Retrying in 8s...`);
-    listenerReconnectTimeout = setTimeout(() => startQueueListener(onNotification, onLog), 8000);
+    const msg = formatErrorMessage(err);
+    if (onLog) onLog('warn', `PostgreSQL LISTEN connect error: ${msg}. Retrying in ${httpsRelay.canUse() ? 30 : 8}s...`);
+    listenerReconnectTimeout = setTimeout(
+      () => startQueueListener(onNotification, onLog),
+      httpsRelay.canUse() ? 30000 : 8000
+    );
   });
 
   client.on('error', (err) => {
-    if (onLog) onLog('warn', `PostgreSQL LISTEN connection lost: ${err.message}. Reconnecting...`);
+    if (onLog) onLog('warn', `PostgreSQL LISTEN connection lost: ${formatErrorMessage(err)}. Reconnecting...`);
     try { client.end(); } catch (_) {}
     listenerClient = null;
     if (!listenerReconnectTimeout) {
@@ -572,7 +843,7 @@ async function getDbStats() {
     };
   } catch (err) {
     return {
-      error: err.message,
+      error: formatErrorMessage(err),
       totalOffers: 0,
       totalOfferListings: 0,
       totalUniqueListings: 0,
@@ -585,10 +856,27 @@ function getDatabaseUrl() {
   return currentConfig.databaseUrl;
 }
 
+function getTransportState() {
+  return {
+    mode: activeTransport,
+    target: activeTransport === 'relay' ? 'https-relay' : sanitizeDbTarget(currentConfig.databaseUrl),
+    relayAvailable: httpsRelay.canUse(),
+    directError: lastDirectError,
+  };
+}
+
+function resetTransportState() {
+  activeTransport = 'direct';
+  directUnavailableUntil = 0;
+  lastDirectError = null;
+  httpsRelay.resetSupportCache();
+}
+
 function updateDatabaseUrl(newUrl) {
   if (!newUrl || newUrl === currentConfig.databaseUrl) return;
   currentConfig.databaseUrl = newUrl;
   schemaChecked = false;
+  resetTransportState();
   initPool(newUrl);
   if (activeListenerHooks) {
     startQueueListener(activeListenerHooks.onNotification, activeListenerHooks.onLog);
@@ -605,8 +893,15 @@ module.exports = {
   getDbStats,
   getDatabaseUrl,
   updateDatabaseUrl,
+  setRelay,
+  getTransportState,
+  resetTransportState,
+  tryActivateRelay,
   startQueueListener,
   isQueueListenerConnected,
   getQueueJobsSnapshot,
   QUEUE_SPECS,
+  resolveSslFlag,
+  sanitizeDbTarget,
+  isLoopbackUrl,
 };

@@ -26,21 +26,37 @@ const ENV_ALLOWLIST = [
   'TZ_DISPLAY',
 ];
 
+const DB_ENV_KEYS = ['PRICE_DATABASE_URL', 'OFFER_DATABASE_URL', 'AMAZON_DATABASE_URL'];
+
 /**
  * @param {object} grant parsed /api/desktop/grant payload
- * @param {object} deps  { db, cronManager, env, log, saveMarketplaceCredentials, databaseUrlPinned, bootDatabaseUrl }
+ * @param {object} deps  { db, cronManager, env, log, saveMarketplaceCredentials, databaseUrlPinned, bootDatabaseUrl, bootEnv }
  * @returns {{appliedEnv: string[], dbUpdated: boolean, scheduleVersion: number|null, credentials: string[]}}
  */
 function applyGrant(grant, deps = {}) {
   const env = deps.env || process.env;
   const log = typeof deps.log === 'function' ? deps.log : () => {};
-  const summary = { appliedEnv: [], dbUpdated: false, dbPinned: false, restartRequired: false, scheduleVersion: null, credentials: [] };
+  const summary = {
+    appliedEnv: [],
+    dbUpdated: false,
+    dbPinned: false,
+    restartRequired: false,
+    scheduleVersion: null,
+    credentials: [],
+  };
   if (!grant || typeof grant !== 'object') return summary;
 
   for (const key of ENV_ALLOWLIST) {
     if (grant.env && grant.env[key] != null && grant.env[key] !== '') {
-      env[key] = String(grant.env[key]);
+      const nextVal = String(grant.env[key]);
+      const prevBootVal = deps.bootEnv && Object.prototype.hasOwnProperty.call(deps.bootEnv, key)
+        ? deps.bootEnv[key]
+        : undefined;
+      env[key] = nextVal;
       summary.appliedEnv.push(key);
+      if (DB_ENV_KEYS.includes(key) && !deps.databaseUrlPinned && prevBootVal !== undefined && prevBootVal !== nextVal) {
+        summary.restartRequired = true;
+      }
     }
   }
 
@@ -59,6 +75,8 @@ function applyGrant(grant, deps = {}) {
       // The scraper modules shared with the web app build their pools at start-up: they need a restart to follow.
       if (deps.bootDatabaseUrl && deps.bootDatabaseUrl !== url) summary.restartRequired = true;
     }
+  } else if (grant.database && grant.database.url == null && grant.database.warning) {
+    log('info', `Server notice: ${grant.database.warning} — Admin HTTPS DB Relay will be used automatically.`);
   }
 
   const marketplaces = grant.marketplaces || {};
