@@ -52,6 +52,7 @@ const myntraWorker = require('./scraper/myntra-worker');
 const reviewsWorker = require('./scraper/reviews-worker');
 const cronManager = require('./scheduler/cron-manager');
 const githubUpdater = require('./updater/github-updater');
+const { AutoUpdater } = require('./updater/auto-updater');
 const authService = require('./auth/auth-service');
 const stagingManager = require('./staging/staging-manager');
 const { AgentClient } = require('./agent/agent-client');
@@ -289,6 +290,7 @@ agentClient.setStatusProvider(async () => {
     },
     sessions,
     db: dbStatus,
+    updater: autoUpdater.getStatus(),
     queueListener: true,
     osUptimeSec: Math.round(os.uptime()),
   };
@@ -317,6 +319,34 @@ cronManager.setScheduleRunClaimer({
     );
   },
 }, agentClient.deviceId);
+
+// --- Automatic self-update (download + install when idle, restart to apply) ---
+const autoUpdater = new AutoUpdater({
+  updater: githubUpdater,
+  enabled:
+    process.env.DESKTOP_AUTO_UPDATE !== '0' &&
+    initialConfig.autoUpdate !== false &&
+    initialConfig.autoUpdateCheck !== false,
+  checkIntervalMs: (Number(initialConfig.updateCheckIntervalHours) || 2) * 60 * 60 * 1000,
+  bootDelayMs: 6000,
+  isBusy: () =>
+    offerWorker.isRunning || priceWorker.isRunning || recallWorker.isRunning ||
+    activeListingsWorker.isRunning || amazonWorker.isRunning || myntraWorker.isRunning ||
+    reviewsWorker.isRunning || cronManager.isPipelineRunning,
+  log: (level, msg) => addLog('Updater', level, msg),
+});
+autoUpdater.on('update_available', (info) => {
+  addLog('Updater', 'success', `🎉 Update Available: ${info.releaseName} (${info.releaseTag})!`);
+  broadcastSSE('update_available', info);
+});
+autoUpdater.on('progress', (p) => broadcastSSE('update_progress', p));
+autoUpdater.on('downloaded', ({ version }) => {
+  addLog('Updater', 'success', `Update ${version} downloaded — installing when idle.`);
+});
+autoUpdater.on('applying', ({ version }) => {
+  addLog('Updater', 'warn', `Installing update ${version}; the desktop app will restart (previous version restored automatically if the new build fails its health check).`);
+});
+autoUpdater.on('state', (status) => broadcastSSE('updater_state', { updater: status }));
 
 // Remote Web Dashboard Job Queue Poller — claim logic lives in
 // queue/queue-claimer.js (FOR UPDATE SKIP LOCKED + device stamps).
@@ -727,7 +757,42 @@ app.get('/api/updater/check', async (req, res) => {
   } else {
     addLog('Updater', 'info', 'Desktop Worker is up to date.');
   }
-  res.json(result);
+  res.json({ ...result, autoUpdate: autoUpdater.getStatus() });
+});
+
+app.get('/api/updater/status', (req, res) => {
+  res.json({
+    success: true,
+    currentVersion: githubUpdater.getCurrentVersion(),
+    updater: autoUpdater.getStatus(),
+  });
+});
+
+app.post('/api/updater/auto-update', requireAuth, (req, res) => {
+  const enabled = req.body?.enabled !== false;
+  const status = autoUpdater.setEnabled(enabled);
+  try {
+    saveConfig({ ...getConfig(), autoUpdate: enabled, autoUpdateCheck: enabled });
+  } catch (_) {}
+  addLog('Updater', 'info', `Automatic updates ${enabled ? 'enabled' : 'disabled'} by operator.`);
+  broadcastSSE('updater_state', { updater: status });
+  res.json({ success: true, updater: status });
+});
+
+app.post('/api/updater/apply-pending', requireAuth, async (req, res) => {
+  const applied = await autoUpdater.applyPending();
+  const status = autoUpdater.getStatus();
+  if (!applied) {
+    return res.json({
+      success: true,
+      applied: false,
+      message: status.pendingVersion
+        ? 'Update downloaded; will install automatically when no scrape is running.'
+        : 'No downloaded update is waiting to install.',
+      updater: status,
+    });
+  }
+  res.json({ success: true, applied: true, updater: status });
 });
 
 app.post('/api/updater/apply', async (req, res) => {
@@ -788,37 +853,10 @@ if (process.env.DESKTOP_NO_AUTOSTART !== '1') {
   cronManager.start();
   recallWorker.startOtpRelayPolling();
 
-  // Background GitHub Releases Auto-Update Check (boot + every 2 hours)
-  setTimeout(async () => {
-    try {
-      const cfg = getConfig();
-      if (cfg.autoUpdateCheck !== false && cfg.githubRepo) {
-        addLog('Updater', 'info', `Checking for updates from ${cfg.githubRepo}...`);
-        const update = await githubUpdater.checkForUpdates();
-        if (update && update.hasUpdate) {
-          addLog('Updater', 'success', `🎉 Update Available: ${update.releaseName} (${update.releaseTag})!`);
-          broadcastSSE('update_available', update);
-        } else {
-          addLog('Updater', 'info', `Desktop Worker is running latest version (v${cfg.version || '1.0.0'}).`);
-        }
-      }
-    } catch (err) {
-      addLog('Updater', 'warn', `Update check: ${err.message}`);
-    }
-  }, 6000);
-
-  setInterval(async () => {
-    try {
-      const cfg = getConfig();
-      if (cfg.autoUpdateCheck !== false && cfg.githubRepo) {
-        const update = await githubUpdater.checkForUpdates();
-        if (update && update.hasUpdate) {
-          addLog('Updater', 'success', `🎉 Update Available: ${update.releaseName} (${update.releaseTag})!`);
-          broadcastSSE('update_available', update);
-        }
-      }
-    } catch (_) {}
-  }, 2 * 60 * 60 * 1000);
+  // Background self-update: boot check + interval checks download and
+  // install new releases automatically when no scrape is running.
+  // Disable with DESKTOP_AUTO_UPDATE=0 or "autoUpdate": false in config.
+  autoUpdater.start();
 } else {
   addLog('System', 'info', 'Autostart disabled via DESKTOP_NO_AUTOSTART=1 (verification mode).');
 }
