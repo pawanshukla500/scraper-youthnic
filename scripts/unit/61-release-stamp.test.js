@@ -31,4 +31,12 @@ assert.match(String(bad.stderr), /Invalid release version/);
 assert.strictEqual(JSON.parse(fs.readFileSync(path.join(out, 'version.json'), 'utf8')).version, '1.0.1', 'failed run leaves previous stamp intact');
 
 fs.rmSync(out, { recursive: true, force: true });
+
+// Build script guard: PowerShell 7 passes backtick-escaped quotes to native programs literally, which made
+// csc read "/res:..." as a source file (CS2001) and failed the first Windows release build.
+const ps1 = fs.readFileSync(path.join(__dirname, '..', '..', 'build-desktop-worker.ps1'), 'utf8');
+const cscLines = ps1.split(/\r?\n/).filter((l) => /^\s*&\s+\$CscPath\b/.test(l));
+assert.ok(cscLines.length >= 2, 'both csc invocations are present');
+for (const l of cscLines) assert.ok(!l.includes('`"'), 'csc arguments must not embed backtick-escaped quotes: ' + l.trim().slice(0, 80));
+
 console.log('Release stamp: OK');

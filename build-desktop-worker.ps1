@@ -177,8 +177,12 @@ $InstallerCs = Join-Path $ScriptDir "desktop-worker\Installer\FlipkartWorkerInst
 $InstallerExe = Join-Path $ScriptDir "Flipkart-Scraper-Worker-Setup.exe"
 if (Test-Path $InstallerExe) { Remove-Item $InstallerExe -Force }
 
+# Each argument is a single PowerShell string. Do NOT wrap them in backtick-escaped quotes: PowerShell 7 passes
+# those quote characters through literally and csc then reads "/res:..." as a source file name (CS2001).
+# PowerShell adds quoting itself when a path contains spaces.
 $resArg = "/res:$ZipFile,PackagePayload"
-& $CscPath /target:winexe /optimize+ /platform:anycpu /r:System.dll /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll /r:Microsoft.CSharp.dll "`"$resArg`"" /out:"$InstallerExe" "$InstallerCs"
+$outArg = "/out:$InstallerExe"
+& $CscPath /target:winexe /optimize+ /platform:anycpu /r:System.dll /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll /r:Microsoft.CSharp.dll $resArg $outArg $InstallerCs
 if ($LASTEXITCODE -eq 0) {
     $SetupSizeMb = [math]::Round((Get-Item $InstallerExe).Length / 1MB, 2)
     Write-Host "    [+] Built standalone installer: $InstallerExe ($SetupSizeMb MB)" -ForegroundColor Green
