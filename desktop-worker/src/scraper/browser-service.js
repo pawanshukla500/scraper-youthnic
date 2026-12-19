@@ -1,6 +1,7 @@
 'use strict';
 
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const db = require('../db/db-client');
 
@@ -13,6 +14,26 @@ try {
   puppeteerExtra = require('puppeteer');
 }
 
+function linuxBrowserCandidates() {
+  const cacheRoot = path.join(os.homedir(), '.cache', 'puppeteer', 'chrome');
+  let downloaded = [];
+  try {
+    downloaded = fs.readdirSync(cacheRoot)
+      .filter((d) => d.startsWith('linux-'))
+      .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }))
+      .map((d) => path.join(cacheRoot, d, 'chrome-linux64', 'chrome'));
+  } catch (_) {}
+  return [
+    '/usr/bin/google-chrome-stable',
+    '/usr/bin/google-chrome',
+    '/opt/google/chrome/chrome',
+    '/usr/bin/chromium',
+    '/usr/bin/chromium-browser',
+    '/snap/bin/chromium',
+    ...downloaded,
+  ];
+}
+
 function resolveBrowserPath() {
   const candidates = [
     process.env.PUPPETEER_EXECUTABLE_PATH,
@@ -21,6 +42,7 @@ function resolveBrowserPath() {
     path.join(process.env.LOCALAPPDATA || '', 'Google', 'Chrome', 'Application', 'chrome.exe'),
     'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
     'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
+    ...(process.platform === 'linux' ? linuxBrowserCandidates() : []),
   ].filter(Boolean);
 
   for (const p of candidates) {

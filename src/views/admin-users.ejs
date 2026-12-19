@@ -204,7 +204,7 @@
       <details class="user-card" data-user-search="<%= (user.name + ' ' + user.email + ' ' + user.role).toLowerCase() %>">
         <summary>
           <div class="user-identity"><span class="user-avatar"><%= initials(user.name, user.email) %></span><div style="min-width:0"><div class="user-name"><%= user.name %><%= currentUser && currentUser.id === user.id ? ' · You' : '' %></div><div class="user-email"><%= user.email %></div></div></div>
-          <div class="user-badges"><span class="user-pill <%= user.role %>"><%= user.role %></span><span class="user-pill <%= user.neon_user_id ? 'linked' : 'pending' %>"><%= user.neon_user_id ? 'Neon linked' : 'Neon pending' %></span><span class="user-pill"><%= (user.access.marketplaces || []).length %> marketplace<%= (user.access.marketplaces || []).length === 1 ? '' : 's' %></span><span class="user-pill"><%= panelCount(user) %> panels</span></div>
+          <div class="user-badges"><span class="user-pill <%= user.role %>"><%= user.role %></span><span class="user-pill <%= user.neon_user_id ? 'linked' : 'pending' %>"><%= user.neon_user_id ? 'Neon linked' : 'Neon pending' %></span><% if (user.access && user.access.approved === false) { %><span class="user-pill pending">Pending approval</span><% } %><span class="user-pill"><%= (user.access.marketplaces || []).length %> marketplace<%= (user.access.marketplaces || []).length === 1 ? '' : 's' %></span><span class="user-pill"><%= panelCount(user) %> panels</span></div>
           <div class="user-activity"><strong><%= relativeLogin(user.last_login_at) %></strong><span><%= user.last_login_at ? fmtDate(user.last_login_at) : 'Account created ' + fmtDate(user.created_at) %></span></div>
           <span class="user-chevron">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -237,7 +237,7 @@
 
           <div class="editor-actions">
             <span class="self-note"><%= currentUser && currentUser.id === user.id ? 'You cannot delete the account you are currently using.' : 'Created ' + fmtDate(user.created_at) %></span>
-            <div class="editor-actions-right"><% if (currentUser && currentUser.id !== user.id) { %><button class="btn danger" type="submit" formaction="/admin/users/<%= user.id %>/delete" onclick="return confirm('Delete this user? This cannot be undone.')">Delete</button><% } %><button class="btn" type="submit">Save changes</button></div>
+            <div class="editor-actions-right"><% if (user.access && user.access.approved === false) { %><button class="btn" type="submit" formaction="/admin/users/<%= user.id %>/approve">Approve</button><% } %><% if (currentUser && currentUser.id !== user.id) { %><button class="btn danger" type="submit" formaction="/admin/users/<%= user.id %>/delete" onclick="return confirm('Delete this user? This cannot be undone.')"><%= (user.access && user.access.approved === false) ? 'Reject' : 'Delete' %></button><% } %><button class="btn" type="submit">Save changes</button></div>
           </div>
         </form>
       </details>

@@ -1,5 +1,15 @@
 'use strict';
 
+/**
+ * Desktop sign-in (Protocol §8): the agent client signs in against the web
+ * server (admin-only device token). When the server is unreachable AND a
+ * direct databaseUrl is configured in worker-config.json, login falls back
+ * to the legacy DB bcrypt check (admin role required, mode 'offline-db').
+ * A saved agent token + cached grant keeps the app usable offline
+ * ('degraded'). The local /api/auth/* contract and the legacy token file
+ * shape ({success, user, token}) are preserved for the existing UI.
+ */
+
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
@@ -54,10 +64,32 @@ function ensureTokenDir() {
   }
 }
 
+/** Direct-DB fallback is only available when the operator configured a databaseUrl themselves. */
+function hasDirectDatabaseConfigured() {
+  if (process.env.DESKTOP_DATABASE_URL) return true;
+  const candidates = [
+    path.resolve(__dirname, '..', '..', 'worker-config.json'),
+    path.resolve(__dirname, '..', '..', '..', 'worker-config.json'),
+    path.resolve(process.cwd(), 'worker-config.json'),
+  ];
+  for (const c of candidates) {
+    try {
+      const cfg = JSON.parse(fs.readFileSync(c, 'utf8'));
+      if (cfg && cfg.databaseUrl) return true;
+    } catch (_) {}
+  }
+  return false;
+}
+
 class AuthService {
   constructor() {
     this.currentUser = null;
+    this.agentClient = null;
     this.loadSavedToken();
+  }
+
+  setAgentClient(client) {
+    this.agentClient = client || null;
   }
 
   loadSavedToken() {
@@ -77,90 +109,117 @@ class AuthService {
 
   isTokenValid(tokenObj) {
     if (!tokenObj || !tokenObj.token || !tokenObj.user || !tokenObj.expiresAt) return false;
-    // Check expiry (e.g. 90 days)
     if (Date.now() > tokenObj.expiresAt) return false;
-
-    // Verify HMAC using constant-time comparison
     const expectedSig = signPayload(`${tokenObj.user.id}:${tokenObj.user.email}:${tokenObj.expiresAt}`);
     const bufA = Buffer.from(expectedSig);
     const bufB = Buffer.from(String(tokenObj.token || ''));
     return bufA.length === bufB.length && crypto.timingSafeEqual(bufA, bufB);
   }
 
+  /** Persist the legacy local token the UI/session checks understand. */
+  persistLocalToken(safeUser, mode) {
+    const expiresAt = Date.now() + 90 * 24 * 60 * 60 * 1000;
+    const token = signPayload(`${safeUser.id}:${safeUser.email}:${expiresAt}`);
+    ensureTokenDir();
+    fs.writeFileSync(tokenFilePath, JSON.stringify({
+      token,
+      expiresAt,
+      issuedAt: Date.now(),
+      user: safeUser,
+      mode: mode || 'local',
+    }, null, 2), 'utf8');
+    this.currentUser = safeUser;
+    return token;
+  }
+
   async login(email, password) {
     if (!email || !password) {
       return { success: false, error: 'Email and password are required.' };
     }
-
     const cleanEmail = String(email).trim().toLowerCase();
-    await db.ensureSchema();
 
-    // Query user from Hostinger VPS PostgreSQL database
-    const { rows } = await db.query(
-      `SELECT id, name, email, password_hash, role, access FROM users WHERE LOWER(email) = $1 LIMIT 1`,
-      [cleanEmail]
-    );
-
-    const user = rows[0];
-    if (!user) {
-      return { success: false, error: 'Invalid email or password.' };
+    if (this.agentClient) {
+      const agentResult = await this.agentClient.login(cleanEmail, password);
+      if (agentResult.ok) {
+        const safeUser = {
+          id: agentResult.user.id,
+          name: agentResult.user.name || 'User',
+          email: agentResult.user.email,
+          role: agentResult.user.role || 'member',
+        };
+        const token = this.persistLocalToken(safeUser, 'agent');
+        return { success: true, user: safeUser, token, mode: 'agent' };
+      }
+      // Credential/permission rejections are final; only an unreachable
+      // server may fall back to the direct-database check below.
+      const rejected = agentResult.status === 401 || agentResult.status === 403 || agentResult.status === 400;
+      if (rejected) {
+        return {
+          success: false,
+          error: agentResult.code === 'not_admin'
+            ? 'Desktop agent access is admin-only. Use an admin account.'
+            : 'Invalid email or password. Please use your web dashboard credentials.',
+        };
+      }
     }
 
-    let isValid = false;
-
-    // Verify bcrypt hash from database
-    if (user.password_hash) {
-      try {
-        isValid = await bcrypt.compare(password, user.password_hash);
-      } catch (_) {}
+    if (!hasDirectDatabaseConfigured()) {
+      return { success: false, error: 'Cannot reach the desktop agent server. Check the server URL / network, or configure a direct databaseUrl for offline sign-in.' };
     }
+    return this.loginViaDirectDatabase(cleanEmail, password);
+  }
 
-    if (!isValid) {
-      return { success: false, error: 'Invalid email or password. Please use your web dashboard credentials.' };
-    }
-
-    // Touch last login in DB
+  /** Legacy fallback: bcrypt check against the directly-configured database (admin only). */
+  async loginViaDirectDatabase(cleanEmail, password) {
     try {
-      await db.query(`UPDATE users SET last_login_at = now() WHERE id = $1`, [user.id]);
-    } catch (_) {}
-
-    // Generate 90-day long-term token
-    const expiresAt = Date.now() + 90 * 24 * 60 * 60 * 1000; // 90 days
-    const token = signPayload(`${user.id}:${user.email}:${expiresAt}`);
-
-    const safeUser = {
-      id: user.id,
-      name: user.name || 'User',
-      email: user.email,
-      role: user.role || 'member'
-    };
-
-    const tokenData = {
-      token,
-      expiresAt,
-      issuedAt: Date.now(),
-      user: safeUser
-    };
-
-    ensureTokenDir();
-    fs.writeFileSync(tokenFilePath, JSON.stringify(tokenData, null, 2), 'utf8');
-
-    this.currentUser = safeUser;
-    return { success: true, user: safeUser, token };
+      await db.ensureSchema();
+      const { rows } = await db.query(
+        `SELECT id, name, email, password_hash, role, access FROM users WHERE LOWER(email) = $1 LIMIT 1`,
+        [cleanEmail]
+      );
+      const user = rows[0];
+      let isValid = false;
+      if (user?.password_hash) {
+        try {
+          isValid = await bcrypt.compare(password, user.password_hash);
+        } catch (_) {}
+      }
+      if (!user || !isValid) {
+        return { success: false, error: 'Invalid email or password. Please use your web dashboard credentials.' };
+      }
+      if (user.role !== 'admin') {
+        return { success: false, error: 'Offline sign-in is admin-only. Use an admin account.' };
+      }
+      try {
+        await db.query(`UPDATE users SET last_login_at = now() WHERE id = $1`, [user.id]);
+      } catch (_) {}
+      const safeUser = {
+        id: user.id,
+        name: user.name || 'User',
+        email: user.email,
+        role: user.role || 'member',
+      };
+      const token = this.persistLocalToken(safeUser, 'offline-db');
+      return { success: true, user: safeUser, token, mode: 'offline-db' };
+    } catch (err) {
+      return { success: false, error: `Server unreachable and direct database sign-in failed: ${err.message}` };
+    }
   }
 
   getSavedUser() {
+    if (this.agentClient?.user) return this.agentClient.user;
     if (this.currentUser) return this.currentUser;
     return this.loadSavedToken();
   }
 
-  logout() {
+  async logout() {
     this.currentUser = null;
     try {
-      if (fs.existsSync(tokenFilePath)) {
-        fs.unlinkSync(tokenFilePath);
-      }
+      if (fs.existsSync(tokenFilePath)) fs.unlinkSync(tokenFilePath);
     } catch (_) {}
+    if (this.agentClient) {
+      await this.agentClient.logout().catch(() => {});
+    }
     return { success: true };
   }
 }

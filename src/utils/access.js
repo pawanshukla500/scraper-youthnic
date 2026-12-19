@@ -35,6 +35,7 @@ const ALL_PANELS = {
   email_activity: true,
   health: true,
   help: true,
+  desktop: true,
 };
 
 const PANEL_LABELS = {
@@ -60,6 +61,7 @@ const PANEL_LABELS = {
   email_activity: 'Email Activity',
   health: 'Health',
   help: 'Help',
+  desktop: 'Desktop Agent',
 };
 
 /** Grouped for admin UI */
@@ -92,7 +94,7 @@ const PANEL_GROUPS = [
   {
     id: 'admin',
     label: 'Admin',
-    panels: ['settings', 'admin_users', 'email_activity'],
+    panels: ['settings', 'admin_users', 'email_activity', 'desktop'],
   },
 ];
 
@@ -109,6 +111,20 @@ function adminAccess() {
     can_scrape: true,
     can_download: true,
     report_only: false,
+  };
+}
+
+/** Self-signup state (Protocol §7): no marketplaces/panels until an admin approves. */
+function pendingAccess() {
+  const panels = {};
+  for (const panel of Object.keys(ALL_PANELS)) panels[panel] = false;
+  return {
+    marketplaces: [],
+    panels,
+    can_scrape: false,
+    can_download: false,
+    report_only: false,
+    approved: false,
   };
 }
 
@@ -131,6 +147,7 @@ function viewerAccess() {
       email_activity: false,
       health: true,
       help: true,
+      desktop: false,
     },
     can_scrape: false,
     can_download: true,
@@ -157,6 +174,7 @@ function memberAccess() {
       email_activity: false,
       health: true,
       help: true,
+      desktop: false,
     },
     can_scrape: true,
     can_download: true,
@@ -174,6 +192,9 @@ function normalizeAccess(raw, role = 'member') {
     can_scrape: raw.can_scrape != null ? Boolean(raw.can_scrape) : base.can_scrape,
     can_download: raw.can_download != null ? Boolean(raw.can_download) : base.can_download,
     report_only: raw.report_only != null ? Boolean(raw.report_only) : base.report_only,
+    // Legacy accounts predate the flag and are approved by definition;
+    // only an explicit approved:false (self-signup) is pending.
+    approved: raw.approved != null ? Boolean(raw.approved) : true,
   };
 }
 
@@ -206,13 +227,21 @@ function panelForPath(path) {
   if (path.startsWith('/admin')) return 'admin_users';
   if (path.startsWith('/health')) return 'health';
   if (path.startsWith('/help')) return 'help';
+  if (path.startsWith('/desktop')) return 'desktop';
   return null;
+}
+
+function isPendingUser(user) {
+  if (!user || user.role === 'admin') return false;
+  return normalizeAccess(user.access, user.role).approved === false;
 }
 
 function canAccessPath(user, path) {
   if (!user) return false;
   if (user.role === 'admin') return true;
   const access = normalizeAccess(user.access, user.role);
+  // Pending self-signups (Protocol §7) may only see the waiting page.
+  if (access.approved === false) return path === '/pending';
   const panel = panelForPath(path);
   if (!panel) return true;
   return Boolean(access.panels?.[panel]);
@@ -235,8 +264,10 @@ module.exports = {
   adminAccess,
   viewerAccess,
   memberAccess,
+  pendingAccess,
   normalizeAccess,
   panelForPath,
   canAccessPath,
   canUseMarketplace,
+  isPendingUser,
 };

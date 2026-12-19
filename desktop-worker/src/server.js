@@ -27,10 +27,9 @@ const resolvedConfig = findConfig();
 const initialConfig = resolvedConfig.data;
 let configPath = resolvedConfig.path;
 
-// 2. Populate environment variables before requiring any scraper modules
-if (!process.env.DATABASE_URL) {
-  process.env.DATABASE_URL = initialConfig.databaseUrl || process.env.DATABASE_URL || 'postgresql://postgres:postgres@localhost:5432/flipkart_scraper';
-}
+// 2. Populate environment variables before requiring any scraper modules. The root-app
+// scrapers load src/config.js, which requires DATABASE_URL and must match db-client's database.
+process.env.DATABASE_URL = require('./db/db-client').getDatabaseUrl();
 if (!process.env.FLIPKART_EMAIL) {
   process.env.FLIPKART_EMAIL = 'seller@local';
 }
@@ -55,6 +54,11 @@ const cronManager = require('./scheduler/cron-manager');
 const githubUpdater = require('./updater/github-updater');
 const authService = require('./auth/auth-service');
 const stagingManager = require('./staging/staging-manager');
+const { AgentClient } = require('./agent/agent-client');
+const { applyGrant } = require('./agent/apply-grant');
+const { executeCommand } = require('./agent/command-executor');
+const { createQueueClaimer } = require('./queue/queue-claimer');
+const marketplaceAuth = require('./auth/marketplace-auth');
 
 const app = express();
 const server = http.createServer(app);
@@ -203,177 +207,137 @@ reviewsWorker.on('error', (err) => {
 
 cronManager.on('log', (e) => addLog('Scheduler', e.level, e.message));
 
-// Remote Web Dashboard Job Queue Poller with Atomic SKIP LOCKED claim
+// --- Desktop agent (server-provisioned control plane, Protocol §8) ---
+const agentClient = new AgentClient({
+  configServerUrl: initialConfig.serverUrl,
+  allowInsecureServer: initialConfig.allowInsecureServer === true,
+  dataDir: path.resolve(__dirname, '..', '..', 'data'),
+  appVersion: initialConfig.version || '1.0.0',
+  deviceName: initialConfig.deviceName || os.hostname(),
+  log: (level, msg) => addLog('Agent', level, msg),
+});
+authService.setAgentClient(agentClient);
+process.env.WORKER_DEVICE_ID = agentClient.deviceId;
+
+const queueClaimer = createQueueClaimer({
+  db,
+  workers: {
+    offers: offerWorker,
+    prices: priceWorker,
+    recall: recallWorker,
+    activeListings: activeListingsWorker,
+    amazon: amazonWorker,
+    reviews: reviewsWorker,
+    myntra: myntraWorker,
+  },
+  log: (level, msg) => addLog('Queue', level, msg),
+  deviceId: agentClient.deviceId,
+});
+
+function applyRemoteGrant(grant) {
+  return applyGrant(grant, {
+    db,
+    cronManager,
+    log: (level, msg) => addLog('Agent', level, msg),
+    saveMarketplaceCredentials: (name, creds) => marketplaceAuth.saveCredentials(name, creds),
+  });
+}
+
+agentClient.on('grant', (grant) => applyRemoteGrant(grant));
+agentClient.on('state', (state) => {
+  addLog('Agent', 'info', `Agent state: ${state}`);
+  broadcastSSE('agent_state', { agent: agentClient.getStatus() });
+});
+agentClient.on('command', async (command) => {
+  const outcome = await executeCommand(command, {
+    cronManager,
+    stagingManager,
+    githubUpdater,
+    agentClient,
+    marketplaceAuth,
+    applyRemoteGrant,
+    log: (level, msg) => addLog('Agent', level, msg),
+  });
+  addLog('Agent', outcome.status === 'done' ? 'success' : 'error', `Command ${command.command} #${command.id}: ${outcome.status}`);
+  await agentClient.reportCommandResult(command.id, outcome.status, outcome.result).catch((err) => {
+    addLog('Agent', 'warn', `Command result report failed: ${err.message}`);
+  });
+});
+agentClient.setStatusProvider(async () => {
+  const sessions = {};
+  for (const mp of ['flipkart', 'amazon', 'myntra']) {
+    const s = await marketplaceAuth.getSessionStatus(mp).catch(() => null);
+    if (s) sessions[mp] = { state: s.state, method: s.method, lastValidatedAt: s.lastValidatedAt, cookieCount: s.cookieCount };
+  }
+  let dbStatus = { ok: false, latencyMs: null };
+  try {
+    const t = await db.testConnection();
+    dbStatus = { ok: Boolean(t.ok), latencyMs: t.latencyMs ?? null };
+  } catch (_) {}
+  return {
+    appVersion: initialConfig.version || '1.0.0',
+    grantVersion: agentClient.grant?.grantVersion || null,
+    scheduleVersion: cronManager.remoteScheduleVersion ?? agentClient.grant?.schedule?.version ?? null,
+    workers: {
+      offers: { running: offerWorker.isRunning, jobId: offerWorker.currentJobId || null },
+      prices: { running: priceWorker.isRunning, jobId: priceWorker.currentJobId || null },
+      recall: { running: recallWorker.isRunning, jobId: recallWorker.currentJobId || null },
+      activeListings: { running: activeListingsWorker.isRunning, jobId: activeListingsWorker.currentJobId || null },
+      amazon: { running: amazonWorker.isRunning, jobId: amazonWorker.currentJobId || null },
+      myntra: { running: myntraWorker.isRunning, jobId: myntraWorker.currentJobId || null },
+      reviews: { running: reviewsWorker.isRunning, jobId: reviewsWorker.currentJobId || null },
+    },
+    sessions,
+    db: dbStatus,
+    queueListener: true,
+    osUptimeSec: Math.round(os.uptime()),
+  };
+});
+
+cronManager.setRemoteSchedulePusher(async ({ baseVersion, schedule }) => {
+  if (!agentClient.token) throw new Error('Not signed in to the agent server');
+  return agentClient.pushSchedule({ baseVersion, schedule });
+});
+cronManager.setScheduleRunClaimer({
+  async claim(task, runDate, deviceId) {
+    const { rows } = await db.query(
+      `INSERT INTO desktop_schedule_runs (task, run_date, device_id)
+       VALUES ($1, $2, $3)
+       ON CONFLICT (task, run_date) DO NOTHING
+       RETURNING task`,
+      [task, runDate, deviceId]
+    );
+    return rows.length > 0;
+  },
+  async finish(task, runDate, status, error) {
+    await db.query(
+      `UPDATE desktop_schedule_runs SET status = $3, finished_at = now(), error = $4
+       WHERE task = $1 AND run_date = $2`,
+      [task, runDate, status, error ? String(error).slice(0, 500) : null]
+    );
+  },
+}, agentClient.deviceId);
+
+// Remote Web Dashboard Job Queue Poller — claim logic lives in
+// queue/queue-claimer.js (FOR UPDATE SKIP LOCKED + device stamps).
+let lastQueuePollError = null;
 async function checkRemotePendingJobs() {
   try {
-    // 1. Pending/Queued Offer Scrapes (Atomic claim via FOR UPDATE SKIP LOCKED)
-    if (!offerWorker.isRunning) {
-      const claimOffer = await db.query(`
-        UPDATE scrape_jobs
-        SET status = 'running', started_at = now()
-        WHERE id = (
-          SELECT id FROM scrape_jobs
-          WHERE status IN ('queued', 'pending')
-          ORDER BY id ASC
-          LIMIT 1
-          FOR UPDATE SKIP LOCKED
-        )
-        RETURNING id, triggered_by
-      `);
-      if (claimOffer.rows.length > 0) {
-        const job = claimOffer.rows[0];
-        addLog('Queue', 'info', `[INSTANT TRIGGER] Claimed queued Offer Scrape Job #${job.id}. Starting desktop scrape...`);
-        offerWorker.run({ skipToday: false, existingJobId: job.id }).catch(err => {
-          addLog('Offers', 'error', `Remote offer job failed: ${err.message}`);
-        });
-      }
-    }
-
-    // 2. Pending/Queued Price Scrapes (Atomic claim via FOR UPDATE SKIP LOCKED)
-    if (!priceWorker.isRunning) {
-      const claimPrice = await db.query(`
-        UPDATE price_scrape_jobs
-        SET status = 'running', started_at = now()
-        WHERE id = (
-          SELECT id FROM price_scrape_jobs
-          WHERE status IN ('queued', 'pending')
-          ORDER BY id ASC
-          LIMIT 1
-          FOR UPDATE SKIP LOCKED
-        )
-        RETURNING id, triggered_by
-      `);
-      if (claimPrice.rows.length > 0) {
-        const job = claimPrice.rows[0];
-        addLog('Queue', 'info', `[INSTANT TRIGGER] Claimed queued Price Scrape Job #${job.id}. Starting desktop scrape...`);
-        priceWorker.run({ forceAll: false, existingJobId: job.id }).catch(err => {
-          addLog('Prices', 'error', `Remote price job failed: ${err.message}`);
-        });
-      }
-    }
-
-    // 3. Pending/Queued Recall Scrapes (Atomic claim via FOR UPDATE SKIP LOCKED)
-    if (!recallWorker.isRunning) {
-      const claimRecall = await db.query(`
-        UPDATE recall_scrape_jobs
-        SET status = 'running', started_at = now()
-        WHERE id = (
-          SELECT id FROM recall_scrape_jobs
-          WHERE status IN ('queued', 'pending')
-          ORDER BY id ASC
-          LIMIT 1
-          FOR UPDATE SKIP LOCKED
-        )
-        RETURNING id, triggered_by
-      `);
-      if (claimRecall.rows.length > 0) {
-        const job = claimRecall.rows[0];
-        addLog('Queue', 'info', `[INSTANT TRIGGER] Claimed queued FBF Recall Job #${job.id}. Starting desktop scrape...`);
-        recallWorker.run({ existingJobId: job.id, triggeredBy: job.triggered_by || 'web-dashboard' }).catch(err => {
-          addLog('Recall', 'error', `Remote recall job failed: ${err.message}`);
-        });
-      }
-    }
-
-    // 4. Pending/Queued Active Listings Scrapes
-    if (!activeListingsWorker.isRunning) {
-      const claimActive = await db.query(`
-        UPDATE active_listing_jobs
-        SET status = 'running', started_at = now()
-        WHERE id = (
-          SELECT id FROM active_listing_jobs
-          WHERE status IN ('queued', 'pending')
-          ORDER BY id ASC
-          LIMIT 1
-          FOR UPDATE SKIP LOCKED
-        )
-        RETURNING id, triggered_by
-      `);
-      if (claimActive.rows.length > 0) {
-        const job = claimActive.rows[0];
-        addLog('Queue', 'info', `[INSTANT TRIGGER] Claimed queued Active Listings Job #${job.id}. Starting desktop scrape...`);
-        activeListingsWorker.run({ existingJobId: job.id, triggeredBy: job.triggered_by || 'web-dashboard' }).catch(err => {
-          addLog('ActiveListings', 'error', `Remote Active Listings job failed: ${err.message}`);
-        });
-      }
-    }
-
-    // 5. Pending/Queued Amazon ASIN Scrapes
-    if (!amazonWorker.isRunning) {
-      const claimAmazon = await db.query(`
-        UPDATE amazon_asin_scrape_jobs
-        SET status = 'running', started_at = now()
-        WHERE id = (
-          SELECT id FROM amazon_asin_scrape_jobs
-          WHERE status IN ('queued', 'pending')
-          ORDER BY id ASC
-          LIMIT 1
-          FOR UPDATE SKIP LOCKED
-        )
-        RETURNING id, asins, options, triggered_by
-      `);
-      if (claimAmazon.rows.length > 0) {
-        const job = claimAmazon.rows[0];
-        addLog('Queue', 'info', `[INSTANT TRIGGER] Claimed queued Amazon ASIN Job #${job.id}. Starting desktop scrape...`);
-        amazonWorker.run({ existingJobId: job.id, asins: job.asins, options: job.options, triggeredBy: job.triggered_by || 'web-dashboard' }).catch(err => {
-          addLog('Amazon', 'error', `Remote Amazon ASIN job failed: ${err.message}`);
-        });
-      }
-    }
-
-    // 6. Pending/Queued Reviews Scrapes
-    if (!reviewsWorker.isRunning) {
-      const claimReviews = await db.query(`
-        UPDATE review_scrape_jobs
-        SET status = 'running', started_at = now()
-        WHERE id = (
-          SELECT id FROM review_scrape_jobs
-          WHERE status IN ('queued', 'pending')
-          ORDER BY id ASC
-          LIMIT 1
-          FOR UPDATE SKIP LOCKED
-        )
-        RETURNING id, marketplace, identifiers, lookback_days, max_pages, triggered_by
-      `);
-      if (claimReviews.rows.length > 0) {
-        const job = claimReviews.rows[0];
-        addLog('Queue', 'info', `[INSTANT TRIGGER] Claimed queued Reviews Job #${job.id} (${job.marketplace}). Starting desktop scrape...`);
-        reviewsWorker.run({ existingJobId: job.id, marketplace: job.marketplace, identifiers: job.identifiers, lookbackDays: job.lookback_days, maxPages: job.max_pages, triggeredBy: job.triggered_by || 'web-dashboard' }).catch(err => {
-          addLog('Reviews', 'error', `Remote Reviews job failed: ${err.message}`);
-        });
-      }
-    }
-
-    // 7. Pending/Queued Myntra Scrapes
-    if (!myntraWorker.isRunning) {
-      const claimMyntra = await db.query(`
-        UPDATE myntra_scrape_jobs
-        SET status = 'running', started_at = now()
-        WHERE id = (
-          SELECT id FROM myntra_scrape_jobs
-          WHERE status IN ('queued', 'pending')
-          ORDER BY id ASC
-          LIMIT 1
-          FOR UPDATE SKIP LOCKED
-        )
-        RETURNING id, start_url, category_id, category_ids, max_pages, max_products, delay_ms, triggered_by
-      `);
-      if (claimMyntra.rows.length > 0) {
-        const job = claimMyntra.rows[0];
-        addLog('Queue', 'info', `[INSTANT TRIGGER] Claimed queued Myntra Job #${job.id}. Starting desktop scrape...`);
-        myntraWorker.run({ existingJobId: job.id, startUrl: job.start_url, categoryIds: job.category_ids, maxPages: job.max_pages, maxProducts: job.max_products, delayMs: job.delay_ms, triggeredBy: job.triggered_by || 'web-dashboard' }).catch(err => {
-          addLog('Myntra', 'error', `Remote Myntra job failed: ${err.message}`);
-        });
-      }
-    }
+    await queueClaimer.checkPendingJobs();
+    lastQueuePollError = null;
   } catch (err) {
-    // DB might be temporarily reconnecting
+    // Report each new failure once (for example a missing job table) instead of hiding it.
+    if (err.message !== lastQueuePollError) {
+      lastQueuePollError = err.message;
+      addLog('Queue', 'error', `Job queue check failed: ${err.message}`);
+    }
   }
 }
 
 // Start PostgreSQL LISTEN on channel "job_queue_events" (<50ms instant trigger)
 // Skipped in verification mode (DESKTOP_NO_AUTOSTART=1) so probes never claim jobs.
 if (process.env.DESKTOP_NO_AUTOSTART !== '1') {
+  queueClaimer.requeueOrphans().catch(() => {});
   db.startQueueListener(
     (event) => {
       addLog('Queue', 'info', `[NOTIFY] Instant event on table "${event.table}" for Job #${event.id} (Status: ${event.status})`);
@@ -442,7 +406,7 @@ app.post('/api/auth/login', async (req, res) => {
   const { email, password } = req.body || {};
   const result = await authService.login(email, password);
   if (result.success) {
-    addLog('Auth', 'success', `User authenticated: ${result.user.name} (${result.user.email}) [${result.user.role}]`);
+    addLog('Auth', 'success', `User authenticated: ${result.user.name} (${result.user.email}) [${result.user.role}] via ${result.mode || 'local'}`);
     broadcastSSE('auth_change', { authenticated: true, user: result.user });
     res.json(result);
   } else {
@@ -460,7 +424,69 @@ app.post('/api/auth/logout', (req, res) => {
   authService.logout();
   addLog('Auth', 'info', 'User logged out from Desktop Worker.');
   broadcastSSE('auth_change', { authenticated: false, user: null });
+  broadcastSSE('agent_state', { agent: agentClient.getStatus() });
   res.json({ success: true });
+});
+
+// 0b. Desktop agent control plane (Protocol §8)
+app.get('/api/agent/status', (_req, res) => {
+  res.json({ success: true, agent: agentClient.getStatus(), scheduler: cronManager.getStatus() });
+});
+
+app.post('/api/agent/sync', requireAuth, async (_req, res) => {
+  try {
+    const grant = await agentClient.fetchGrant();
+    applyRemoteGrant(grant);
+    res.json({ success: true, agent: agentClient.getStatus() });
+  } catch (err) {
+    res.status(err.status || 502).json({ error: err.message });
+  }
+});
+
+app.get('/api/sessions', requireAuth, async (_req, res) => {
+  const sessions = {};
+  for (const mp of ['flipkart', 'amazon', 'myntra']) {
+    sessions[mp] = await marketplaceAuth.getSessionStatus(mp).catch(() => ({ state: 'missing', method: null, cookieCount: 0 }));
+  }
+  res.json({ success: true, sessions });
+});
+
+app.post('/api/sessions/:marketplace/login', requireAuth, async (req, res) => {
+  const marketplace = String(req.params.marketplace || '').toLowerCase();
+  if (!['flipkart', 'amazon', 'myntra'].includes(marketplace)) {
+    return res.status(400).json({ error: `Unknown marketplace: ${marketplace}` });
+  }
+  const mode = String(req.body?.mode || 'auto');
+  addLog('Session', 'info', `Starting ${marketplace} login (mode: ${mode}) via marketplace-auth…`);
+  marketplaceAuth.ensureSession({
+    marketplace,
+    headless: false,
+    allowManual: mode !== 'never-manual',
+    notify: (msg) => addLog('Session', 'info', msg),
+    onManual: () => broadcastSSE('need_login', { marketplace }),
+    updatedByDevice: agentClient.deviceId,
+  }).then((result) => {
+    const { page, ...rest } = result;
+    void page;
+    broadcastSSE('login_update', { marketplace, ...rest });
+  }).catch((err) => {
+    addLog('Session', 'error', `${marketplace} login error: ${err.message}`);
+  });
+  res.json({ success: true, message: `${marketplace} login started.` });
+});
+
+app.post('/api/sessions/:marketplace/validate', requireAuth, async (req, res) => {
+  const marketplace = String(req.params.marketplace || '').toLowerCase();
+  if (!['flipkart', 'amazon', 'myntra'].includes(marketplace)) {
+    return res.status(400).json({ error: `Unknown marketplace: ${marketplace}` });
+  }
+  const result = await marketplaceAuth.validateSession(marketplace, {
+    notify: (msg) => addLog('Session', 'info', msg),
+    updatedByDevice: agentClient.deviceId,
+  });
+  const { page, ...rest } = result;
+  void page;
+  res.json({ success: true, marketplace, ...rest });
 });
 
 // 1. Status & Health
@@ -754,6 +780,11 @@ app.get('/api/logs', (req, res) => {
 // flush, no scheduler, no queue polling - the API stays fully testable.
 if (process.env.DESKTOP_NO_AUTOSTART !== '1') {
   stagingManager.flushPendingStagedData((m) => addLog('Staging', 'info', m)).catch(() => {});
+  agentClient.restore().then((restored) => {
+    if (restored.restored) {
+      addLog('Agent', 'success', `Agent session restored (${restored.state}) as ${restored.user?.email || 'user'}.`);
+    }
+  }).catch(() => {});
   cronManager.start();
   recallWorker.startOtpRelayPolling();
 

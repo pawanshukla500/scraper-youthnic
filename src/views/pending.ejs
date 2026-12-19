@@ -1,0 +1,28 @@
+<% hideSidebar = true; %>
+<%- include('partials/header') %>
+
+<div class="auth-page-wrapper">
+  <div class="auth-card">
+    <div class="auth-brand">
+      <div class="auth-logo-badge">
+        <img src="<%= platform.logoUrl %>" alt="<%= platform.name %>" width="34" height="34" />
+      </div>
+      <h1 class="auth-title">Waiting for approval</h1>
+      <p class="auth-subtitle">Your account was created and is pending admin approval.</p>
+    </div>
+
+    <p style="text-align:center;color:var(--muted);margin:1rem 0">
+      An admin needs to approve your account before you can access the dashboard,
+      marketplaces, and reports. You will be able to sign in normally as soon as
+      approval is done — no need to register again.
+    </p>
+
+    <form method="post" action="/logout">
+      <button class="btn-auth-submit" type="submit">
+        <span class="btn-text">Sign out</span>
+      </button>
+    </form>
+  </div>
+</div>
+
+<%- include('partials/footer') %>

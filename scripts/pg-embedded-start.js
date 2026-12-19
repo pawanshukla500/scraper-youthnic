@@ -13,7 +13,9 @@ const fs = require('fs');
 const EmbeddedPostgres = require('embedded-postgres').default;
 const { Client } = require('pg');
 
-const DATA_DIR = path.join(process.env.TEMP || 'C:\\Temp', 'scaper-pg-data');
+const DATA_DIR = process.env.PG_DATA_DIR || (process.platform === 'win32'
+  ? path.join(process.env.TEMP || 'C:\\Temp', 'scaper-pg-data')
+  : path.join(__dirname, '..', 'data', 'pg-embedded'));
 fs.mkdirSync(DATA_DIR, { recursive: true });
 
 const DB_NAME = process.env.PG_DB || 'scapingtoo';

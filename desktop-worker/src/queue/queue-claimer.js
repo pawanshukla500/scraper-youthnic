@@ -1,0 +1,139 @@
+'use strict';
+
+/**
+ * Remote web-dashboard job queue claimer (Protocol §8): the
+ * FOR UPDATE SKIP LOCKED claim logic extracted from server.js into a
+ * testable module. Claims stamp claimed_by_device/claimed_at so a crashed
+ * device can re-queue its own orphaned 'running' rows on next boot.
+ * Table/column identifiers below are fixed constants, never user input.
+ */
+
+const JOB_TABLES = [
+  {
+    key: 'offers',
+    table: 'scrape_jobs',
+    label: 'Offer Scrape',
+    columns: 'id, triggered_by',
+    runArgs: (job) => ({ skipToday: false, existingJobId: job.id }),
+  },
+  {
+    key: 'prices',
+    table: 'price_scrape_jobs',
+    label: 'Price Scrape',
+    columns: 'id, triggered_by',
+    runArgs: (job) => ({ forceAll: false, existingJobId: job.id }),
+  },
+  {
+    key: 'recall',
+    table: 'recall_scrape_jobs',
+    label: 'FBF Recall',
+    columns: 'id, triggered_by',
+    runArgs: (job) => ({ existingJobId: job.id, triggeredBy: job.triggered_by || 'web-dashboard' }),
+  },
+  {
+    key: 'activeListings',
+    table: 'active_listing_jobs',
+    label: 'Active Listings',
+    columns: 'id, triggered_by',
+    runArgs: (job) => ({ existingJobId: job.id, triggeredBy: job.triggered_by || 'web-dashboard' }),
+  },
+  {
+    key: 'amazon',
+    table: 'amazon_asin_scrape_jobs',
+    label: 'Amazon ASIN',
+    columns: 'id, asins, options, triggered_by',
+    runArgs: (job) => ({ existingJobId: job.id, asins: job.asins, options: job.options, triggeredBy: job.triggered_by || 'web-dashboard' }),
+  },
+  {
+    key: 'reviews',
+    table: 'review_scrape_jobs',
+    label: 'Reviews',
+    columns: 'id, marketplace, identifiers, lookback_days, max_pages, triggered_by',
+    runArgs: (job) => ({
+      existingJobId: job.id,
+      marketplace: job.marketplace,
+      identifiers: job.identifiers,
+      lookbackDays: job.lookback_days,
+      maxPages: job.max_pages,
+      triggeredBy: job.triggered_by || 'web-dashboard',
+    }),
+  },
+  {
+    key: 'myntra',
+    table: 'myntra_scrape_jobs',
+    label: 'Myntra',
+    columns: 'id, start_url, category_id, category_ids, max_pages, max_products, delay_ms, triggered_by',
+    runArgs: (job) => ({
+      existingJobId: job.id,
+      startUrl: job.start_url,
+      categoryIds: job.category_ids,
+      maxPages: job.max_pages,
+      maxProducts: job.max_products,
+      delayMs: job.delay_ms,
+      triggeredBy: job.triggered_by || 'web-dashboard',
+    }),
+  },
+];
+
+/**
+ * @param {object} deps { db, workers: {offers, prices, recall, activeListings, amazon, reviews, myntra}, log(level,msg), deviceId }
+ */
+function createQueueClaimer({ db, workers, log = () => {}, deviceId = null } = {}) {
+  if (!db || typeof db.query !== 'function') throw new Error('createQueueClaimer requires a db with query()');
+  if (!workers) throw new Error('createQueueClaimer requires workers');
+
+  async function checkPendingJobs() {
+    for (const spec of JOB_TABLES) {
+      const worker = workers[spec.key];
+      if (!worker || worker.isRunning) continue;
+      const claim = await db.query(
+        `UPDATE ${spec.table}
+         SET status = 'running', started_at = now(), claimed_by_device = $1, claimed_at = now()
+         WHERE id = (
+           SELECT id FROM ${spec.table}
+           WHERE status IN ('queued', 'pending')
+           ORDER BY id ASC
+           LIMIT 1
+           FOR UPDATE SKIP LOCKED
+         )
+         RETURNING ${spec.columns}`,
+        [deviceId]
+      );
+      if (claim.rows.length > 0) {
+        const job = claim.rows[0];
+        log('info', `[INSTANT TRIGGER] Claimed queued ${spec.label} Job #${job.id}. Starting desktop scrape...`);
+        Promise.resolve(worker.run(spec.runArgs(job))).catch((err) => {
+          log('error', `Remote ${spec.key} job failed: ${err.message}`);
+        });
+      }
+    }
+  }
+
+  /** Re-queue this device's orphaned running rows after a crash/restart. */
+  async function requeueOrphans() {
+    if (!deviceId) return 0;
+    let total = 0;
+    for (const spec of JOB_TABLES) {
+      try {
+        const res = await db.query(
+          `UPDATE ${spec.table}
+           SET status = 'queued', claimed_by_device = NULL, claimed_at = NULL
+           WHERE status = 'running' AND claimed_by_device = $1
+           RETURNING id`,
+          [deviceId]
+        );
+        total += res.rows.length;
+        if (res.rows.length > 0) {
+          log('warn', `Re-queued ${res.rows.length} orphaned ${spec.key} job(s) claimed by this device.`);
+        }
+      } catch (_) {
+        // Table may not exist on a fresh database; the poller reports real errors.
+      }
+    }
+    return total;
+  }
+
+  return { checkPendingJobs, requeueOrphans, JOB_TABLES };
+}
+
+module.exports = { createQueueClaimer, JOB_TABLES };

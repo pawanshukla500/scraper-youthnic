@@ -75,6 +75,31 @@ router.post('/auth/neon/bridge', async (req, res) => {
   }
 });
 
+/** Public: self-signup → pending member account awaiting admin approval (Protocol §7) */
+router.post('/auth/signup', async (req, res) => {
+  try {
+    const { signup } = require('../utils/signupService');
+    const { user } = await signup(
+      {
+        name: req.body?.name,
+        email: req.body?.email,
+        password: req.body?.password,
+        honeypot: req.body?.website,
+      },
+      req.ip || req.socket?.remoteAddress
+    );
+    return res.status(201).json({
+      ok: true,
+      pendingApproval: true,
+      user: user ? { id: user.id, name: user.name, email: user.email, role: user.role } : null,
+    });
+  } catch (err) {
+    if (err.retryAfterSec) res.set('Retry-After', String(err.retryAfterSec));
+    const status = err.status || 400;
+    return res.status(status).json({ ok: false, code: err.code || 'bad_request', error: err.message });
+  }
+});
+
 /** Public: request password reset email (Resend/legacy provider + Hostinger token; Neon Auth UI also has forgot-password) */
 router.post('/auth/forgot-password', async (req, res) => {
   try {

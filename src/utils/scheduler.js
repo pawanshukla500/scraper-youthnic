@@ -8,26 +8,31 @@ const recallJobManager = require('../jobs/recallJobManager');
 const myntraJobManager = require('../jobs/myntraJobManager');
 const activeListingsJobManager = require('../jobs/activeListingsJobManager');
 const { isLargeVps } = require('./vps');
+const desktopSchedule = require('./desktopSchedule');
 
 /**
- * Daily offer scrape at 09:00 Asia/Kolkata.
- * Daily selling-price scrape at 11:00 Asia/Kolkata.
- * On Hostinger KVM 2 (8 GB / 2 vCPU) both can run safely; we still skip only
- * on small VPS when the other job is actively running.
+ * Daily scrapes (09:00 offers, 11:00 prices, 23:00 recall, 06:00 active
+ * listings, 01:00 myntra, Asia/Kolkata).
+ *
+ * Execution mode (Desktop Agent Protocol §5): when the effective mode is
+ * `desktop` (the default), the Chromium-launching cron jobs below are NOT
+ * registered here — the desktop agent runs them from the shared schedule.
+ * Non-browser jobs (DB sync, retention) always stay. EXECUTION_MODE=vps
+ * (env, wins over the setting) restores the legacy behavior exactly; when
+ * the mode cannot be resolved at boot (no DB yet) registration fails open
+ * to the legacy behavior.
  */
-function startDailyScheduler() {
-  if (String(process.env.ENABLE_DAILY_CRON || 'true').toLowerCase() === 'false') {
-    logger.info('Daily cron disabled (ENABLE_DAILY_CRON=false)');
-    return;
-  }
+function browserCronExprs() {
+  return {
+    offerExpr: process.env.DAILY_CRON_EXPR || '0 9 * * *',
+    priceExpr: process.env.PRICE_CRON_EXPR || '0 11 * * *',
+    recallExpr: process.env.RECALL_CRON_EXPR || '0 23 * * *',
+    myntraExpr: process.env.MYNTRA_CRON_EXPR || '0 1 * * *',
+  };
+}
 
-  const tz = process.env.DAILY_CRON_TZ || 'Asia/Kolkata';
-
-  const offerExpr = process.env.DAILY_CRON_EXPR || '0 9 * * *';
-  const priceExpr = process.env.PRICE_CRON_EXPR || '0 11 * * *';
-  const recallExpr = process.env.RECALL_CRON_EXPR || '0 23 * * *';
-  const myntraExpr = process.env.MYNTRA_CRON_EXPR || '0 1 * * *';
-  const syncExpr = process.env.PRICE_SYNC_CRON_EXPR || '*/15 * * * *';
+function registerBrowserJobs(tz) {
+  const { offerExpr, priceExpr, recallExpr, myntraExpr } = browserCronExprs();
   const large = isLargeVps();
 
   // Offer Scraping Cron (Disabled on VPS by default; performed via Desktop Tool)
@@ -95,7 +100,7 @@ function startDailyScheduler() {
           });
           logger.info({ jobId }, 'Daily price scrape job started');
         } catch (err) {
-          logger.error({ err: err.message }, 'Daily price scrape failed to start');
+          logger.error({ err: err.message }, 'Daily selling-price scrape failed to start');
         }
       },
       { timezone: tz }
@@ -179,25 +184,6 @@ function startDailyScheduler() {
     logger.info({ expr: myntraExpr, tz }, 'Daily Myntra selected-category scheduler registered (1 AM IST)');
   }
 
-  if (String(process.env.ENABLE_PRICE_SYNC_CRON || 'true').toLowerCase() !== 'false') {
-    cron.schedule(
-      syncExpr,
-      async () => {
-        try {
-          const { runPriceDbSyncCycle } = require('../scraper/sync-price-db');
-          const { runOfferDbSyncCycle } = require('../scraper/sync-offer-db');
-          const prices = await runPriceDbSyncCycle();
-          const offers = await runOfferDbSyncCycle();
-          logger.info({ prices, offers }, 'Hostinger ↔ office sync cycle complete');
-        } catch (err) {
-          logger.warn({ err: err.message }, 'Hostinger ↔ office sync cycle failed');
-        }
-      },
-      { timezone: tz }
-    );
-    logger.info({ expr: syncExpr, tz }, 'Hostinger ↔ office price+offer sync scheduler registered');
-  }
-
   const resumeExpr = process.env.RESUME_INCOMPLETE_CRON_EXPR || '*/10 * * * *';
   if (
     enableOfferCron &&
@@ -210,28 +196,13 @@ function startDailyScheduler() {
           const { maybeResumeIncompleteDay } = require('./resumeIncomplete');
           await maybeResumeIncompleteDay();
         } catch (err) {
-          logger.warn({ err: err.message }, 'Incomplete-day resume check failed');
+          logger.warn({ err: err.message }, 'Incomplete scrape auto-resume check failed');
         }
       },
       { timezone: tz }
     );
     logger.info({ expr: resumeExpr, tz }, 'Incomplete scrape auto-resume scheduler registered');
   }
-
-  cron.schedule(
-    process.env.RETENTION_CRON_EXPR || '15 3 * * *',
-    async () => {
-      try {
-        const { cleanupOldLogs } = require('./retention');
-        const myntraDb = require('../db/myntraDb');
-        await cleanupOldLogs();
-        await myntraDb.cleanupMyntraRetention(Number(process.env.MYNTRA_RETENTION_DAYS || 90));
-      } catch (err) {
-        logger.warn({ err: err.message }, 'Log retention failed');
-      }
-    },
-    { timezone: tz }
-  );
 
   // Amazon Top-50 vertical scrape (Prisma DB) — default 10:00 IST
   if (
@@ -358,4 +329,78 @@ function startDailyScheduler() {
   }
 }
 
-module.exports = { startDailyScheduler };
+/** Non-browser jobs (DB sync, retention) — registered in every execution mode. */
+function registerNonBrowserJobs(tz) {
+  const syncExpr = process.env.PRICE_SYNC_CRON_EXPR || '*/15 * * * *';
+  if (String(process.env.ENABLE_PRICE_SYNC_CRON || 'true').toLowerCase() !== 'false') {
+    cron.schedule(
+      syncExpr,
+      async () => {
+        try {
+          const { runPriceDbSyncCycle } = require('../scraper/sync-price-db');
+          const { runOfferDbSyncCycle } = require('../scraper/sync-offer-db');
+          const prices = await runPriceDbSyncCycle();
+          const offers = await runOfferDbSyncCycle();
+          logger.info({ prices, offers }, 'Hostinger ↔ office sync cycle complete');
+        } catch (err) {
+          logger.warn({ err: err.message }, 'Hostinger ↔ office sync cycle failed');
+        }
+      },
+      { timezone: tz }
+    );
+    logger.info({ expr: syncExpr, tz }, 'Hostinger ↔ office price+offer sync scheduler registered');
+  }
+
+  cron.schedule(
+    process.env.RETENTION_CRON_EXPR || '15 3 * * *',
+    async () => {
+      try {
+        const { cleanupOldLogs } = require('./retention');
+        const myntraDb = require('../db/myntraDb');
+        await cleanupOldLogs();
+        await myntraDb.cleanupMyntraRetention(Number(process.env.MYNTRA_RETENTION_DAYS || 90));
+      } catch (err) {
+        logger.warn({ err: err.message }, 'Log retention failed');
+      }
+    },
+    { timezone: tz }
+  );
+}
+
+function startDailyScheduler() {
+  if (String(process.env.ENABLE_DAILY_CRON || 'true').toLowerCase() === 'false') {
+    logger.info('Daily cron disabled (ENABLE_DAILY_CRON=false)');
+    return;
+  }
+
+  const tz = process.env.DAILY_CRON_TZ || 'Asia/Kolkata';
+  registerNonBrowserJobs(tz);
+
+  const envMode = desktopSchedule.resolveEnvExecutionMode();
+  if (envMode === 'vps') {
+    registerBrowserJobs(tz);
+    return;
+  }
+  if (envMode === 'desktop') {
+    logger.info('Execution mode desktop (env) — VPS browser cron jobs not registered; desktop agent runs them');
+    return;
+  }
+  desktopSchedule
+    .resolveExecutionMode()
+    .then(({ mode }) => {
+      if (mode === 'vps') {
+        registerBrowserJobs(tz);
+      } else {
+        logger.info('Execution mode desktop — VPS browser cron jobs not registered; desktop agent runs them');
+      }
+    })
+    .catch((err) => {
+      logger.warn(
+        { err: err.message },
+        'Execution mode check failed — registering browser cron jobs (legacy behavior)'
+      );
+      registerBrowserJobs(tz);
+    });
+}
+
+module.exports = { startDailyScheduler, registerBrowserJobs, registerNonBrowserJobs };

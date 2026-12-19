@@ -17,6 +17,8 @@ const auth = require('./utils/auth');
 const settings = require('./utils/settings');
 const apiRoutes = require('./routes/api');
 const uiRoutes = require('./routes/ui');
+const desktopRoutes = require('./routes/desktop');
+const desktopAdminRoutes = require('./routes/desktopAdmin');
 const {
   PLATFORM,
   MARKETPLACES,
@@ -102,6 +104,8 @@ app.use(async (req, res, next) => {
   next();
 });
 
+app.use('/api/desktop', desktopRoutes);
+app.use('/api/desktop-admin', desktopAdminRoutes);
 app.use('/api', apiRoutes);
 app.use('/', uiRoutes);
 

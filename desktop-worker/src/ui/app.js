@@ -604,16 +604,20 @@ async function refreshStatus() {
       cfgCurrentVersion.value = `v${data.version}`;
     }
 
-    // Database connection badge
+    // Database connection badge (offline tooltip carries the reason and the fix hint)
     if (data.db?.ok) {
       dbBadge.className = 'status-pill status-connected';
-      dbBadge.innerHTML = `<span class="dot"></span><span class="text">VPS DB Connected (${data.db.latencyMs}ms)</span>`;
+      dbBadge.innerHTML = `<span class="dot"></span><span class="text">DB Connected (${data.db.latencyMs}ms)</span>`;
+      dbBadge.title = `Database: ${data.db.database}`;
       sysDbLatency.innerText = `${data.db.latencyMs} ms`;
       appState.dbConnected = true;
     } else {
+      const reason = [data.db?.error, data.db?.hint].filter(Boolean).join(' ');
       dbBadge.className = 'status-pill status-error';
       dbBadge.innerHTML = `<span class="dot"></span><span class="text">DB Offline</span>`;
+      dbBadge.title = reason || 'Database unavailable';
       sysDbLatency.innerText = 'Offline';
+      sysDbLatency.title = dbBadge.title;
       appState.dbConnected = false;
     }
 

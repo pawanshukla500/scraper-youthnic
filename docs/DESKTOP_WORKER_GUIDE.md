@@ -158,6 +158,43 @@ Flipkart-Scraper-Worker-Tool/
   `npm test`) covers validation plus live insert → unchanged → updated →
   invalid → cleanup with `TEST-` rows only.
 
+## Database Connection & Troubleshooting
+
+The worker writes scraped data to the same PostgreSQL database the web dashboard reads. It chooses the database URL in this order:
+
+1. `databaseUrl` in `desktop-worker/worker-config.json` (per-PC file, gitignored; start from `worker-config.example.json`)
+2. the `DATABASE_URL` environment variable
+3. the built-in default `postgresql://postgres:postgres@localhost:5432/flipkart`, which matches `docker-compose.yml`
+
+The chosen URL is also exported as `DATABASE_URL`, so the root-app scraper modules use the same database. A `worker-config.json` without `databaseUrl` (the scheduler writes one) falls back to options 2 and 3.
+
+**Local database without Docker:** run `PG_USER=postgres PG_PASS=postgres PG_DB=flipkart node scripts/pg-embedded-start.js`. It keeps PostgreSQL running on `127.0.0.1:5432` until stopped. The data directory is `data/pg-embedded` on Linux or `%TEMP%\scaper-pg-data` on Windows; set `PG_DATA_DIR` to override it.
+
+**Schema:** run `npm run migrate` with `DATABASE_URL` pointing at the target database. Migrations are tracked in `schema_migrations` and can be re-run safely. The worker creates its own tables on first use.
+
+| Message (dashboard "DB Offline" tooltip, log or scheduler result) | Fix |
+|---|---|
+| `Nothing is accepting PostgreSQL connections at host:port` | Start the database, or correct the port in `databaseUrl` |
+| `Password authentication failed` | Correct the user or password in `databaseUrl` |
+| `Database "x" does not exist` | Create the database, then run `npm run migrate` |
+| `Job queue check failed: relation "..." does not exist` | Migrations are missing; run `npm run migrate` |
+| Scheduler last result `failed: ...` | The run stopped with that error; fix it and use **Run Now** |
+
+**Scraping requirements**
+
+- Price scraper: needs Chrome or Edge. On Linux the worker finds Chrome in `/usr/bin` or in the Puppeteer cache (`~/.cache/puppeteer`). It prices the listings already in `offer_listings`, so run the offers scrape first.
+- Offer scraper: opens a visible Seller Hub window. Sign in there (complete any OTP or CAPTCHA). The session is stored locally and in the database, so later runs reuse it until Flipkart expires it.
+
+## Desktop Agent (server-provisioned sign-in)
+
+Instead of hand-editing `databaseUrl` and credentials on every PC, an admin signs in on the desktop with their web-dashboard credentials. The server (`/api/desktop/*`, see `docs/DESKTOP_AGENT_PROTOCOL.md`) grants the app its database URL, marketplace credentials, schedules, and keys; the token and cached grant are stored encrypted locally, so the app keeps working offline (`degraded`) and re-syncs when the server is reachable again.
+
+- **Server URL:** `worker-config.json` → `"serverUrl"` (HTTPS required except loopback), else the `APP_PUBLIC_URL` env, else `https://scraper.youthnic.shop`. Loopback testing: `"allowInsecureServer": true` with an `http://127.0.0.1` URL.
+- **Admin only:** only web accounts with role `admin` can sign in. The web **Desktop Agent** page (`/desktop`, admin nav) lists devices, edits the shared schedule, sends commands (`run-task`, `login-marketplace`, …), manages marketplace credentials, and shows session/run history.
+- **Offline fallback:** with no server reachable, sign-in falls back to the direct `databaseUrl` in `worker-config.json` (admin only) when one is configured; otherwise fix the server URL/network.
+- **Schedule:** the web schedule is the source of truth and each task runs once per day across all desktops. Local scheduler edits in the desktop UI are pushed back to the server. Set **execution mode** on the Desktop Agent page (`desktop` default stops VPS browser crons; `vps` restores them, and the `EXECUTION_MODE` env always wins).
+- **Marketplace logins:** saved cookies are restored first, then a bounded human-like auto login (with persisted cool-down after failures/CAPTCHA), then a visible manual sign-in window. Sessions persist locally and in `marketplace_sessions` (Flipkart also keeps the legacy `seller_sessions` rows).
+
 ## How to Release New Features via GitHub
 
 1. Update the version in `desktop-worker/worker-config.json` (e.g. `"version": "1.1.0"`).
