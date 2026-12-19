@@ -19,7 +19,8 @@ const { createSecureStore } = require('./secure-store');
 
 const DEFAULT_SERVER_URL = 'https://scraper.youthnic.shop';
 const REQUEST_TIMEOUT_MS = 15_000;
-const HEARTBEAT_BASE_MS = 30_000;
+// FDW_HEARTBEAT_MS lets the end-to-end test run on a short interval; real installs keep 30 s.
+const HEARTBEAT_BASE_MS = Math.max(500, Number(process.env.FDW_HEARTBEAT_MS) || 30_000);
 
 function resolveServerUrl({ baseUrl, configServerUrl, env = process.env } = {}) {
   return String(baseUrl || configServerUrl || env.APP_PUBLIC_URL || DEFAULT_SERVER_URL).replace(/\/$/, '');
@@ -235,11 +236,12 @@ class AgentClient extends EventEmitter {
     if (this._heartbeatTimer) clearTimeout(this._heartbeatTimer);
     if (this._stopped || !this._token) return;
     const backoff = Math.min(300_000, HEARTBEAT_BASE_MS * 2 ** Math.min(this._heartbeatFailures, 4));
-    const jitter = Math.floor(Math.random() * 10_000) - 5_000;
+    const jitterSpan = Math.min(10_000, Math.floor(HEARTBEAT_BASE_MS / 3));
+    const jitter = Math.floor(Math.random() * jitterSpan) - Math.floor(jitterSpan / 2);
     this._heartbeatTimer = setTimeout(() => {
       this._heartbeatTimer = null;
       this.heartbeat().catch(() => {});
-    }, Math.max(5_000, backoff + jitter));
+    }, Math.max(Math.min(5_000, HEARTBEAT_BASE_MS), backoff + jitter));
     if (typeof this._heartbeatTimer.unref === 'function') this._heartbeatTimer.unref();
   }
 

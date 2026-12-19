@@ -476,7 +476,7 @@
   /** Light client-side check; the engine validates for real and answers 400 with a message. */
   function cronLooksValid(expr) {
     const parts = String(expr || '').trim().split(/\s+/);
-    return parts.length === 5 && parts.every((p) => /^[0-9*/,\-A-Za-z?]+$/.test(p));
+    return parts.length === 5 && parts.every((field) => field.split(',').every((part) => /^(\*|\d+)(-\d+)?(\/\d+)?$/.test(part)));
   }
 
   /* ---------- wiring ---------- */

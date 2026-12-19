@@ -449,7 +449,7 @@ router.get('/download/desktop-worker/setup', (_req, res) =>
 router.get('/download/desktop-worker/zip', (_req, res) =>
   res.redirect(
     302,
-    'https://github.com/pawanshukla500/scraper-youthnic/releases/latest/download/Flipkart-Scraper-Worker-Windows-v1.0.0.zip'
+    'https://github.com/pawanshukla500/scraper-youthnic/releases/latest/download/Flipkart-Scraper-Worker-Windows.zip'
   )
 );
 

@@ -121,6 +121,20 @@ async function main() {
       assert.strictEqual(code2, 0, 'engine exit code 0 ends the supervisor with code 0');
     }
 
+    /* 6 - web-sent login commands honour their mode (never-manual used to open a window anyway) */
+    {
+      const { executeCommand } = require(path.join(DESKTOP, 'agent', 'command-executor'));
+      const calls = [];
+      const marketplaceAuth = { ensureSession: async (opts) => { calls.push(opts); return { ok: true, state: 'valid', method: 'auto', cookieCount: 3 }; } };
+      const run = (mode) => executeCommand({ command: 'login-marketplace', payload: { marketplace: 'flipkart', ...(mode ? { mode } : {}) } }, { marketplaceAuth, log: () => {} });
+      await run('auto');
+      await run(undefined);
+      await run('manual');
+      await run('never-manual');
+      assert.deepStrictEqual(calls.map((c) => [c.allowManual, c.skipAuto]), [[true, false], [true, false], [true, true], [false, false]]);
+      assert.ok(calls.every((c) => c.marketplace === 'flipkart'));
+    }
+
     console.log('33-engine-boot: OK');
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });

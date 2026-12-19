@@ -18,7 +18,9 @@ if (require.main === module) {
 
 // 1. Resolve worker-config.json robustly before loading any modules
 function findConfig() {
+  // WORKER_CONFIG_PATH / WORKER_DATA_DIR keep tests and unusual installs away from the default files.
   const candidates = [
+    ...(process.env.WORKER_CONFIG_PATH ? [path.resolve(process.env.WORKER_CONFIG_PATH)] : []),
     path.resolve(__dirname, '..', 'worker-config.json'),
     path.resolve(__dirname, '..', '..', 'worker-config.json'),
     path.resolve(process.cwd(), 'worker-config.json'),
@@ -34,6 +36,9 @@ function findConfig() {
   return { path: candidates[0], data: { version: '1.0.0', port: 48291 } };
 }
 
+const DATA_DIR = process.env.WORKER_DATA_DIR
+  ? path.resolve(process.env.WORKER_DATA_DIR)
+  : path.resolve(__dirname, '..', '..', 'data');
 const resolvedConfig = findConfig();
 const initialConfig = resolvedConfig.data;
 let configPath = resolvedConfig.path;
@@ -45,7 +50,7 @@ let configPath = resolvedConfig.path;
 const bootGrant = require('./agent/boot-grant');
 const databaseUrlPinned = !bootGrant.isPlaceholderDatabaseUrl(initialConfig.databaseUrl);
 if (!databaseUrlPinned && !process.env.FDW_DATABASE_URL_OVERRIDE) {
-  const granted = bootGrant.cachedDatabaseUrl(path.resolve(__dirname, '..', '..', 'data'));
+  const granted = bootGrant.cachedDatabaseUrl(DATA_DIR);
   if (granted) process.env.FDW_DATABASE_URL_OVERRIDE = granted;
 }
 process.env.DATABASE_URL = require('./db/db-client').getDatabaseUrl();
@@ -237,7 +242,7 @@ marketplaceAuth.otpGate.on('changed', (pending) => broadcastSSE('otp_pending', {
 const agentClient = new AgentClient({
   configServerUrl: initialConfig.serverUrl,
   allowInsecureServer: initialConfig.allowInsecureServer === true,
-  dataDir: path.resolve(__dirname, '..', '..', 'data'),
+  dataDir: DATA_DIR,
   appVersion: initialConfig.version || '1.0.0',
   deviceName: initialConfig.deviceName || os.hostname(),
   log: (level, msg) => addLog('Agent', level, msg),

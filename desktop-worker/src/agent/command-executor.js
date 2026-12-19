@@ -29,9 +29,13 @@ async function executeCommand(command, deps = {}) {
       case 'login-marketplace': {
         const marketplace = String(payload.marketplace || '');
         if (!marketplaceAuth) return { status: 'failed', result: { error: 'Marketplace auth not wired' } };
+        // auto (default): try the automatic login, fall back to a visible window for the operator;
+        // manual: skip the automatic attempt; never-manual: unattended - fail rather than open a window.
+        const mode = String(payload.mode || 'auto');
         const session = await marketplaceAuth.ensureSession({
           marketplace,
-          allowManual: payload.mode !== 'auto' ? true : payload.mode !== 'never-manual',
+          allowManual: mode !== 'never-manual',
+          skipAuto: mode === 'manual',
           headless: false,
           notify: (msg) => log('warn', `[${marketplace}] ${msg}`),
         });
