@@ -54,14 +54,13 @@ async function main() {
     const wait2 = new Date(st.nextAttemptAt).getTime() - Date.now();
     assert.ok(wait2 > 3.9 * 3600e3 && wait2 <= 4 * 3600e3 + 5e3, `second back-off ~4h, got ${wait2}`);
 
-    await db.query(`UPDATE marketplace_sessions SET next_attempt_at = now() - interval '1 minute' WHERE marketplace = 'fake'`);
-    await attempt();
-    await db.query(`UPDATE marketplace_sessions SET next_attempt_at = now() - interval '1 minute' WHERE marketplace = 'fake'`);
+    // After many failures the back-off stays at the 12h cap.
+    await db.query(`UPDATE marketplace_sessions SET fail_count = 5, next_attempt_at = now() - interval '1 minute' WHERE marketplace = 'fake'`);
     await attempt();
     st = await auth.getSessionStatus('fake');
-    assert.strictEqual(st.failCount, 4);
-    const wait4 = new Date(st.nextAttemptAt).getTime() - Date.now();
-    assert.ok(wait4 > 11.9 * 3600e3 && wait4 <= 12 * 3600e3 + 5e3, `back-off is capped at 12h, got ${wait4}`);
+    assert.strictEqual(st.failCount, 6);
+    const wait6 = new Date(st.nextAttemptAt).getTime() - Date.now();
+    assert.ok(wait6 > 11.9 * 3600e3 && wait6 <= 12 * 3600e3 + 5e3, `back-off is capped at 12h, got ${wait6}`);
 
     await auth.clearSession('fake').catch(() => {});
     await db.pool.end().catch(() => {});

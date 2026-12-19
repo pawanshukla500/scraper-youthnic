@@ -90,6 +90,21 @@ CREATE TABLE IF NOT EXISTS marketplace_sessions (
   UNIQUE (marketplace, account_key)
 );
 CREATE INDEX IF NOT EXISTS idx_marketplace_sessions_mp ON marketplace_sessions(marketplace, updated_at DESC);
+ALTER TABLE desktop_schedule_runs ADD COLUMN IF NOT EXISTS run_slot TEXT NOT NULL DEFAULT '';
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_index i JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY (i.indkey)
+     WHERE i.indrelid = 'public.desktop_schedule_runs'::regclass AND i.indisprimary AND a.attname = 'run_slot'
+  ) THEN
+    ALTER TABLE desktop_schedule_runs DROP CONSTRAINT IF EXISTS desktop_schedule_runs_pkey;
+    ALTER TABLE desktop_schedule_runs ADD PRIMARY KEY (task, run_date, run_slot);
+  END IF;
+END $$;
+ALTER TABLE desktop_devices
+  ADD COLUMN IF NOT EXISTS prev_token_hash TEXT,
+  ADD COLUMN IF NOT EXISTS prev_token_valid_until TIMESTAMPTZ;
+CREATE INDEX IF NOT EXISTS idx_desktop_devices_prev_token ON desktop_devices(prev_token_hash) WHERE prev_token_hash IS NOT NULL;
 `;
 
 let schemaPromise = null;
@@ -147,10 +162,12 @@ async function findDeviceByTokenHash(tokenHash) {
   const { rows } = await db.query(
     `SELECT d.id, d.device_id, d.device_name, d.platform, d.app_version,
             d.token_hash, d.token_expires_at, d.revoked_at, d.last_seen_at,
+            (d.token_hash <> $1) AS via_previous_token,
             u.id AS user_id, u.name AS user_name, u.email AS user_email, u.role AS user_role
      FROM desktop_devices d
      JOIN users u ON u.id = d.user_id
-     WHERE d.token_hash = $1`,
+     WHERE d.token_hash = $1
+        OR (d.prev_token_hash = $1 AND d.prev_token_valid_until > now())`,
     [tokenHash]
   );
   return rows[0] || null;
@@ -165,8 +182,10 @@ async function touchDeviceSeen(deviceId, ip) {
 
 async function rotateDeviceToken(deviceId, tokenHash, expiresAt) {
   await db.query(
-    `UPDATE desktop_devices SET token_hash = $2, token_expires_at = $3, last_seen_at = now()
-     WHERE device_id = $1 AND revoked_at IS NULL`,
+    `UPDATE desktop_devices
+        SET prev_token_hash = token_hash, prev_token_valid_until = now() + interval '24 hours',
+            token_hash = $2, token_expires_at = $3, last_seen_at = now()
+      WHERE device_id = $1 AND revoked_at IS NULL`,
     [deviceId, tokenHash, expiresAt]
   );
 }

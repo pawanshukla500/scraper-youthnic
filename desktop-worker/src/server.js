@@ -58,6 +58,7 @@ const { AgentClient } = require('./agent/agent-client');
 const { applyGrant } = require('./agent/apply-grant');
 const { executeCommand } = require('./agent/command-executor');
 const { createQueueClaimer } = require('./queue/queue-claimer');
+const { createRunClaimer } = require('./scheduler/run-claimer');
 const marketplaceAuth = require('./auth/marketplace-auth');
 
 const app = express();
@@ -298,25 +299,7 @@ cronManager.setRemoteSchedulePusher(async ({ baseVersion, schedule }) => {
   if (!agentClient.token) throw new Error('Not signed in to the agent server');
   return agentClient.pushSchedule({ baseVersion, schedule });
 });
-cronManager.setScheduleRunClaimer({
-  async claim(task, runDate, deviceId) {
-    const { rows } = await db.query(
-      `INSERT INTO desktop_schedule_runs (task, run_date, device_id)
-       VALUES ($1, $2, $3)
-       ON CONFLICT (task, run_date) DO NOTHING
-       RETURNING task`,
-      [task, runDate, deviceId]
-    );
-    return rows.length > 0;
-  },
-  async finish(task, runDate, status, error) {
-    await db.query(
-      `UPDATE desktop_schedule_runs SET status = $3, finished_at = now(), error = $4
-       WHERE task = $1 AND run_date = $2`,
-      [task, runDate, status, error ? String(error).slice(0, 500) : null]
-    );
-  },
-}, agentClient.deviceId);
+cronManager.setScheduleRunClaimer(createRunClaimer(db), agentClient.deviceId);
 
 // Remote Web Dashboard Job Queue Poller — claim logic lives in
 // queue/queue-claimer.js (FOR UPDATE SKIP LOCKED + device stamps).

@@ -312,13 +312,22 @@ async function main() {
     assert.strictEqual(r.status, 200);
     assert.ok(r.json.tokenRefresh?.token?.startsWith('fdw_'), 'grant must carry one-time tokenRefresh');
     const rotatedToken = r.json.tokenRefresh.token;
+    // The previous token stays valid for a grace period (a lost response or a concurrent request must not lock
+    // an unattended desktop out) and a caller still holding it is handed the newest token so it converges.
     r = await call('GET', '/api/desktop/grant', { token });
-    assert.strictEqual(r.status, 401);
-    r = await call('POST', '/api/desktop/auth/logout', { token: rotatedToken });
-    assert.strictEqual(r.status, 200);
+    assert.strictEqual(r.status, 200, 'previous token is accepted during the grace period');
+    assert.ok(r.json.tokenRefresh?.token?.startsWith('fdw_'), 'a caller on the previous token receives a fresh one');
+    const newestToken = r.json.tokenRefresh.token;
+    r = await call('GET', '/api/desktop/grant', { token });
+    assert.strictEqual(r.status, 401, 'a token two rotations old is rejected');
+    await db.query(`UPDATE desktop_devices SET prev_token_valid_until = now() - interval '1 minute' WHERE device_id = $1`, [deviceId]);
     r = await call('GET', '/api/desktop/grant', { token: rotatedToken });
+    assert.strictEqual(r.status, 401, 'the previous token expires after the grace period');
+    r = await call('POST', '/api/desktop/auth/logout', { token: newestToken });
+    assert.strictEqual(r.status, 200);
+    r = await call('GET', '/api/desktop/grant', { token: newestToken });
     assert.strictEqual(r.status, 401);
-    console.log('ok: sliding rotation replaces token; logout revokes');
+    console.log('ok: sliding rotation keeps the previous token for a grace period; logout revokes');
 
     // --- login rate limit -------------------------------------------------------------
     deviceAuth.resetRateLimits();

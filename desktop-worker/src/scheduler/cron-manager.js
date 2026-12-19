@@ -26,7 +26,8 @@ const myntraWorker = require('../scraper/myntra-worker');
 const reviewsWorker = require('../scraper/reviews-worker');
 const cronExpr = require('./cron-expr');
 
-const configPath = path.resolve(__dirname, '..', '..', 'worker-config.json');
+// WORKER_CONFIG_PATH lets tests (and unusual installs) keep the schedule out of the default file.
+const configPath = process.env.WORKER_CONFIG_PATH || path.resolve(__dirname, '..', '..', 'worker-config.json');
 
 const TASK_NAMES = ['offers', 'prices', 'recall', 'activeListings', 'amazon', 'myntra', 'reviews'];
 
@@ -47,6 +48,7 @@ function defaultTaskState(name, enabled) {
     days: [0, 1, 2, 3, 4, 5, 6],
     cron: null,
     lastRunDate: null,
+    lastRunSlot: null,
     lastResult: null,
     lastDurationMs: null,
   };
@@ -81,6 +83,7 @@ function normalizeConfig(raw) {
       days: Array.isArray(t.days) && t.days.length ? t.days.filter((d) => d >= 0 && d <= 6) : [0, 1, 2, 3, 4, 5, 6],
       cron: typeof t.cron === 'string' && cronExpr.isValidCron(t.cron) ? t.cron.trim() : null,
       lastRunDate: typeof t.lastRunDate === 'string' ? t.lastRunDate : null,
+      lastRunSlot: typeof t.lastRunSlot === 'string' ? t.lastRunSlot : null,
       lastResult: typeof t.lastResult === 'string' ? t.lastResult : null,
       lastDurationMs: typeof t.lastDurationMs === 'number' ? t.lastDurationMs : null,
     };
@@ -133,9 +136,15 @@ function tzOffsetLabel(timeZone) {
   }
 }
 
+/** Identifies one occurrence of a cron task ("YYYY-MM-DD HH:MM" in the schedule timezone). */
+function occurrenceKey(dateStr, timeStr) {
+  return `${dateStr} ${timeStr}`;
+}
+
 /**
- * Pure due-task computation (exported for tests): which enabled tasks match
- * the current minute, weekday, and have not run yet today.
+ * Pure due-task computation (exported for tests): which enabled tasks fire in the current minute and
+ * have not run for this occurrence yet. A task with a cron expression may fire several times a day
+ * (each minute it matches is its own occurrence); a plain time+days task runs once per day.
  */
 function computeDueTasks(config, now = new Date()) {
   if (!config || config.enabled === false) return [];
@@ -143,36 +152,40 @@ function computeDueTasks(config, now = new Date()) {
   return TASK_NAMES.filter((name) => {
     const t = config.tasks[name];
     if (!t || !t.enabled) return false;
-    if (t.lastRunDate === dateStr) return false;
-    // An explicit cron expression wins over time+days (Protocol §5);
-    // invalid expressions never fire.
+    // An explicit cron expression wins over time+days (Protocol §5); invalid expressions never fire.
     if (t.cron) {
       if (!cronExpr.isValidCron(t.cron)) return false;
-      return cronExpr.matches(t.cron, now, config.timezone);
+      if (!cronExpr.matches(t.cron, now, config.timezone)) return false;
+      return t.lastRunSlot !== occurrenceKey(dateStr, timeStr);
     }
+    if (t.lastRunDate === dateStr) return false;
     if (!t.days.includes(weekday)) return false;
     if (t.time !== timeStr) return false;
     return true;
   });
 }
 
+function taskExpression(task) {
+  return task.cron && cronExpr.isValidCron(task.cron) ? task.cron : cronExpr.simpleToCron(task.time, task.days);
+}
+
+/** Next scheduled instant in the schedule timezone, skipping an occurrence that already ran. */
 function nextRunFor(task, config, now = new Date()) {
   if (!task.enabled) return null;
-  const [h, m] = task.time.split(':').map(Number);
-  for (let ahead = 0; ahead < 8; ahead += 1) {
-    const probe = new Date(now.getTime() + ahead * 24 * 60 * 60 * 1000);
-    const parts = tzParts(probe, config.timezone);
-    if (!task.days.includes(parts.weekday)) continue;
-    // Reconstruct the scheduled instant in a tz-naive but stable way: find
-    // the next wall-clock occurrence by stepping minutes forward.
-    const candidate = new Date(now.getTime() + ahead * 24 * 60 * 60 * 1000);
-    candidate.setHours(h, m, 0, 0);
-    if (ahead === 0 && candidate <= now) continue;
-    if (ahead === 0 && task.lastRunDate === parts.dateStr) continue;
-    return candidate;
+  const expr = taskExpression(task);
+  let cursor = now;
+  for (let i = 0; i < 400; i += 1) {
+    const next = cronExpr.nextRun(expr, cursor, config.timezone);
+    if (!next) return null;
+    const { dateStr, timeStr } = tzParts(next, config.timezone);
+    const alreadyRan = task.cron ? task.lastRunSlot === occurrenceKey(dateStr, timeStr) : task.lastRunDate === dateStr;
+    if (!alreadyRan) return next;
+    cursor = next;
   }
   return null;
 }
+
+const DEFER_MAX_MS = 4 * 60 * 60 * 1000;
 
 const WORKERS = {
   offers: () => offerWorker,
@@ -217,6 +230,8 @@ class CronManager extends EventEmitter {
     this.config = normalizeConfig(loadRawConfig());
     this.timer = null;
     this.isPipelineRunning = false;
+    /** Runs that came due while another scraper was active: name -> { dateStr, slot, since, trigger } */
+    this.deferred = new Map();
   }
 
   log(level, message) {
@@ -264,36 +279,36 @@ class CronManager extends EventEmitter {
     }
   }
 
-  /** Catch-up: tasks whose time already passed today run once at startup. */
-  recoverMissedRuns() {
+  /**
+   * Catch-up after the PC was off / the app was closed: a time-based task whose time already passed today, or
+   * a cron task whose latest occurrence was in the last three hours, runs once. They are queued and started
+   * one at a time by checkSchedule, so nothing starts while another scraper is busy.
+   */
+  recoverMissedRuns(now = new Date()) {
     if (!this.config.enabled) return;
-    const now = new Date();
     const { dateStr, timeStr, weekday } = tzParts(now, this.config.timezone);
     for (const name of TASK_NAMES) {
       const t = this.config.tasks[name];
-      if (!t.enabled || !t.days.includes(weekday) || t.lastRunDate === dateStr) continue;
+      if (!t.enabled) continue;
+      if (t.cron && cronExpr.isValidCron(t.cron)) {
+        const occ = cronExpr.lastRun(t.cron, now, this.config.timezone, 180);
+        if (!occ) continue;
+        const p = tzParts(occ, this.config.timezone);
+        const key = occurrenceKey(p.dateStr, p.timeStr);
+        if (t.lastRunSlot === key) continue;
+        t.lastRunSlot = key;
+        this.deferred.set(name, { dateStr: p.dateStr, slot: p.timeStr, since: Date.now(), trigger: 'scheduler-catchup' });
+        this.log('info', `Missed schedule detected for ${name} (${t.cron} ${this.config.timezone}) - queueing catch-up run.`);
+        continue;
+      }
+      if (!t.days.includes(weekday) || t.lastRunDate === dateStr) continue;
       if (t.time < timeStr) {
-        this.log('info', `Missed schedule detected for ${name} (${t.time} ${this.config.timezone}) - queueing catch-up run.`);
         t.lastRunDate = dateStr;
-        this.persist();
-        this.claimRunToday(name)
-          .then(async (claim) => {
-            if (!claim.claimed) {
-              this.config.tasks[name].lastResult = 'skipped: claimed by another desktop';
-              this.persist();
-              return;
-            }
-            try {
-              await this.launchTask(name, 'scheduler-catchup');
-              await this.finishClaimedRun(name, claim.dateStr, 'success', null);
-            } catch (err) {
-              await this.finishClaimedRun(name, claim.dateStr, 'failed', err.message);
-            }
-          })
-          .catch(() => {});
-        break; // one at a time; the tick picks up the rest
+        this.deferred.set(name, { dateStr, slot: '', since: Date.now(), trigger: 'scheduler-catchup' });
+        this.log('info', `Missed schedule detected for ${name} (${t.time} ${this.config.timezone}) - queueing catch-up run.`);
       }
     }
+    this.persist();
   }
 
   updateConfig(newSchedulerConfig) {
@@ -317,9 +332,11 @@ class CronManager extends EventEmitter {
         }
         if (Array.isArray(t.days) && t.days.length) cur.days = t.days.filter((d) => d >= 0 && d <= 6);
         if ('cron' in t) {
+          const before = cur.cron;
           if (t.cron == null) cur.cron = null;
           else if (typeof t.cron === 'string' && cronExpr.isValidCron(t.cron)) cur.cron = t.cron.trim();
           else this.log('warn', `Ignoring invalid cron for ${name}: ${t.cron}`);
+          if (cur.cron !== before) cur.lastRunSlot = null;
         }
       }
     }
@@ -376,9 +393,11 @@ class CronManager extends EventEmitter {
         cur.time = t.time;
       }
       if (Array.isArray(t.days) && t.days.length) cur.days = t.days.filter((d) => d >= 0 && d <= 6);
+      const cronBefore = cur.cron;
       if (t.cron == null) cur.cron = null;
       else if (typeof t.cron === 'string' && cronExpr.isValidCron(t.cron)) cur.cron = t.cron.trim();
       else this.log('warn', `Ignoring invalid remote cron for ${name}: ${t.cron}`);
+      if (cur.cron !== cronBefore) cur.lastRunSlot = null;
     }
     this.remoteScheduleVersion = version;
     this.persist();
@@ -396,26 +415,36 @@ class CronManager extends EventEmitter {
     if (deviceId) this._claimDeviceId = deviceId;
   }
 
-  async claimRunToday(name) {
-    const { dateStr } = tzParts(new Date(), this.config.timezone);
+  async claimRunToday(name, dateStr, slot = '') {
+    const day = dateStr || tzParts(new Date(), this.config.timezone).dateStr;
     if (!this._runClaimer || typeof this._runClaimer.claim !== 'function') {
-      return { claimed: true, dateStr };
+      return { claimed: true, dateStr: day };
     }
     try {
-      const claimed = await this._runClaimer.claim(name, dateStr, this._claimDeviceId || 'desktop');
-      return { claimed: Boolean(claimed), dateStr };
+      const claimed = await this._runClaimer.claim(name, day, this._claimDeviceId || 'desktop', slot);
+      return { claimed: Boolean(claimed), dateStr: day };
     } catch (err) {
       this.log('warn', `Schedule run claim check failed for ${name}: ${err.message} — running locally.`);
-      return { claimed: true, dateStr };
+      return { claimed: true, dateStr: day };
     }
   }
 
-  async finishClaimedRun(name, dateStr, status, error) {
+  async finishClaimedRun(name, dateStr, status, error, slot = '') {
     if (!this._runClaimer || typeof this._runClaimer.finish !== 'function') return;
     try {
-      await this._runClaimer.finish(name, dateStr, status, error || null);
+      await this._runClaimer.finish(name, dateStr, status, error || null, slot);
     } catch (err) {
       this.log('warn', `Schedule run finish report failed for ${name}: ${err.message}`);
+    }
+  }
+
+  /** Give a claim back (the run could not start because another scraper was active). */
+  async releaseClaim(name, dateStr, slot = '') {
+    if (!this._runClaimer || typeof this._runClaimer.release !== 'function') return;
+    try {
+      await this._runClaimer.release(name, dateStr, slot);
+    } catch (err) {
+      this.log('warn', `Schedule run release failed for ${name}: ${err.message}`);
     }
   }
 
@@ -473,6 +502,7 @@ class CronManager extends EventEmitter {
       isPipelineRunning: this.isPipelineRunning,
       anyWorkerRunning: anyWorkerRunning(),
       remoteScheduleVersion: this.remoteScheduleVersion ?? null,
+      deferred: Array.from(this.deferred.keys()),
     };
   }
 
@@ -518,31 +548,74 @@ class CronManager extends EventEmitter {
     }
   }
 
+  isBusy() {
+    return this.isPipelineRunning || anyWorkerRunning();
+  }
+
+  /**
+   * Claim the run for this occurrence (distributed run-once) and start it. A run that cannot start because
+   * another scraper is active goes back to the deferred queue instead of being counted as done.
+   */
+  async runScheduled(name, { dateStr, slot = '', trigger = 'desktop-scheduler' }) {
+    const claim = await this.claimRunToday(name, dateStr, slot);
+    if (!claim.claimed) {
+      this.config.tasks[name].lastResult = 'skipped: claimed by another desktop';
+      this.log('info', `Scheduled ${name} already claimed by another desktop — skipping.`);
+      this.persist();
+      return { status: 'skipped', reason: 'claimed-elsewhere' };
+    }
+    let outcome;
+    try {
+      outcome = await this.launchTask(name, trigger);
+    } catch (err) {
+      await this.finishClaimedRun(name, dateStr, 'failed', err.message, slot);
+      return { status: 'failed', error: err.message };
+    }
+    if (outcome && (outcome.status === 'deferred' || (outcome.status === 'skipped' && outcome.reason === 'already-running'))) {
+      await this.releaseClaim(name, dateStr, slot);
+      this.deferred.set(name, { dateStr, slot, since: Date.now(), trigger });
+      return outcome;
+    }
+    await this.finishClaimedRun(name, dateStr, 'success', null, slot);
+    return outcome;
+  }
+
   async checkSchedule(now = new Date()) {
-    if (!this.config.enabled || this.isPipelineRunning) return;
+    if (!this.config.enabled) return;
+
+    // 1. A run that came due while another scraper was busy starts as soon as the machine is free.
+    if (!this.isBusy() && this.deferred.size) {
+      const [name, entry] = this.deferred.entries().next().value;
+      this.deferred.delete(name);
+      const t = this.config.tasks[name];
+      if (!t || !t.enabled) return;
+      if (Date.now() - entry.since > DEFER_MAX_MS) {
+        this.log('warn', `Scheduled ${name} was dropped after waiting ${Math.round(DEFER_MAX_MS / 3600000)}h for the machine to be free.`);
+        this.config.tasks[name].lastResult = 'skipped: machine stayed busy';
+        this.persist();
+      } else {
+        await this.runScheduled(name, entry);
+        return;
+      }
+    }
+
+    // 2. Tasks due this minute.
     const due = computeDueTasks(this.config, now);
     if (!due.length) return;
+    const { dateStr, timeStr } = tzParts(now, this.config.timezone);
     for (const name of due) {
-      // Claim the slot before launching so a slow worker start cannot double-fire.
-      const { dateStr } = tzParts(now, this.config.timezone);
-      if (this.config.tasks[name].lastRunDate === dateStr) continue;
-      // Distributed run-once: only the device that inserts today's
-      // desktop_schedule_runs row runs the task (manual runs bypass this).
-      const claim = await this.claimRunToday(name);
-      this.config.tasks[name].lastRunDate = claim.dateStr;
-      if (!claim.claimed) {
-        this.config.tasks[name].lastResult = 'skipped: claimed by another desktop';
-        this.log('info', `Scheduled ${name} already claimed today by another desktop — skipping.`);
-        this.persist();
+      const t = this.config.tasks[name];
+      // Consume this occurrence first so a slow start or the next 30 s tick cannot fire it twice.
+      t.lastRunDate = dateStr;
+      if (t.cron) t.lastRunSlot = occurrenceKey(dateStr, timeStr);
+      this.persist();
+      const entry = { dateStr, slot: t.cron ? timeStr : '', since: Date.now(), trigger: 'desktop-scheduler' };
+      if (this.isBusy()) {
+        this.deferred.set(name, entry);
+        this.log('info', `Scheduled ${name} is due but another scraper is active — it will start when the machine is free.`);
         continue;
       }
-      this.persist();
-      try {
-        await this.launchTask(name);
-        await this.finishClaimedRun(name, claim.dateStr, 'success', null);
-      } catch (err) {
-        await this.finishClaimedRun(name, claim.dateStr, 'failed', err.message);
-      }
+      await this.runScheduled(name, entry);
       break; // one launch per tick; remaining due tasks follow on later ticks
     }
   }
@@ -589,3 +662,4 @@ module.exports = new CronManager();
 module.exports.computeDueTasks = computeDueTasks;
 module.exports.normalizeConfig = normalizeConfig;
 module.exports.nextRunFor = nextRunFor;
+module.exports.CronManager = CronManager;
