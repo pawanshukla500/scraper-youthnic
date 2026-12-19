@@ -114,8 +114,10 @@ async function requireDevice(req, res, next) {
     };
     req.user = { id: device.user_id, name: device.user_name, email: device.user_email, role: device.user_role };
 
-    // Sliding TTL: rotate once when <30 days remain; the JSON body carries it.
-    if (expiresAt - Date.now() < REFRESH_WINDOW_MS) {
+    // Sliding TTL: rotate when <30 days remain, and whenever the caller still holds the previous token (it
+    // missed the last rotation), so it converges on the current one. The previous token stays valid for 24 h
+    // (see rotateDeviceToken), so concurrent requests and lost responses never lock the desktop out.
+    if (expiresAt - Date.now() < REFRESH_WINDOW_MS || device.via_previous_token) {
       const freshToken = generateToken();
       const freshExpiry = tokenExpiry();
       await store.rotateDeviceToken(device.device_id, hashToken(freshToken), freshExpiry);

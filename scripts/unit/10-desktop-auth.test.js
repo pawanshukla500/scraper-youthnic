@@ -312,13 +312,22 @@ async function main() {
     assert.strictEqual(r.status, 200);
     assert.ok(r.json.tokenRefresh?.token?.startsWith('fdw_'), 'grant must carry one-time tokenRefresh');
     const rotatedToken = r.json.tokenRefresh.token;
+    // The previous token stays valid for a grace period (a lost response or a concurrent request must not lock
+    // an unattended desktop out) and a caller still holding it is handed the newest token so it converges.
     r = await call('GET', '/api/desktop/grant', { token });
-    assert.strictEqual(r.status, 401);
-    r = await call('POST', '/api/desktop/auth/logout', { token: rotatedToken });
-    assert.strictEqual(r.status, 200);
+    assert.strictEqual(r.status, 200, 'previous token is accepted during the grace period');
+    assert.ok(r.json.tokenRefresh?.token?.startsWith('fdw_'), 'a caller on the previous token receives a fresh one');
+    const newestToken = r.json.tokenRefresh.token;
+    r = await call('GET', '/api/desktop/grant', { token });
+    assert.strictEqual(r.status, 401, 'a token two rotations old is rejected');
+    await db.query(`UPDATE desktop_devices SET prev_token_valid_until = now() - interval '1 minute' WHERE device_id = $1`, [deviceId]);
     r = await call('GET', '/api/desktop/grant', { token: rotatedToken });
+    assert.strictEqual(r.status, 401, 'the previous token expires after the grace period');
+    r = await call('POST', '/api/desktop/auth/logout', { token: newestToken });
+    assert.strictEqual(r.status, 200);
+    r = await call('GET', '/api/desktop/grant', { token: newestToken });
     assert.strictEqual(r.status, 401);
-    console.log('ok: sliding rotation replaces token; logout revokes');
+    console.log('ok: sliding rotation keeps the previous token for a grace period; logout revokes');
 
     // --- login rate limit -------------------------------------------------------------
     deviceAuth.resetRateLimits();
@@ -333,6 +342,17 @@ async function main() {
     assert.ok(Number(r.headers.get('retry-after')) > 0);
     deviceAuth.resetRateLimits();
     console.log('ok: login rate limit 5 failures → 429 with Retry-After');
+
+    // --- who counts as loopback ---------------------------------------------------------
+    // Behind a reverse proxy on the same host the raw socket is always 127.0.0.1; only req.ip (trust proxy) is the client.
+    const loop = (ip, remote) => desktopGrant.requestIsLoopback({ ip, socket: { remoteAddress: remote } });
+    assert.strictEqual(loop('127.0.0.1', '127.0.0.1'), true, 'a direct local request');
+    assert.strictEqual(loop('::ffff:127.0.0.1', '::ffff:127.0.0.1'), true, 'IPv4-mapped loopback');
+    assert.strictEqual(loop('::1', '::1'), true);
+    assert.strictEqual(loop('203.0.113.9', '127.0.0.1'), false, 'a remote client behind a local proxy is not loopback');
+    assert.strictEqual(desktopGrant.requestIsLoopback(null), false);
+    assert.strictEqual(desktopGrant.requestIsLoopback({ socket: { remoteAddress: '127.0.0.1' } }), false, 'no req.ip: do not guess from the socket');
+    console.log('ok: loopback detection ignores a local proxy\'s socket address');
   } finally {
     server.close();
     await db.query(`DELETE FROM marketplace_sessions WHERE marketplace = 'flipkart' AND account_key = 'default'`).catch(() => {});

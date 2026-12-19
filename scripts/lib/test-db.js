@@ -69,6 +69,34 @@ function safeName(name) {
   return `t_${n}`;
 }
 
+/** Databases are per process (t_<name>_<pid>) so concurrent test runs - ours or another tool's - never drop each other's. */
+function uniqueName(name) {
+  return `${safeName(name)}_${process.pid}`;
+}
+
+function pidAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err.code === 'EPERM';
+  }
+}
+
+/** Drop t_*_<pid> databases whose owning process is gone (crashed runs). */
+async function sweepStale(client) {
+  const { rows } = await client.query(`SELECT datname FROM pg_database WHERE datname ~ '^t_.*_[0-9]+$'`);
+  for (const { datname } of rows) {
+    const pid = Number(datname.slice(datname.lastIndexOf('_') + 1));
+    if (!pid || pid === process.pid || pidAlive(pid)) continue;
+    try {
+      await client.query(`DROP DATABASE IF EXISTS "${datname}" WITH (FORCE)`);
+    } catch (_) {
+      /* someone else is cleaning it, or it is in use: leave it */
+    }
+  }
+}
+
 async function applyMigrations(url) {
   const client = new Client({ connectionString: url });
   await client.connect();
@@ -102,9 +130,10 @@ async function applyMigrations(url) {
  * @returns {Promise<{url: string, dbName: string, adminUrl: string, drop: () => Promise<void>}>}
  */
 async function createTestDatabase(name, { migrate = true, reset = true } = {}) {
-  const dbName = safeName(name);
+  const dbName = uniqueName(name);
   const { client, url: adminUrl } = await connectAdmin();
   try {
+    await sweepStale(client);
     const exists = await client.query('SELECT 1 FROM pg_database WHERE datname = $1', [dbName]);
     if (exists.rowCount && reset) {
       await client.query(

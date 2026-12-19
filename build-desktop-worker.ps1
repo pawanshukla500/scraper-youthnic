@@ -1,12 +1,20 @@
 # Build script to generate the self-contained Flipkart Scraper Desktop Worker Tool & Distribution ZIP
+#   .\build-desktop-worker.ps1 -Version 1.2.0
+param(
+    [string]$Version = "1.0.0",
+    [switch]$RequireInstaller
+)
 
 $ErrorActionPreference = "Stop"
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location $ScriptDir
 
 $TargetDir = Join-Path $ScriptDir "Flipkart-Scraper-Worker-Tool"
-$ZipFile = Join-Path $ScriptDir "Flipkart-Scraper-Worker-Windows-v1.0.0.zip"
-$GenericZip = Join-Path $ScriptDir "Flipkart-Offer-Scraper-Windows.zip"
+$Version = $Version.TrimStart('v')
+if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw "Invalid -Version '$Version' (expected 1.2.3)" }
+$ZipFile = Join-Path $ScriptDir "Flipkart-Scraper-Worker-Windows-v$Version.zip"
+# Stable name: the web app's /download/desktop-worker/zip and the auto-updater look for exactly this asset.
+$GenericZip = Join-Path $ScriptDir "Flipkart-Scraper-Worker-Windows.zip"
 
 Write-Host "============================================================" -ForegroundColor Cyan
 Write-Host "   BUILDING FLIPKART SCRAPER DESKTOP WORKER PACKAGE         " -ForegroundColor Cyan
@@ -54,7 +62,12 @@ Write-Host "    [+] Copied node.exe ($([math]::Round((Get-Item (Join-Path $Runti
 # 4. Copy Desktop Worker Source Code
 Write-Host "[*] Copying desktop-worker source code to engine\src..." -ForegroundColor Cyan
 Copy-Item (Join-Path $ScriptDir "desktop-worker\src\*") $SrcDir -Recurse -Force
-Copy-Item (Join-Path $ScriptDir "desktop-worker\worker-config.json") $TargetDir -Force
+# version.json (replaced on every update) + a fresh worker-config.json from the committed example.
+# The gitignored per-PC desktop-worker\worker-config.json is never packaged.
+$SystemNodeForStamp = "C:\Program Files\nodejs\node.exe"
+if (-not (Test-Path $SystemNodeForStamp)) { $SystemNodeForStamp = (Get-Command node).Source }
+& $SystemNodeForStamp (Join-Path $ScriptDir "scripts\stamp-release-version.js") $Version $TargetDir
+if ($LASTEXITCODE -ne 0) { throw "Version stamping failed" }
 
 # 5. Copy Workspace Scraper Source Modules (offers-list, offer-details, etc.)
 Write-Host "[*] Copying root scraper helper modules..." -ForegroundColor Cyan
@@ -112,7 +125,7 @@ WHAT THIS TOOL DOES:
 NO INSTALLATION REQUIRED:
 - No Node.js required (portable runtime is bundled).
 - No Python required.
-- Database connection to Hostinger VPS is pre-configured.
+- Sign in once with your web-dashboard ADMIN account: the server then provisions database access, marketplace logins and schedules automatically.
 
 REQUIREMENTS:
 1. Windows 10 or Windows 11 (64-bit).
@@ -122,11 +135,11 @@ REQUIREMENTS:
 HOW TO USE:
 1. Double-click "Flipkart-Scraper-Worker.exe".
 2. The Desktop Dashboard window will open with a System Tray icon.
-3. First-Time Setup (Seller Login):
-   - Go to the "Seller Session" tab.
-   - Click "Open Flipkart Seller Hub in Chrome".
-   - Enter your seller credentials and complete any OTP / CAPTCHA puzzle.
-   - Once logged in, the app automatically detects and syncs session cookies!
+3. First-Time Setup:
+   - Sign in with your web-dashboard admin e-mail and password.
+   - The app logs in to Flipkart/Amazon/Myntra automatically like a human.
+   - If a marketplace asks for an OTP / CAPTCHA the app opens a visible browser:
+     complete it once - the cookies are kept and reused for all later runs.
 4. Manual Triggers:
    - Click "Start Offer Scrape" to scrape Flipkart seller promotions.
    - Click "Start Price Scrape" to scrape customer product selling prices.
@@ -164,12 +177,17 @@ $InstallerCs = Join-Path $ScriptDir "desktop-worker\Installer\FlipkartWorkerInst
 $InstallerExe = Join-Path $ScriptDir "Flipkart-Scraper-Worker-Setup.exe"
 if (Test-Path $InstallerExe) { Remove-Item $InstallerExe -Force }
 
+# Each argument is a single PowerShell string. Do NOT wrap them in backtick-escaped quotes: PowerShell 7 passes
+# those quote characters through literally and csc then reads "/res:..." as a source file name (CS2001).
+# PowerShell adds quoting itself when a path contains spaces.
 $resArg = "/res:$ZipFile,PackagePayload"
-& $CscPath /target:winexe /optimize+ /platform:anycpu /r:System.dll /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll /r:Microsoft.CSharp.dll "`"$resArg`"" /out:"$InstallerExe" "$InstallerCs"
+$outArg = "/out:$InstallerExe"
+& $CscPath /target:winexe /optimize+ /platform:anycpu /r:System.dll /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll /r:Microsoft.CSharp.dll $resArg $outArg $InstallerCs
 if ($LASTEXITCODE -eq 0) {
     $SetupSizeMb = [math]::Round((Get-Item $InstallerExe).Length / 1MB, 2)
     Write-Host "    [+] Built standalone installer: $InstallerExe ($SetupSizeMb MB)" -ForegroundColor Green
 } else {
+    if ($RequireInstaller) { throw "Installer compilation failed" }
     Write-Host "    [-] Warning: Installer compilation failed, but ZIP packages are ready." -ForegroundColor Yellow
 }
 

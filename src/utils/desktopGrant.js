@@ -47,8 +47,10 @@ function isLoopbackHost(urlValue) {
 
 function requestIsLoopback(req) {
   if (!req) return false;
-  if (isLoopbackAddress(req.ip)) return true;
-  return isLoopbackAddress(req.socket?.remoteAddress);
+  // req.ip honours `trust proxy`: behind a reverse proxy on the same host it is the real client. The raw socket
+  // address is deliberately not consulted - it is loopback for every request that arrives through a local proxy,
+  // which would waive the HTTPS requirement and hand loopback database URLs to remote desktops.
+  return isLoopbackAddress(req.ip);
 }
 
 /**

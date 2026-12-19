@@ -153,18 +153,22 @@ class AuthService {
       // Credential/permission rejections are final; only an unreachable
       // server may fall back to the direct-database check below.
       const rejected = agentResult.status === 401 || agentResult.status === 403 || agentResult.status === 400;
+      if (agentResult.status === 429 || agentResult.code === 'rate_limited') {
+        return { success: false, code: 'rate_limited', error: 'Too many failed sign-in attempts. Wait a few minutes and try again.' };
+      }
       if (rejected) {
-        return {
-          success: false,
-          error: agentResult.code === 'not_admin'
-            ? 'Desktop agent access is admin-only. Use an admin account.'
-            : 'Invalid email or password. Please use your web dashboard credentials.',
-        };
+        if (agentResult.code === 'not_admin') {
+          return { success: false, code: 'not_admin', error: 'Desktop agent access is admin-only. Use an admin account.' };
+        }
+        if (agentResult.code === 'https_required') {
+          return { success: false, code: 'https_required', error: 'The server only accepts desktop sign-in over HTTPS. Check the server address.' };
+        }
+        return { success: false, code: 'invalid_credentials', error: 'Invalid email or password. Please use your web dashboard credentials.' };
       }
     }
 
     if (!hasDirectDatabaseConfigured()) {
-      return { success: false, error: 'Cannot reach the desktop agent server. Check the server URL / network, or configure a direct databaseUrl for offline sign-in.' };
+      return { success: false, code: 'unreachable', error: 'Cannot reach the server. Check your internet connection and the server address, then try again.' };
     }
     return this.loginViaDirectDatabase(cleanEmail, password);
   }

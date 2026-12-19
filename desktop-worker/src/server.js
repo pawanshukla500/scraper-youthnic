@@ -5,9 +5,22 @@ const path = require('path');
 const os = require('os');
 const http = require('http');
 
+// When run directly, supervise ourselves so the engine can restart itself (for example to pick up a database
+// connection granted by the server). Tests/probes (DESKTOP_NO_AUTOSTART=1) and required use are unaffected.
+if (require.main === module) {
+  const supervisor = require('./supervisor');
+  if (supervisor.shouldSupervise()) {
+    supervisor.supervise(__filename);
+    return;
+  }
+  supervisor.exitWithSupervisor();
+}
+
 // 1. Resolve worker-config.json robustly before loading any modules
 function findConfig() {
+  // WORKER_CONFIG_PATH / WORKER_DATA_DIR keep tests and unusual installs away from the default files.
   const candidates = [
+    ...(process.env.WORKER_CONFIG_PATH ? [path.resolve(process.env.WORKER_CONFIG_PATH)] : []),
     path.resolve(__dirname, '..', 'worker-config.json'),
     path.resolve(__dirname, '..', '..', 'worker-config.json'),
     path.resolve(process.cwd(), 'worker-config.json'),
@@ -23,12 +36,23 @@ function findConfig() {
   return { path: candidates[0], data: { version: '1.0.0', port: 48291 } };
 }
 
+const DATA_DIR = process.env.WORKER_DATA_DIR
+  ? path.resolve(process.env.WORKER_DATA_DIR)
+  : path.resolve(__dirname, '..', '..', 'data');
 const resolvedConfig = findConfig();
 const initialConfig = resolvedConfig.data;
 let configPath = resolvedConfig.path;
 
 // 2. Populate environment variables before requiring any scraper modules. The root-app
 // scrapers load src/config.js, which requires DATABASE_URL and must match db-client's database.
+// A database connection granted by the server (cached, encrypted) is applied BEFORE any pool is built, unless
+// the operator pinned their own databaseUrl in worker-config.json.
+const bootGrant = require('./agent/boot-grant');
+const databaseUrlPinned = !bootGrant.isPlaceholderDatabaseUrl(initialConfig.databaseUrl);
+if (!databaseUrlPinned && !process.env.FDW_DATABASE_URL_OVERRIDE) {
+  const granted = bootGrant.cachedDatabaseUrl(DATA_DIR);
+  if (granted) process.env.FDW_DATABASE_URL_OVERRIDE = granted;
+}
 process.env.DATABASE_URL = require('./db/db-client').getDatabaseUrl();
 if (!process.env.FLIPKART_EMAIL) {
   process.env.FLIPKART_EMAIL = 'seller@local';
@@ -42,6 +66,7 @@ if (!process.env.DESKTOP_PORT && initialConfig.port) {
 
 const express = require('express');
 const db = require('./db/db-client');
+const bootDatabaseUrl = db.getDatabaseUrl();
 const browserService = require('./scraper/browser-service');
 const offerWorker = require('./scraper/offer-worker');
 const priceWorker = require('./scraper/price-worker');
@@ -52,6 +77,8 @@ const myntraWorker = require('./scraper/myntra-worker');
 const reviewsWorker = require('./scraper/reviews-worker');
 const cronManager = require('./scheduler/cron-manager');
 const githubUpdater = require('./updater/github-updater');
+// Installed version: version.json inside the release (an update replaces it); the operator's config may be stale.
+const APP_VERSION = githubUpdater.getCurrentVersion();
 const { AutoUpdater } = require('./updater/auto-updater');
 const authService = require('./auth/auth-service');
 const stagingManager = require('./staging/staging-manager');
@@ -59,6 +86,7 @@ const { AgentClient } = require('./agent/agent-client');
 const { applyGrant } = require('./agent/apply-grant');
 const { executeCommand } = require('./agent/command-executor');
 const { createQueueClaimer } = require('./queue/queue-claimer');
+const { createRunClaimer } = require('./scheduler/run-claimer');
 const marketplaceAuth = require('./auth/marketplace-auth');
 
 const app = express();
@@ -207,13 +235,18 @@ reviewsWorker.on('error', (err) => {
 });
 
 cronManager.on('log', (e) => addLog('Scheduler', e.level, e.message));
+marketplaceAuth.otpGate.on('need_otp', (e) => {
+  addLog('Session', 'warn', `${e.marketplace} is waiting for a one-time code — enter it in the Sessions tab.`);
+  broadcastSSE('need_otp', e);
+});
+marketplaceAuth.otpGate.on('changed', (pending) => broadcastSSE('otp_pending', { pending }));
 
 // --- Desktop agent (server-provisioned control plane, Protocol §8) ---
 const agentClient = new AgentClient({
   configServerUrl: initialConfig.serverUrl,
   allowInsecureServer: initialConfig.allowInsecureServer === true,
-  dataDir: path.resolve(__dirname, '..', '..', 'data'),
-  appVersion: initialConfig.version || '1.0.0',
+  dataDir: DATA_DIR,
+  appVersion: APP_VERSION,
   deviceName: initialConfig.deviceName || os.hostname(),
   log: (level, msg) => addLog('Agent', level, msg),
 });
@@ -235,13 +268,35 @@ const queueClaimer = createQueueClaimer({
   deviceId: agentClient.deviceId,
 });
 
+// An engine restart is needed when the server grants a database the already-loaded scraper modules do not use.
+let restartPending = false;
+let restartReason = null;
+function requestRestart(reason) {
+  if (restartPending) return;
+  restartPending = true;
+  restartReason = reason;
+  addLog('System', 'warn', `Engine restart needed: ${reason}.`);
+  broadcastSSE('restart_pending', { reason, automatic: process.env.FDW_SUPERVISED === '1' });
+  if (process.env.FDW_SUPERVISED !== '1') return; // no supervisor: the UI asks the operator to restart the app
+  const attempt = () => {
+    if (cronManager.isBusy()) return setTimeout(attempt, 10_000);
+    addLog('System', 'info', 'Restarting the engine to apply the server settings…');
+    return setTimeout(() => process.exit(75), 800);
+  };
+  setTimeout(attempt, 2_000);
+}
+
 function applyRemoteGrant(grant) {
-  return applyGrant(grant, {
+  const summary = applyGrant(grant, {
     db,
     cronManager,
     log: (level, msg) => addLog('Agent', level, msg),
     saveMarketplaceCredentials: (name, creds) => marketplaceAuth.saveCredentials(name, creds),
+    databaseUrlPinned,
+    bootDatabaseUrl,
   });
+  if (summary.restartRequired) requestRestart('the server granted a different database connection');
+  return summary;
 }
 
 agentClient.on('grant', (grant) => applyRemoteGrant(grant));
@@ -276,7 +331,7 @@ agentClient.setStatusProvider(async () => {
     dbStatus = { ok: Boolean(t.ok), latencyMs: t.latencyMs ?? null };
   } catch (_) {}
   return {
-    appVersion: initialConfig.version || '1.0.0',
+    appVersion: APP_VERSION,
     grantVersion: agentClient.grant?.grantVersion || null,
     scheduleVersion: cronManager.remoteScheduleVersion ?? agentClient.grant?.schedule?.version ?? null,
     workers: {
@@ -300,25 +355,7 @@ cronManager.setRemoteSchedulePusher(async ({ baseVersion, schedule }) => {
   if (!agentClient.token) throw new Error('Not signed in to the agent server');
   return agentClient.pushSchedule({ baseVersion, schedule });
 });
-cronManager.setScheduleRunClaimer({
-  async claim(task, runDate, deviceId) {
-    const { rows } = await db.query(
-      `INSERT INTO desktop_schedule_runs (task, run_date, device_id)
-       VALUES ($1, $2, $3)
-       ON CONFLICT (task, run_date) DO NOTHING
-       RETURNING task`,
-      [task, runDate, deviceId]
-    );
-    return rows.length > 0;
-  },
-  async finish(task, runDate, status, error) {
-    await db.query(
-      `UPDATE desktop_schedule_runs SET status = $3, finished_at = now(), error = $4
-       WHERE task = $1 AND run_date = $2`,
-      [task, runDate, status, error ? String(error).slice(0, 500) : null]
-    );
-  },
-}, agentClient.deviceId);
+cronManager.setScheduleRunClaimer(createRunClaimer(db), agentClient.deviceId);
 
 // --- Automatic self-update (download + install when idle, restart to apply) ---
 const autoUpdater = new AutoUpdater({
@@ -460,7 +497,19 @@ app.post('/api/auth/logout', (req, res) => {
 
 // 0b. Desktop agent control plane (Protocol §8)
 app.get('/api/agent/status', (_req, res) => {
-  res.json({ success: true, agent: agentClient.getStatus(), scheduler: cronManager.getStatus() });
+  res.json({
+    success: true,
+    agent: {
+      ...agentClient.getStatus(),
+      restartPending,
+      restartReason,
+      supervised: process.env.FDW_SUPERVISED === '1',
+      databaseUrlPinned,
+      appVersion: APP_VERSION,
+    },
+    scheduler: cronManager.getStatus(),
+    otpPending: marketplaceAuth.otpGate.pending(),
+  });
 });
 
 app.post('/api/agent/sync', requireAuth, async (_req, res) => {
@@ -476,9 +525,13 @@ app.post('/api/agent/sync', requireAuth, async (_req, res) => {
 app.get('/api/sessions', requireAuth, async (_req, res) => {
   const sessions = {};
   for (const mp of ['flipkart', 'amazon', 'myntra']) {
-    sessions[mp] = await marketplaceAuth.getSessionStatus(mp).catch(() => ({ state: 'missing', method: null, cookieCount: 0 }));
+    const status = await marketplaceAuth.getSessionStatus(mp).catch(() => ({ state: 'missing', method: null, cookieCount: 0 }));
+    let creds = {};
+    try { creds = marketplaceAuth.getConfiguredCredentials(mp) || {}; } catch (_) { /* none configured */ }
+    // Only whether a login is configured is shown - never the e-mail or password.
+    sessions[mp] = { ...status, credentialsConfigured: Boolean(creds.email && creds.password) };
   }
-  res.json({ success: true, sessions });
+  res.json({ success: true, sessions, otpPending: marketplaceAuth.otpGate.pending() });
 });
 
 app.post('/api/sessions/:marketplace/login', requireAuth, async (req, res) => {
@@ -486,11 +539,12 @@ app.post('/api/sessions/:marketplace/login', requireAuth, async (req, res) => {
   if (!['flipkart', 'amazon', 'myntra'].includes(marketplace)) {
     return res.status(400).json({ error: `Unknown marketplace: ${marketplace}` });
   }
-  const mode = String(req.body?.mode || 'auto');
+  const mode = String(req.body?.mode || 'auto'); // auto | manual (skip the automatic attempt) | never-manual
   addLog('Session', 'info', `Starting ${marketplace} login (mode: ${mode}) via marketplace-auth…`);
   marketplaceAuth.ensureSession({
     marketplace,
     headless: false,
+    skipAuto: mode === 'manual',
     allowManual: mode !== 'never-manual',
     notify: (msg) => addLog('Session', 'info', msg),
     onManual: () => broadcastSSE('need_login', { marketplace }),
@@ -503,6 +557,19 @@ app.post('/api/sessions/:marketplace/login', requireAuth, async (req, res) => {
     addLog('Session', 'error', `${marketplace} login error: ${err.message}`);
   });
   res.json({ success: true, message: `${marketplace} login started.` });
+});
+
+app.post('/api/sessions/:marketplace/otp', requireAuth, (req, res) => {
+  const marketplace = String(req.params.marketplace || '').toLowerCase();
+  if (!['flipkart', 'amazon', 'myntra'].includes(marketplace)) {
+    return res.status(400).json({ error: `Unknown marketplace: ${marketplace}` });
+  }
+  const accepted = marketplaceAuth.otpGate.submit(marketplace, req.body?.code);
+  if (!accepted) {
+    return res.status(409).json({ error: 'No sign-in is waiting for a code right now, or the code is not valid.' });
+  }
+  addLog('Session', 'success', `One-time code submitted for ${marketplace}.`);
+  return res.json({ success: true });
 });
 
 app.post('/api/sessions/:marketplace/validate', requireAuth, async (req, res) => {
@@ -533,7 +600,7 @@ app.get('/api/status', async (req, res) => {
 
   res.json({
     appName: cfg.appName || 'Flipkart Scraper Desktop Worker',
-    version: cfg.version || '1.0.0',
+    version: APP_VERSION,
     db: dbTest,
     sellerLogin: loginState,
     user: currentUser,
@@ -734,6 +801,19 @@ app.get('/api/scheduler', (req, res) => {
 
 app.post('/api/scheduler', requireAuth, (req, res) => {
   const { enabled, offerTime, priceTime, intervalHours, autoResume, timezone, tasks } = req.body || {};
+  if (tasks && typeof tasks === 'object') {
+    for (const [name, t] of Object.entries(tasks)) {
+      const expr = t && typeof t === 'object' ? t.cron : null;
+      if (typeof expr === 'string' && expr.trim() && !require('./scheduler/cron-expr').isValidCron(expr)) {
+        return res.status(400).json({ error: `Invalid cron expression for ${name}: "${expr.trim().slice(0, 60)}". Use 5 fields: minute hour day-of-month month weekday.` });
+      }
+    }
+  }
+  if (typeof timezone === 'string' && timezone) {
+    try { new Intl.DateTimeFormat('en-US', { timeZone: timezone }); } catch (_) {
+      return res.status(400).json({ error: `Unknown timezone: ${timezone.slice(0, 60)}` });
+    }
+  }
   cronManager.updateConfig({ enabled, offerTime, priceTime, intervalHours, autoResume, timezone, tasks });
   res.json({ success: true, scheduler: cronManager.getStatus() });
 });

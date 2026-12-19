@@ -1,5 +1,7 @@
 name: Build & Publish Desktop Worker Release
 
+# Tag a release (git tag v1.2.0 && git push origin v1.2.0) or run manually with a version.
+# Flow: full test-suite on Linux (real Postgres + Chrome)  ->  Windows build  ->  GitHub Release.
 on:
   push:
     tags:
@@ -7,119 +9,128 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release version (e.g. v1.0.1)'
+        description: 'Release version (e.g. v1.2.0)'
         required: true
-        default: 'v1.0.1'
+      dry_run:
+        description: 'Build + test only; upload artifacts instead of publishing a release'
+        type: boolean
+        default: false
 
 permissions:
   contents: write
 
+concurrency:
+  group: desktop-release-${{ github.event.inputs.version || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  PUPPETEER_SKIP_DOWNLOAD: 'true'
+
 jobs:
-  build-windows-worker:
-    runs-on: windows-latest
-
+  verify-version:
+    name: Validate version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      tag: ${{ steps.v.outputs.tag }}
     steps:
-      - name: Checkout Code
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js 20
-        uses: actions/setup-node@v4
-        with:
-          node-version: 20
-          cache: 'npm'
-
-      - name: Install Dependencies
-        run: npm install --omit=dev
-
-      - name: Determine Version
-        id: get_version
+      - id: v
         shell: bash
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            echo "VERSION=${{ github.event.inputs.version }}" >> $GITHUB_OUTPUT
-          else
-            echo "VERSION=${GITHUB_REF_NAME}" >> $GITHUB_OUTPUT
+          RAW="${{ github.event.inputs.version || github.ref_name }}"
+          if ! [[ "$RAW" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Invalid version '$RAW' (expected v1.2.3)"; exit 1
           fi
+          echo "version=${RAW#v}" >> "$GITHUB_OUTPUT"
+          echo "tag=v${RAW#v}" >> "$GITHUB_OUTPUT"
 
-      - name: Compile Windows Launcher EXE
+  test:
+    name: Test suite (Linux, Postgres, Chrome)
+    needs: verify-version
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      TEST_PG_ADMIN_URL: postgresql://postgres:postgres@127.0.0.1:5432/postgres
+      PUPPETEER_EXECUTABLE_PATH: /usr/bin/google-chrome
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      - name: Run all tests
+        run: npm test
+
+  build-windows:
+    name: Build Windows app + installer
+    needs: [verify-version, test]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install production dependencies (the app uses the PC's own Chrome/Edge)
+        run: npm ci --omit=dev
+
+      - name: Build GUI app, bundle engine, create ZIP + installer
+        shell: pwsh
+        run: ./build-desktop-worker.ps1 -Version "${{ needs.verify-version.outputs.version }}" -RequireInstaller
+
+      - name: Checksums
         shell: pwsh
         run: |
-          $cscPath = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
-          $sourceCs = "desktop-worker\FlipkartWorkerLauncher.cs"
-          $targetExe = "desktop-worker\Flipkart-Scraper-Worker.exe"
-          & $cscPath /target:winexe /optimize+ /platform:anycpu /out:$targetExe $sourceCs
-          if ($LASTEXITCODE -ne 0) { throw "CSC compilation failed" }
-          Write-Host "[+] Compiled Flipkart-Scraper-Worker.exe successfully!"
-
-      - name: Package Distribution Bundle
-        shell: pwsh
-        run: |
-          $ver = "${{ steps.get_version.outputs.VERSION }}"
-          $distDir = "Flipkart-Scraper-Worker-Tool"
-          if (Test-Path $distDir) { Remove-Item $distDir -Recurse -Force }
-          New-Item -ItemType Directory -Path "$distDir\engine\runtime" -Force | Out-Null
-          New-Item -ItemType Directory -Path "$distDir\engine\src" -Force | Out-Null
-          New-Item -ItemType Directory -Path "$distDir\data\chrome-seller-profile" -Force | Out-Null
-          New-Item -ItemType Directory -Path "$distDir\data\staging\offers" -Force | Out-Null
-          New-Item -ItemType Directory -Path "$distDir\data\staging\prices" -Force | Out-Null
-
-          # Copy compiled launcher EXE
-          Copy-Item "desktop-worker\Flipkart-Scraper-Worker.exe" "$distDir\" -Force
-
-          # Copy node.exe runtime
-          $nodeExe = (Get-Command node).Source
-          Copy-Item $nodeExe "$distDir\engine\runtime\node.exe" -Force
-
-          # Copy desktop worker sources
-          Copy-Item "desktop-worker\src" "$distDir\engine" -Recurse -Force
-          Copy-Item "desktop-worker\worker-config.json" "$distDir\" -Force
-
-          # Stamp the release version into the packaged config so installed
-          # apps compare against the right current version and auto-update.
-          $cfgPath = Join-Path $distDir "worker-config.json"
-          if (Test-Path $cfgPath) {
-            $cfg = Get-Content $cfgPath -Raw | ConvertFrom-Json
-            $cfg.version = $ver.TrimStart('v')
-            $cfg | ConvertTo-Json -Depth 10 | Set-Content $cfgPath -Force
-            Write-Host "[+] Stamped version $($cfg.version) into packaged worker-config.json"
+          $ver = "${{ needs.verify-version.outputs.version }}"
+          $files = @("Flipkart-Scraper-Worker-Windows.zip", "Flipkart-Scraper-Worker-Windows-v$ver.zip", "Flipkart-Scraper-Worker-Setup.exe")
+          $lines = foreach ($f in $files) {
+            if (-not (Test-Path $f)) { throw "Missing build output: $f" }
+            $h = (Get-FileHash -Path $f -Algorithm SHA256).Hash.ToLower()
+            "$h  $f"
           }
+          Set-Content -Path checksums.txt -Value $lines -Encoding ASCII
+          Get-Content checksums.txt
 
-          # Copy workspace scraper helpers
-          New-Item -ItemType Directory -Path "$distDir\src" -Force | Out-Null
-          Copy-Item "src\*" "$distDir\src\" -Recurse -Force
-
-          # Copy node_modules
-          Copy-Item "node_modules" "$distDir\engine\node_modules" -Recurse -Force
-
-          # Create batch launcher fallback
-          $bat = @"
-          @echo off
-          cd /d "%~dp0"
-          title Flipkart Scraper Desktop Worker
-          "engine\runtime\node.exe" "engine\src\server.js"
-          "@
-          Set-Content "$distDir\Run-Desktop-Worker.bat" -Value $bat -Encoding ASCII
-
-          # Create ZIP archive
-          $zipName = "Flipkart-Scraper-Worker-Windows.zip"
-          $versionedZip = "Flipkart-Scraper-Worker-Windows-$ver.zip"
-          Compress-Archive -Path "$distDir\*" -DestinationPath $zipName -Force
-          Copy-Item $zipName $versionedZip -Force
-
-          # Compute SHA256
-          Get-FileHash -Path $zipName -Algorithm SHA256 | Out-File "checksums.txt"
+      - name: Upload build artifacts (dry run)
+        if: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.dry_run == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-worker-dry-run
+          retention-days: 3
+          path: |
+            Flipkart-Scraper-Worker-Windows.zip
+            Flipkart-Scraper-Worker-Setup.exe
+            checksums.txt
 
       - name: Create GitHub Release
+        if: ${{ github.event_name == 'push' || github.event.inputs.dry_run != 'true' }}
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.get_version.outputs.VERSION }}
-          name: Flipkart Scraper Desktop Worker ${{ steps.get_version.outputs.VERSION }}
+          tag_name: ${{ needs.verify-version.outputs.tag }}
+          name: Flipkart Scraper Desktop Worker ${{ needs.verify-version.outputs.tag }}
           draft: false
           prerelease: false
           generate_release_notes: true
+          fail_on_unmatched_files: true
           files: |
             Flipkart-Scraper-Worker-Windows.zip
-            Flipkart-Scraper-Worker-Windows-*.zip
+            Flipkart-Scraper-Worker-Windows-v${{ needs.verify-version.outputs.version }}.zip
+            Flipkart-Scraper-Worker-Setup.exe
             checksums.txt
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

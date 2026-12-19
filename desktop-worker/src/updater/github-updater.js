@@ -7,6 +7,9 @@ const crypto = require('crypto');
 const { spawn } = require('child_process');
 
 function findRootAppDir() {
+  if (process.env.WORKER_APP_DIR && fs.existsSync(process.env.WORKER_APP_DIR)) {
+    return process.env.WORKER_APP_DIR;
+  }
   const candidates = [
     process.cwd(),
     path.resolve(__dirname, '..', '..', '..'), // if inside engine/src/updater -> root
@@ -54,6 +57,31 @@ function parseSemver(vStr) {
   };
 }
 
+/**
+ * The installed version comes from version.json, which ships INSIDE the release zip and is therefore replaced
+ * on every update. worker-config.json is the operator's file: the update script restores it from backup, so it
+ * still holds the OLD version after an update and must never decide the version (otherwise the app is offered
+ * the same update again every check, forever).
+ */
+function readInstalledVersion() {
+  const rootDir = findRootAppDir();
+  const candidates = [
+    path.join(rootDir, 'version.json'),
+    path.resolve(__dirname, '..', '..', 'version.json'),
+    path.resolve(__dirname, '..', '..', '..', 'version.json'),
+  ];
+  for (const c of candidates) {
+    try {
+      if (fs.existsSync(c)) {
+        const v = JSON.parse(fs.readFileSync(c, 'utf8')).version;
+        if (typeof v === 'string' && /^v?\d+\.\d+\.\d+/.test(v.trim())) return parseSemver(v).raw;
+      }
+    } catch (_) { /* unreadable version.json: fall back to the config */ }
+  }
+  const cfgVersion = loadConfig().version;
+  return cfgVersion ? parseSemver(cfgVersion).raw : '1.0.0';
+}
+
 function isNewerVersion(remote, local) {
   const r = parseSemver(remote);
   const l = parseSemver(local);
@@ -76,7 +104,8 @@ function httpsGetJson(url) {
         return httpsGetJson(res.headers.location).then(resolve).catch(reject);
       }
       if (res.statusCode !== 200) {
-        return reject(new Error(`GitHub API returned HTTP ${res.statusCode}: ${res.statusMessage}`));
+        const hint = res.statusCode === 404 ? ' (no published release yet, or the repository is private - private releases need a token)' : '';
+        return reject(new Error(`GitHub API returned HTTP ${res.statusCode}: ${res.statusMessage}${hint}`));
       }
       let data = '';
       res.on('data', (chunk) => { data += chunk; });
@@ -260,7 +289,7 @@ try {
   Log 'Stopping desktop worker processes...'
   Stop-AppProcesses
   New-Item -ItemType Directory -Path $Backup -Force | Out-Null
-  $items = @('engine', 'src', 'Flipkart-Scraper-Worker.exe', 'Run-Desktop-Worker.bat', 'worker-config.json')
+  $items = @('engine', 'src', 'Flipkart-Scraper-Worker.exe', 'Run-Desktop-Worker.bat', 'worker-config.json', 'version.json')
   foreach ($item in $items) {
     $src = Join-Path $Root $item
     if (Test-Path $src) { Copy-Item $src (Join-Path $Backup $item) -Recurse -Force }
@@ -291,13 +320,16 @@ try {
   Log ("Apply failed: " + $_.Exception.Message + ' - rolling back')
   try {
     Stop-AppProcesses
-    $items = @('engine', 'src', 'Flipkart-Scraper-Worker.exe', 'Run-Desktop-Worker.bat', 'worker-config.json')
+    $items = @('engine', 'src', 'Flipkart-Scraper-Worker.exe', 'Run-Desktop-Worker.bat', 'worker-config.json', 'version.json')
     foreach ($item in $items) {
       $bak = Join-Path $Backup $item
       $dest = Join-Path $Root $item
       if (Test-Path $bak) {
         if (Test-Path $dest) { Remove-Item $dest -Recurse -Force }
         Copy-Item $bak $dest -Recurse -Force
+      } elseif ($item -eq 'version.json' -and (Test-Path $dest)) {
+        # the previous install had no version.json: the rolled-back code must not claim the new version
+        Remove-Item $dest -Force
       }
     }
     Start-App
@@ -317,8 +349,7 @@ class GitHubUpdater {
   }
 
   getCurrentVersion() {
-    const cfg = loadConfig();
-    return cfg.version || '1.0.0';
+    return readInstalledVersion();
   }
 
   getRepo() {
@@ -332,7 +363,7 @@ class GitHubUpdater {
 
     try {
       const cfg = loadConfig();
-      const currentVer = cfg.version || '1.0.0';
+      const currentVer = readInstalledVersion();
       const repo = cfg.githubRepo || '';
 
       if (!repo || repo.trim() === '' || repo === 'none') {
@@ -483,6 +514,7 @@ module.exports = new GitHubUpdater();
 module.exports._internals = {
   parseSemver,
   isNewerVersion,
+  readInstalledVersion,
   parseChecksums,
   sha256File,
   verifyZipChecksum,

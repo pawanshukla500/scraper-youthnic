@@ -16,6 +16,7 @@ const path = require('path');
 const db = require('../db/db-client');
 const browserService = require('../scraper/browser-service');
 const { createSecureStore } = require('../agent/secure-store');
+const { otpGate } = require('./otp-gate');
 
 const COOLDOWN_MS = [60 * 60 * 1000, 4 * 60 * 60 * 1000, 12 * 60 * 60 * 1000];
 const MAX_AUTO_ATTEMPTS = 2;
@@ -26,13 +27,18 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+// One data directory for everything this module keeps on disk (sessions and the encrypted marketplace logins),
+// so WORKER_DATA_DIR moves all of it - tests must never write into the real data folder.
+const dataDir = process.env.WORKER_DATA_DIR
+  ? path.resolve(process.env.WORKER_DATA_DIR)
+  : path.resolve(__dirname, '..', '..', 'data');
+
 function resolveSessionsDir() {
-  if (process.env.WORKER_DATA_DIR) return path.join(process.env.WORKER_DATA_DIR, 'sessions');
-  return path.resolve(__dirname, '..', '..', 'data', 'sessions');
+  return path.join(dataDir, 'sessions');
 }
 
 const sessionsDir = resolveSessionsDir();
-const credentialsStore = createSecureStore({ dataDir: path.resolve(__dirname, '..', '..', 'data') });
+const credentialsStore = createSecureStore({ dataDir });
 
 let schemaReady = null;
 function ensureSessionsTable() {
@@ -87,11 +93,15 @@ function getConfiguredCredentials(marketplace) {
     myntra: { email: process.env.MYNTRA_EMAIL, password: process.env.MYNTRA_PASSWORD },
   };
   const fromEnv = envMap[marketplace] || {};
-  return {
+  const creds = {
     email: stored.email || fromEnv.email || '',
     password: stored.password || fromEnv.password || '',
     pricePhone: stored.pricePhone || fromEnv.pricePhone || '',
   };
+  // server.js seeds FLIPKART_EMAIL/PASSWORD with placeholders so legacy modules load; they are not a login
+  // and must never be typed into a real marketplace.
+  if (/^seller@local$/i.test(creds.email) || creds.password === 'local') return { email: '', password: '', pricePhone: creds.pricePhone };
+  return creds;
 }
 
 async function readDbState(marketplace, accountKey = 'default') {
@@ -543,8 +553,9 @@ async function ensureSession({
   browser,
   page,
   notify = () => {},
-  otpProvider,
+  otpProvider = (id) => otpGate.request(id),
   allowManual = true,
+  skipAuto = false,
   headless = false,
   accountKey = 'default',
   credentials,
@@ -592,7 +603,8 @@ async function ensureSession({
     const inCooldown = dbState?.next_attempt_at && new Date(dbState.next_attempt_at).getTime() > Date.now();
     let autoAttempted = false;
     let lastAutoError = null;
-    if (creds.email && creds.password && !inCooldown) {
+    let failureRecorded = false; // tracked locally: a stale next_attempt_at from an earlier failure must not hide this one
+    if (creds.email && creds.password && !inCooldown && !skipAuto) {
       for (let attempt = 1; attempt <= MAX_AUTO_ATTEMPTS; attempt += 1) {
         autoAttempted = true;
         const res = await adapter.autoLogin(page, { email: creds.email, password: creds.password, notify, otpProvider });
@@ -603,15 +615,14 @@ async function ensureSession({
         lastAutoError = res.error || 'Auto login did not authenticate';
         if (res.captcha) {
           await recordFailure(marketplace, accountKey, 'CAPTCHA detected during auto login', notify);
+          failureRecorded = true;
           break;
         }
         notify(`${marketplace} auto login attempt ${attempt} failed: ${lastAutoError}`);
         if (attempt < MAX_AUTO_ATTEMPTS) await sleep(3000);
       }
-      if (lastAutoError && !(await readDbState(marketplace, accountKey))?.next_attempt_at) {
+      if (lastAutoError && !failureRecorded) {
         await recordFailure(marketplace, accountKey, lastAutoError, notify);
-      } else if (autoAttempted && lastAutoError) {
-        // Cool-down was just recorded (CAPTCHA path) or already active.
       }
     } else if (inCooldown) {
       notify(`${marketplace} auto login is in cool-down until ${dbState.next_attempt_at}.`);
@@ -696,6 +707,7 @@ module.exports = {
   getConfiguredCredentials,
   getAdapter,
   FormLoginAdapter,
+  otpGate,
   COOLDOWN_MS,
   MAX_AUTO_ATTEMPTS,
 };
