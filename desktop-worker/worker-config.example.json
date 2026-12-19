@@ -5,6 +5,8 @@
   "port": 48291,
   "githubRepo": "pawanshukla500/scraper-youthnic",
   "autoUpdateCheck": true,
+  "autoUpdate": true,
+  "updateCheckIntervalHours": 2,
   "scheduler": {
     "enabled": true,
     "offerTime": "09:00",

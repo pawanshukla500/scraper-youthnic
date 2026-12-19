@@ -207,5 +207,8 @@ Instead of hand-editing `databaseUrl` and credentials on every PC, an admin sign
 4. GitHub Actions automatically executes `.github/workflows/desktop-release.yml`:
    - Compiles the native `.exe`.
    - Packages the portable zip `Flipkart-Scraper-Worker-Windows.zip`.
-   - Creates a new GitHub Release with release notes and attaches the ZIP.
-5. Every employee's desktop app will automatically detect the new version on next launch or when clicking "Check Updates", prompting them to update and restart with 1 click!
+   - Stamps the tag version into the packaged `worker-config.json`.
+   - Creates a new GitHub Release with release notes, attaches the ZIP and `checksums.txt` (SHA256).
+5. Every employee's desktop app **updates itself**: on boot and every 2 hours it checks GitHub Releases, downloads the new zip in the background, verifies its SHA256, and — as soon as no scrape is running — installs it and restarts. The apply script backs up the current app (never `data/` or the operator's `worker-config.json`), health-checks the relaunched app, and rolls back to the previous version automatically if the new build doesn't come up.
+   - Opt out per machine: `"autoUpdate": false` in `worker-config.json`, or env `DESKTOP_AUTO_UPDATE=0`. The check interval is `updateCheckIntervalHours` (default 2).
+   - Manual "Check Updates" / "Download & Restart" in the UI still works, and the Settings page shows the automatic updater's state (checking / downloading % / downloaded, install pending / applying / failed with retry backoff).

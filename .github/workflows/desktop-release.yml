@@ -74,6 +74,16 @@ jobs:
           Copy-Item "desktop-worker\src" "$distDir\engine" -Recurse -Force
           Copy-Item "desktop-worker\worker-config.json" "$distDir\" -Force
 
+          # Stamp the release version into the packaged config so installed
+          # apps compare against the right current version and auto-update.
+          $cfgPath = Join-Path $distDir "worker-config.json"
+          if (Test-Path $cfgPath) {
+            $cfg = Get-Content $cfgPath -Raw | ConvertFrom-Json
+            $cfg.version = $ver.TrimStart('v')
+            $cfg | ConvertTo-Json -Depth 10 | Set-Content $cfgPath -Force
+            Write-Host "[+] Stamped version $($cfg.version) into packaged worker-config.json"
+          }
+
           # Copy workspace scraper helpers
           New-Item -ItemType Directory -Path "$distDir\src" -Force | Out-Null
           Copy-Item "src\*" "$distDir\src\" -Recurse -Force
