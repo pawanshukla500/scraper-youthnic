@@ -325,7 +325,7 @@ async function listScheduleRuns(limit = 50) {
   await ensureDesktopSchema();
   const safeLimit = Math.max(1, Math.min(200, Number(limit) || 50));
   const { rows } = await db.query(
-    `SELECT task, run_date, device_id, status, started_at, finished_at, error
+    `SELECT task, to_char(run_date, 'YYYY-MM-DD') AS run_date, run_slot, device_id, status, started_at, finished_at, error
      FROM desktop_schedule_runs ORDER BY started_at DESC LIMIT $1`,
     [safeLimit]
   );

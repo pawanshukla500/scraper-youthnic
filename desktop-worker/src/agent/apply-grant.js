@@ -28,13 +28,13 @@ const ENV_ALLOWLIST = [
 
 /**
  * @param {object} grant parsed /api/desktop/grant payload
- * @param {object} deps  { db, cronManager, env, log, saveMarketplaceCredentials }
+ * @param {object} deps  { db, cronManager, env, log, saveMarketplaceCredentials, databaseUrlPinned, bootDatabaseUrl }
  * @returns {{appliedEnv: string[], dbUpdated: boolean, scheduleVersion: number|null, credentials: string[]}}
  */
 function applyGrant(grant, deps = {}) {
   const env = deps.env || process.env;
   const log = typeof deps.log === 'function' ? deps.log : () => {};
-  const summary = { appliedEnv: [], dbUpdated: false, scheduleVersion: null, credentials: [] };
+  const summary = { appliedEnv: [], dbUpdated: false, dbPinned: false, restartRequired: false, scheduleVersion: null, credentials: [] };
   if (!grant || typeof grant !== 'object') return summary;
 
   for (const key of ENV_ALLOWLIST) {
@@ -45,8 +45,20 @@ function applyGrant(grant, deps = {}) {
   }
 
   if (grant.database?.url && deps.db && typeof deps.db.updateDatabaseUrl === 'function') {
-    deps.db.updateDatabaseUrl(String(grant.database.url));
-    summary.dbUpdated = true;
+    const url = String(grant.database.url);
+    if (deps.databaseUrlPinned) {
+      // The operator chose a database on this PC; the server's value is informational only.
+      summary.dbPinned = true;
+      log('warn', 'This PC pins its own database URL (worker-config.json); the server-granted database was not applied.');
+    } else {
+      const current = typeof deps.db.getDatabaseUrl === 'function' ? deps.db.getDatabaseUrl() : null;
+      if (current !== url) {
+        deps.db.updateDatabaseUrl(url);
+        summary.dbUpdated = true;
+      }
+      // The scraper modules shared with the web app build their pools at start-up: they need a restart to follow.
+      if (deps.bootDatabaseUrl && deps.bootDatabaseUrl !== url) summary.restartRequired = true;
+    }
   }
 
   const marketplaces = grant.marketplaces || {};

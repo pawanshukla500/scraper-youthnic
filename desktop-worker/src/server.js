@@ -5,6 +5,17 @@ const path = require('path');
 const os = require('os');
 const http = require('http');
 
+// When run directly, supervise ourselves so the engine can restart itself (for example to pick up a database
+// connection granted by the server). Tests/probes (DESKTOP_NO_AUTOSTART=1) and required use are unaffected.
+if (require.main === module) {
+  const supervisor = require('./supervisor');
+  if (supervisor.shouldSupervise()) {
+    supervisor.supervise(__filename);
+    return;
+  }
+  supervisor.exitWithSupervisor();
+}
+
 // 1. Resolve worker-config.json robustly before loading any modules
 function findConfig() {
   const candidates = [
@@ -29,6 +40,14 @@ let configPath = resolvedConfig.path;
 
 // 2. Populate environment variables before requiring any scraper modules. The root-app
 // scrapers load src/config.js, which requires DATABASE_URL and must match db-client's database.
+// A database connection granted by the server (cached, encrypted) is applied BEFORE any pool is built, unless
+// the operator pinned their own databaseUrl in worker-config.json.
+const bootGrant = require('./agent/boot-grant');
+const databaseUrlPinned = !bootGrant.isPlaceholderDatabaseUrl(initialConfig.databaseUrl);
+if (!databaseUrlPinned && !process.env.FDW_DATABASE_URL_OVERRIDE) {
+  const granted = bootGrant.cachedDatabaseUrl(path.resolve(__dirname, '..', '..', 'data'));
+  if (granted) process.env.FDW_DATABASE_URL_OVERRIDE = granted;
+}
 process.env.DATABASE_URL = require('./db/db-client').getDatabaseUrl();
 if (!process.env.FLIPKART_EMAIL) {
   process.env.FLIPKART_EMAIL = 'seller@local';
@@ -42,6 +61,7 @@ if (!process.env.DESKTOP_PORT && initialConfig.port) {
 
 const express = require('express');
 const db = require('./db/db-client');
+const bootDatabaseUrl = db.getDatabaseUrl();
 const browserService = require('./scraper/browser-service');
 const offerWorker = require('./scraper/offer-worker');
 const priceWorker = require('./scraper/price-worker');
@@ -207,6 +227,11 @@ reviewsWorker.on('error', (err) => {
 });
 
 cronManager.on('log', (e) => addLog('Scheduler', e.level, e.message));
+marketplaceAuth.otpGate.on('need_otp', (e) => {
+  addLog('Session', 'warn', `${e.marketplace} is waiting for a one-time code — enter it in the Sessions tab.`);
+  broadcastSSE('need_otp', e);
+});
+marketplaceAuth.otpGate.on('changed', (pending) => broadcastSSE('otp_pending', { pending }));
 
 // --- Desktop agent (server-provisioned control plane, Protocol §8) ---
 const agentClient = new AgentClient({
@@ -235,13 +260,35 @@ const queueClaimer = createQueueClaimer({
   deviceId: agentClient.deviceId,
 });
 
+// An engine restart is needed when the server grants a database the already-loaded scraper modules do not use.
+let restartPending = false;
+let restartReason = null;
+function requestRestart(reason) {
+  if (restartPending) return;
+  restartPending = true;
+  restartReason = reason;
+  addLog('System', 'warn', `Engine restart needed: ${reason}.`);
+  broadcastSSE('restart_pending', { reason, automatic: process.env.FDW_SUPERVISED === '1' });
+  if (process.env.FDW_SUPERVISED !== '1') return; // no supervisor: the UI asks the operator to restart the app
+  const attempt = () => {
+    if (cronManager.isBusy()) return setTimeout(attempt, 10_000);
+    addLog('System', 'info', 'Restarting the engine to apply the server settings…');
+    return setTimeout(() => process.exit(75), 800);
+  };
+  setTimeout(attempt, 2_000);
+}
+
 function applyRemoteGrant(grant) {
-  return applyGrant(grant, {
+  const summary = applyGrant(grant, {
     db,
     cronManager,
     log: (level, msg) => addLog('Agent', level, msg),
     saveMarketplaceCredentials: (name, creds) => marketplaceAuth.saveCredentials(name, creds),
+    databaseUrlPinned,
+    bootDatabaseUrl,
   });
+  if (summary.restartRequired) requestRestart('the server granted a different database connection');
+  return summary;
 }
 
 agentClient.on('grant', (grant) => applyRemoteGrant(grant));
@@ -413,7 +460,19 @@ app.post('/api/auth/logout', (req, res) => {
 
 // 0b. Desktop agent control plane (Protocol §8)
 app.get('/api/agent/status', (_req, res) => {
-  res.json({ success: true, agent: agentClient.getStatus(), scheduler: cronManager.getStatus() });
+  res.json({
+    success: true,
+    agent: {
+      ...agentClient.getStatus(),
+      restartPending,
+      restartReason,
+      supervised: process.env.FDW_SUPERVISED === '1',
+      databaseUrlPinned,
+      appVersion: initialConfig.version || '1.0.0',
+    },
+    scheduler: cronManager.getStatus(),
+    otpPending: marketplaceAuth.otpGate.pending(),
+  });
 });
 
 app.post('/api/agent/sync', requireAuth, async (_req, res) => {
@@ -429,9 +488,13 @@ app.post('/api/agent/sync', requireAuth, async (_req, res) => {
 app.get('/api/sessions', requireAuth, async (_req, res) => {
   const sessions = {};
   for (const mp of ['flipkart', 'amazon', 'myntra']) {
-    sessions[mp] = await marketplaceAuth.getSessionStatus(mp).catch(() => ({ state: 'missing', method: null, cookieCount: 0 }));
+    const status = await marketplaceAuth.getSessionStatus(mp).catch(() => ({ state: 'missing', method: null, cookieCount: 0 }));
+    let creds = {};
+    try { creds = marketplaceAuth.getConfiguredCredentials(mp) || {}; } catch (_) { /* none configured */ }
+    // Only whether a login is configured is shown - never the e-mail or password.
+    sessions[mp] = { ...status, credentialsConfigured: Boolean(creds.email && creds.password) };
   }
-  res.json({ success: true, sessions });
+  res.json({ success: true, sessions, otpPending: marketplaceAuth.otpGate.pending() });
 });
 
 app.post('/api/sessions/:marketplace/login', requireAuth, async (req, res) => {
@@ -439,11 +502,12 @@ app.post('/api/sessions/:marketplace/login', requireAuth, async (req, res) => {
   if (!['flipkart', 'amazon', 'myntra'].includes(marketplace)) {
     return res.status(400).json({ error: `Unknown marketplace: ${marketplace}` });
   }
-  const mode = String(req.body?.mode || 'auto');
+  const mode = String(req.body?.mode || 'auto'); // auto | manual (skip the automatic attempt) | never-manual
   addLog('Session', 'info', `Starting ${marketplace} login (mode: ${mode}) via marketplace-auth…`);
   marketplaceAuth.ensureSession({
     marketplace,
     headless: false,
+    skipAuto: mode === 'manual',
     allowManual: mode !== 'never-manual',
     notify: (msg) => addLog('Session', 'info', msg),
     onManual: () => broadcastSSE('need_login', { marketplace }),
@@ -456,6 +520,19 @@ app.post('/api/sessions/:marketplace/login', requireAuth, async (req, res) => {
     addLog('Session', 'error', `${marketplace} login error: ${err.message}`);
   });
   res.json({ success: true, message: `${marketplace} login started.` });
+});
+
+app.post('/api/sessions/:marketplace/otp', requireAuth, (req, res) => {
+  const marketplace = String(req.params.marketplace || '').toLowerCase();
+  if (!['flipkart', 'amazon', 'myntra'].includes(marketplace)) {
+    return res.status(400).json({ error: `Unknown marketplace: ${marketplace}` });
+  }
+  const accepted = marketplaceAuth.otpGate.submit(marketplace, req.body?.code);
+  if (!accepted) {
+    return res.status(409).json({ error: 'No sign-in is waiting for a code right now, or the code is not valid.' });
+  }
+  addLog('Session', 'success', `One-time code submitted for ${marketplace}.`);
+  return res.json({ success: true });
 });
 
 app.post('/api/sessions/:marketplace/validate', requireAuth, async (req, res) => {

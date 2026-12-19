@@ -16,6 +16,7 @@ const path = require('path');
 const db = require('../db/db-client');
 const browserService = require('../scraper/browser-service');
 const { createSecureStore } = require('../agent/secure-store');
+const { otpGate } = require('./otp-gate');
 
 const COOLDOWN_MS = [60 * 60 * 1000, 4 * 60 * 60 * 1000, 12 * 60 * 60 * 1000];
 const MAX_AUTO_ATTEMPTS = 2;
@@ -87,11 +88,15 @@ function getConfiguredCredentials(marketplace) {
     myntra: { email: process.env.MYNTRA_EMAIL, password: process.env.MYNTRA_PASSWORD },
   };
   const fromEnv = envMap[marketplace] || {};
-  return {
+  const creds = {
     email: stored.email || fromEnv.email || '',
     password: stored.password || fromEnv.password || '',
     pricePhone: stored.pricePhone || fromEnv.pricePhone || '',
   };
+  // server.js seeds FLIPKART_EMAIL/PASSWORD with placeholders so legacy modules load; they are not a login
+  // and must never be typed into a real marketplace.
+  if (/^seller@local$/i.test(creds.email) || creds.password === 'local') return { email: '', password: '', pricePhone: creds.pricePhone };
+  return creds;
 }
 
 async function readDbState(marketplace, accountKey = 'default') {
@@ -543,8 +548,9 @@ async function ensureSession({
   browser,
   page,
   notify = () => {},
-  otpProvider,
+  otpProvider = (id) => otpGate.request(id),
   allowManual = true,
+  skipAuto = false,
   headless = false,
   accountKey = 'default',
   credentials,
@@ -593,7 +599,7 @@ async function ensureSession({
     let autoAttempted = false;
     let lastAutoError = null;
     let failureRecorded = false; // tracked locally: a stale next_attempt_at from an earlier failure must not hide this one
-    if (creds.email && creds.password && !inCooldown) {
+    if (creds.email && creds.password && !inCooldown && !skipAuto) {
       for (let attempt = 1; attempt <= MAX_AUTO_ATTEMPTS; attempt += 1) {
         autoAttempted = true;
         const res = await adapter.autoLogin(page, { email: creds.email, password: creds.password, notify, otpProvider });
@@ -696,6 +702,7 @@ module.exports = {
   getConfiguredCredentials,
   getAdapter,
   FormLoginAdapter,
+  otpGate,
   COOLDOWN_MS,
   MAX_AUTO_ATTEMPTS,
 };

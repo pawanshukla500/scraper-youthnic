@@ -25,7 +25,8 @@ function loadConfig() {
   // A config file without databaseUrl (the scheduler writes one) must still resolve to a real URL.
   return {
     ...fileConfig,
-    databaseUrl: fileConfig.databaseUrl || process.env.DATABASE_URL || DEFAULT_DATABASE_URL,
+    // FDW_DATABASE_URL_OVERRIDE: the database granted by the server (cached grant), set by server.js at boot.
+    databaseUrl: process.env.FDW_DATABASE_URL_OVERRIDE || fileConfig.databaseUrl || process.env.DATABASE_URL || DEFAULT_DATABASE_URL,
   };
 }
 

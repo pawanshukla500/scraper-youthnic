@@ -253,6 +253,8 @@ class AgentClient extends EventEmitter {
       const status = this._statusProvider ? await this._statusProvider() : {};
       const res = await this._request('POST', '/api/desktop/heartbeat', { status });
       this._heartbeatFailures = 0;
+      this.lastHeartbeatAt = new Date().toISOString();
+      this.lastError = null;
       if (this.state === 'degraded') this._setState('connected');
       const cachedGrantVersion = this.grant?.grantVersion;
       const cachedScheduleVersion = typeof this.grant?.schedule?.version === 'number' ? this.grant.schedule.version : null;
@@ -269,6 +271,7 @@ class AgentClient extends EventEmitter {
       return res;
     } catch (err) {
       this._heartbeatFailures += 1;
+      this.lastError = err.message;
       if (err.status === 401 || err.status === 403) {
         this._clearSession();
         this._setState('signed-out');
@@ -325,6 +328,8 @@ class AgentClient extends EventEmitter {
       tokenExpiresAt: this.tokenExpiresAt,
       grantVersion: this.grant?.grantVersion || null,
       scheduleVersion: typeof this.grant?.schedule?.version === 'number' ? this.grant.schedule.version : null,
+      lastHeartbeatAt: this.lastHeartbeatAt || null,
+      lastError: this.lastError || null,
     };
   }
 }

@@ -52,7 +52,7 @@
 
   <section class="desktop-card">
     <h2>Schedule</h2>
-    <p class="sub">Shared by every desktop. A task runs once per day across all desktops; set the cron expression to override the simple time/days.</p>
+    <p class="sub">Shared by every desktop. Each scheduled occurrence runs once across all desktops; a cron expression (e.g. <code>0 9,15 * * *</code>) overrides the simple time/days and may run several times a day.</p>
     <div id="schedule-wrap">Loading…</div>
     <div class="desktop-actions">
       <button type="button" id="schedule-save">Save schedule</button>
@@ -99,7 +99,7 @@
 
   <section class="desktop-card">
     <h2>Schedule runs</h2>
-    <p class="sub">Recent distributed run-once claims and outcomes.</p>
+    <p class="sub">Recent scheduled occurrences, which desktop claimed each one, and the outcome.</p>
     <div id="runs-wrap">Loading…</div>
   </section>
 </div>
@@ -243,7 +243,7 @@
   function loadRuns() {
     return api('GET', '/api/desktop-admin/runs?limit=15').then(function (data) {
       var rows = (data.runs || []).map(function (r) {
-        return '<tr><td>' + esc(r.task) + '</td><td>' + esc(r.run_date) + '</td><td>' + esc(r.status) + '</td><td>' +
+        return '<tr><td>' + esc(r.task) + '</td><td>' + esc(r.run_date) + (r.run_slot ? ' ' + esc(r.run_slot) : '') + '</td><td>' + esc(r.status) + '</td><td>' +
           esc(r.device_id) + '</td><td>' + fmt(r.started_at) + '</td><td>' + esc(r.error || '') + '</td></tr>';
       }).join('');
       document.getElementById('runs-wrap').innerHTML = rows
