@@ -13,7 +13,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { execSync } = require('child_process');
+const { execSync, spawnSync } = require('child_process');
 // Reviews + offer scrapers rely on stealth (navigator.webdriver removal,
 // plugins/languages spoofing). Plain `puppeteer` ignores the stealth plugin,
 // so prefer `puppeteer-extra` when it is installed. Verified 18 Sep 2026:
@@ -169,6 +169,53 @@ function killOrphanChrome() {
   }
 }
 
+function clearProfileLockFiles(dir) {
+  if (!dir || !fs.existsSync(dir)) return;
+  for (const name of ['SingletonLock', 'SingletonCookie', 'SingletonSocket', 'lockfile', 'DevToolsActivePort']) {
+    try {
+      const target = path.join(dir, name);
+      if (fs.existsSync(target)) fs.unlinkSync(target);
+    } catch (_) {}
+  }
+}
+
+function killOrphanChromeForProfile(profileDir) {
+  if (!profileDir) return;
+  const resolved = path.resolve(profileDir);
+  if (process.platform === 'win32') {
+    try {
+      const psScript = [
+        "$target = $env:FDW_TARGET_PROFILE",
+        "if (-not $target) { exit 0 }",
+        "$procs = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { ($_.Name -eq 'chrome.exe' -or $_.Name -eq 'msedge.exe') -and $_.CommandLine -and $_.CommandLine.IndexOf($target, [System.StringComparison]::OrdinalIgnoreCase) -ge 0 }",
+        "foreach ($p in $procs) { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue }"
+      ].join('\n');
+      spawnSync(
+        'powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-Command', psScript],
+        {
+          env: { ...process.env, FDW_TARGET_PROFILE: resolved },
+          stdio: 'ignore',
+          timeout: 8000,
+          windowsHide: true,
+        }
+      );
+    } catch (_) {}
+    return;
+  }
+  if (process.platform === 'linux') {
+    try {
+      const res = spawnSync('ps', ['-eo', 'pid=,args='], { encoding: 'utf8', timeout: 4000 });
+      for (const line of String(res.stdout || '').split('\n')) {
+        const m = line.trim().match(/^(\d+)\s+(.*)$/);
+        if (!m) continue;
+        if (!/chrome|chromium|msedge/i.test(m[2]) || !m[2].includes(resolved)) continue;
+        try { process.kill(Number(m[1]), 'SIGKILL'); } catch (_) {}
+      }
+    } catch (_) {}
+  }
+}
+
 function clearStaleChromeProfiles({ olderThanMs = 0 } = {}) {
   const tmpDirs = new Set([os.tmpdir()]);
   if (fs.existsSync('/var/tmp')) tmpDirs.add('/var/tmp');
@@ -209,8 +256,12 @@ async function launchBrowser({ headlessOverride = null, extraArgs = [], persiste
 
   if (persistent || profileName) {
     const folder = profileName || 'chrome-seller-profile';
-    userDataDir = path.join(__dirname, '..', '..', 'data', folder);
+    const dataRoot = process.env.WORKER_DATA_DIR
+      ? path.resolve(process.env.WORKER_DATA_DIR)
+      : path.join(__dirname, '..', '..', 'data');
+    userDataDir = path.join(dataRoot, folder);
     fs.mkdirSync(userDataDir, { recursive: true });
+    clearProfileLockFiles(userDataDir);
     isPersistentDir = true;
   } else {
     const base = fs.existsSync('/var/tmp') ? '/var/tmp' : os.tmpdir();
@@ -302,11 +353,25 @@ async function launchBrowser({ headlessOverride = null, extraArgs = [], persiste
     browser = await puppeteer.launch(launchOpts);
   } catch (err) {
     if (isPersistentDir) {
-      logger.warn({ err: err.message }, 'Persistent Chrome profile failed to launch — clearing and retrying');
-      killOrphanChrome();
-      await new Promise((r) => setTimeout(r, 1000));
-      browser = await puppeteer.launch(launchOpts);
-      return configureBrowserInstance(browser, userDataDir, true);
+      logger.warn({ err: err.message }, 'Persistent Chrome profile failed to launch — clearing profile locks and retrying');
+      killOrphanChromeForProfile(userDataDir);
+      clearProfileLockFiles(userDataDir);
+      await new Promise((r) => setTimeout(r, 900));
+      try {
+        browser = await puppeteer.launch(launchOpts);
+        return configureBrowserInstance(browser, userDataDir, true);
+      } catch (err2) {
+        if (/already running for|ProcessSingleton|SingletonLock|lock|in use/i.test(String(err2.message || ''))) {
+          logger.warn({ err: err2.message }, 'Persistent Chrome profile still locked — launching isolated fallback profile');
+          const base = fs.existsSync('/var/tmp') ? '/var/tmp' : os.tmpdir();
+          const fallbackDir = fs.mkdtempSync(path.join(base, 'fk-chrome-fallback-'));
+          browser = await puppeteer.launch({ ...launchOpts, userDataDir: fallbackDir });
+          configureBrowserInstance(browser, fallbackDir, false);
+          browser.on('disconnected', () => rimrafSafe(fallbackDir));
+          return browser;
+        }
+        throw err2;
+      }
     }
     logger.warn({ err: err.message }, 'Chrome launch failed — kill orphans and retry once');
     rimrafSafe(userDataDir);
@@ -467,7 +532,23 @@ async function restoreSession(page, session) {
 
 async function captureSession(page) {
   try {
-    const cookies = await page.cookies();
+    let cookies = [];
+    let cdp = null;
+    try {
+      const target = typeof page.target === 'function' ? page.target() : null;
+      if (target && typeof target.createCDPSession === 'function') {
+        cdp = await target.createCDPSession();
+        const res = await cdp.send('Network.getAllCookies');
+        const all = Array.isArray(res && res.cookies) ? res.cookies : [];
+        const fkCookies = all.filter((c) => c && c.domain && /flipkart\.com/i.test(c.domain));
+        if (fkCookies.length > 0) cookies = fkCookies;
+      }
+    } catch (_) {} finally {
+      if (cdp) { try { await cdp.detach(); } catch (_) {} }
+    }
+    if (!cookies.length) {
+      cookies = await page.cookies();
+    }
     const localStorageData = await page.evaluate(() => {
       const out = {};
       for (let i = 0; i < localStorage.length; i++) {

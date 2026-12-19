@@ -55,47 +55,79 @@ function cachedDatabaseUrl(dataDir) {
 
 /**
  * Restore cached grant env settings (allowlisted DB URLs, keys, Google Sheet config, Flipkart env)
- * before root-app modules build their connection pools at require() time.
+ * plus any locally saved DPAPI marketplace credentials before root-app modules build pools.
  */
 function applyCachedGrantEnvAtBoot(dataDir, { env = process.env, databaseUrlPinned = false } = {}) {
   const grant = cachedGrant(dataDir);
-  if (!grant) return { applied: false };
+  let appliedGrant = false;
 
-  if (!databaseUrlPinned && !env.FDW_DATABASE_URL_OVERRIDE) {
-    const dbUrl = grant.database && grant.database.url;
-    if (typeof dbUrl === 'string' && /^postgres(ql)?:\/\//i.test(dbUrl)) {
-      env.FDW_DATABASE_URL_OVERRIDE = dbUrl;
+  if (grant) {
+    appliedGrant = true;
+    if (!databaseUrlPinned && !env.FDW_DATABASE_URL_OVERRIDE) {
+      const dbUrl = grant.database && grant.database.url;
+      if (typeof dbUrl === 'string' && /^postgres(ql)?:\/\//i.test(dbUrl)) {
+        env.FDW_DATABASE_URL_OVERRIDE = dbUrl;
+      }
     }
-  }
 
-  if (grant.env && typeof grant.env === 'object') {
-    for (const key of BOOT_ENV_ALLOWLIST) {
-      if (grant.env[key] != null && grant.env[key] !== '' && !env[key]) {
-        env[key] = String(grant.env[key]);
+    if (grant.env && typeof grant.env === 'object') {
+      for (const key of BOOT_ENV_ALLOWLIST) {
+        if (grant.env[key] != null && grant.env[key] !== '' && !env[key]) {
+          env[key] = String(grant.env[key]);
+        }
+      }
+    }
+
+    const fk = grant.marketplaces && grant.marketplaces.flipkart;
+    if (fk && typeof fk === 'object') {
+      if (fk.email && !/^seller@local$/i.test(String(fk.email)) && (!env.FLIPKART_EMAIL || env.FLIPKART_EMAIL === 'seller@local')) {
+        env.FLIPKART_EMAIL = String(fk.email);
+      }
+      if (fk.password && String(fk.password) !== 'local' && (!env.FLIPKART_PASSWORD || env.FLIPKART_PASSWORD === 'local')) {
+        env.FLIPKART_PASSWORD = String(fk.password);
+      }
+      if (fk.pricePhone && !env.FLIPKART_PRICE_PHONE) env.FLIPKART_PRICE_PHONE = String(fk.pricePhone);
+    }
+
+    if (grant.google && typeof grant.google === 'object') {
+      if (grant.google.serviceAccountJson && !env.GOOGLE_SERVICE_ACCOUNT_JSON) {
+        env.GOOGLE_SERVICE_ACCOUNT_JSON = String(grant.google.serviceAccountJson);
+      }
+      if (grant.google.recallSheetId && !env.FLIPKART_RECALL_SHEET_ID) {
+        env.FLIPKART_RECALL_SHEET_ID = String(grant.google.recallSheetId);
+      }
+      if (grant.google.recallSheetName && !env.FLIPKART_RECALL_SHEET_NAME) {
+        env.FLIPKART_RECALL_SHEET_NAME = String(grant.google.recallSheetName);
       }
     }
   }
 
-  const fk = grant.marketplaces && grant.marketplaces.flipkart;
-  if (fk && typeof fk === 'object') {
-    if (fk.email && (!env.FLIPKART_EMAIL || env.FLIPKART_EMAIL === 'seller@local')) env.FLIPKART_EMAIL = String(fk.email);
-    if (fk.password && (!env.FLIPKART_PASSWORD || env.FLIPKART_PASSWORD === 'local')) env.FLIPKART_PASSWORD = String(fk.password);
-    if (fk.pricePhone && !env.FLIPKART_PRICE_PHONE) env.FLIPKART_PRICE_PHONE = String(fk.pricePhone);
-  }
+  try {
+    const { createSecureStore } = require('./secure-store');
+    const { resolveDataDir, resolvePersistentBackupDir } = require('../utils/data-dir');
+    let localCreds = createSecureStore({ dataDir }).load('marketplace-credentials');
+    if ((!localCreds || !localCreds.flipkart || !localCreds.flipkart.email) && dataDir && require('path').resolve(dataDir) === resolveDataDir()) {
+      const backupDir = resolvePersistentBackupDir();
+      if (backupDir) {
+        const backed = createSecureStore({ dataDir: backupDir }).load('marketplace-credentials');
+        if (backed && backed.flipkart) localCreds = backed;
+      }
+    }
+    const fkLocal = localCreds && localCreds.flipkart;
+    if (fkLocal && typeof fkLocal === 'object') {
+      if (fkLocal.email && !/^seller@local$/i.test(String(fkLocal.email)) && (!env.FLIPKART_EMAIL || env.FLIPKART_EMAIL === 'seller@local')) {
+        env.FLIPKART_EMAIL = String(fkLocal.email);
+      }
+      if (fkLocal.password && String(fkLocal.password) !== 'local' && (!env.FLIPKART_PASSWORD || env.FLIPKART_PASSWORD === 'local')) {
+        env.FLIPKART_PASSWORD = String(fkLocal.password);
+      }
+      if (fkLocal.pricePhone && !env.FLIPKART_PRICE_PHONE) {
+        env.FLIPKART_PRICE_PHONE = String(fkLocal.pricePhone);
+      }
+    }
+  } catch (_) {}
 
-  if (grant.google && typeof grant.google === 'object') {
-    if (grant.google.serviceAccountJson && !env.GOOGLE_SERVICE_ACCOUNT_JSON) {
-      env.GOOGLE_SERVICE_ACCOUNT_JSON = String(grant.google.serviceAccountJson);
-    }
-    if (grant.google.recallSheetId && !env.FLIPKART_RECALL_SHEET_ID) {
-      env.FLIPKART_RECALL_SHEET_ID = String(grant.google.recallSheetId);
-    }
-    if (grant.google.recallSheetName && !env.FLIPKART_RECALL_SHEET_NAME) {
-      env.FLIPKART_RECALL_SHEET_NAME = String(grant.google.recallSheetName);
-    }
-  }
-
-  return { applied: true, hasDatabaseUrl: Boolean(grant.database && grant.database.url) };
+  return { applied: appliedGrant, hasDatabaseUrl: Boolean(grant && grant.database && grant.database.url) };
 }
 
 module.exports = {

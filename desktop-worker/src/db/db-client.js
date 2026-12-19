@@ -803,6 +803,14 @@ async function getQueueJobsSnapshot({ limitPerTable = 8, currentDeviceId = null 
   return { jobs: jobs.slice(0, 40), summary };
 }
 
+let listenerLastLogKey = null;
+
+function logListenerOnce(onLog, key, level, msg) {
+  if (!onLog || listenerLastLogKey === key) return;
+  listenerLastLogKey = key;
+  onLog(level, msg);
+}
+
 function startQueueListener(onNotification, onLog) {
   activeListenerHooks = { onNotification, onLog };
   if (listenerClient) {
@@ -814,8 +822,9 @@ function startQueueListener(onNotification, onLog) {
     listenerReconnectTimeout = null;
   }
 
-  if (activeTransport === 'relay') {
-    if (onLog) onLog('info', 'Queue using 15s polling over Admin HTTPS DB Relay (LISTEN bypassed).');
+  const relayInCooldown = directUnavailableUntil > Date.now() && httpsRelay.canUse();
+  if (activeTransport === 'relay' || relayInCooldown) {
+    logListenerOnce(onLog, 'relay-polling', 'info', 'Queue synced via Admin HTTPS DB Relay (15s polling; direct LISTEN bypassed).');
     listenerReconnectTimeout = setTimeout(() => startQueueListener(onNotification, onLog), 60000);
     return;
   }
@@ -831,7 +840,7 @@ function startQueueListener(onNotification, onLog) {
   client.connect().then(async () => {
     listenerClient = client;
     await client.query('LISTEN job_queue_events');
-    if (onLog) onLog('info', 'PostgreSQL LISTEN active on channel "job_queue_events" (instant <50ms dispatch)');
+    logListenerOnce(onLog, 'listen-active', 'info', 'PostgreSQL LISTEN active on channel "job_queue_events" (instant <50ms dispatch)');
     
     client.on('notification', (msg) => {
       try {
@@ -843,11 +852,14 @@ function startQueueListener(onNotification, onLog) {
     });
   }).catch((err) => {
     const msg = formatErrorMessage(err);
-    if (onLog) onLog('warn', `PostgreSQL LISTEN connect error: ${msg}. Retrying in ${httpsRelay.canUse() ? 30 : 8}s...`);
-    listenerReconnectTimeout = setTimeout(
-      () => startQueueListener(onNotification, onLog),
-      httpsRelay.canUse() ? 30000 : 8000
-    );
+    const useLongBackoff = httpsRelay.canUse();
+    const waitMs = useLongBackoff ? DIRECT_COOLDOWN_MS : 8000;
+    if (useLongBackoff) {
+      logListenerOnce(onLog, `listen-err:${msg}`, 'info', `Direct PostgreSQL LISTEN unavailable (${msg}) — queue synced via Admin HTTPS DB Relay polling.`);
+    } else {
+      logListenerOnce(onLog, `listen-err:${msg}`, 'warn', `PostgreSQL LISTEN connect error: ${msg}. Retrying in 8s...`);
+    }
+    listenerReconnectTimeout = setTimeout(() => startQueueListener(onNotification, onLog), waitMs);
   });
 
   client.on('error', (err) => {

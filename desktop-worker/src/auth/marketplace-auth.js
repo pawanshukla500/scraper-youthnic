@@ -17,6 +17,7 @@ const db = require('../db/db-client');
 const browserService = require('../scraper/browser-service');
 const { createSecureStore } = require('../agent/secure-store');
 const { otpGate } = require('./otp-gate');
+const { resolveDataDir, resolvePersistentBackupDir, isIsolatedDataDirOverride } = require('../utils/data-dir');
 
 const COOLDOWN_MS = [60 * 60 * 1000, 4 * 60 * 60 * 1000, 12 * 60 * 60 * 1000];
 const MAX_AUTO_ATTEMPTS = 2;
@@ -29,9 +30,7 @@ function sleep(ms) {
 
 // One data directory for everything this module keeps on disk (sessions and the encrypted marketplace logins),
 // so WORKER_DATA_DIR moves all of it - tests must never write into the real data folder.
-const dataDir = process.env.WORKER_DATA_DIR
-  ? path.resolve(process.env.WORKER_DATA_DIR)
-  : path.resolve(__dirname, '..', '..', 'data');
+const dataDir = resolveDataDir();
 
 function resolveSessionsDir() {
   return path.join(dataDir, 'sessions');
@@ -39,6 +38,18 @@ function resolveSessionsDir() {
 
 const sessionsDir = resolveSessionsDir();
 const credentialsStore = createSecureStore({ dataDir });
+const backupRoot = resolvePersistentBackupDir();
+const backupStore = backupRoot ? createSecureStore({ dataDir: backupRoot }) : null;
+
+function mirrorCredentialsToBackup(all) {
+  if (!backupStore || isIsolatedDataDirOverride()) return;
+  try { backupStore.save('marketplace-credentials', all); } catch (_) {}
+}
+
+function loadCredentialsFromBackup() {
+  if (!backupStore || isIsolatedDataDirOverride()) return null;
+  try { return backupStore.load('marketplace-credentials'); } catch (_) { return null; }
+}
 
 let schemaReady = null;
 function ensureSessionsTable() {
@@ -75,32 +86,62 @@ function sessionFilePath(marketplace) {
   return path.join(sessionsDir, `${marketplace}.json`);
 }
 
+function isPlaceholderCred(email, password) {
+  return /^seller@local$/i.test(String(email || '').trim()) || String(password || '').trim() === 'local';
+}
+
 function saveCredentials(marketplace, creds) {
-  const all = credentialsStore.load('marketplace-credentials') || {};
-  all[marketplace] = {
-    email: creds?.email || '',
-    password: creds?.password || '',
-    pricePhone: creds?.pricePhone || '',
+  const existing = credentialsStore.load('marketplace-credentials') || loadCredentialsFromBackup() || {};
+  if (creds === null) {
+    delete existing[marketplace];
+    credentialsStore.save('marketplace-credentials', existing);
+    mirrorCredentialsToBackup(existing);
+    return;
+  }
+  const prev = existing[marketplace] || {};
+  const nextEmail = creds?.email === null
+    ? ''
+    : (String(creds?.email || '').trim() && !isPlaceholderCred(creds.email, '') ? String(creds.email).trim() : (prev.email || ''));
+  const nextPassword = creds?.password === null
+    ? ''
+    : (String(creds?.password || '') && String(creds.password) !== 'local' ? String(creds.password) : (prev.password || ''));
+  const nextPhone = creds?.pricePhone === null
+    ? ''
+    : (String(creds?.pricePhone || '').trim() || prev.pricePhone || '');
+
+  existing[marketplace] = {
+    email: nextEmail,
+    password: nextPassword,
+    pricePhone: nextPhone,
   };
-  credentialsStore.save('marketplace-credentials', all);
+  credentialsStore.save('marketplace-credentials', existing);
+  mirrorCredentialsToBackup(existing);
 }
 
 function getConfiguredCredentials(marketplace) {
-  const stored = (credentialsStore.load('marketplace-credentials') || {})[marketplace] || {};
+  let allStored = credentialsStore.load('marketplace-credentials');
+  if ((!allStored || !allStored[marketplace] || !allStored[marketplace].email) && backupStore) {
+    const backedUp = loadCredentialsFromBackup();
+    if (backedUp && backedUp[marketplace] && (backedUp[marketplace].email || backedUp[marketplace].password)) {
+      allStored = { ...(allStored || {}), [marketplace]: backedUp[marketplace] };
+      try { credentialsStore.save('marketplace-credentials', allStored); } catch (_) {}
+    }
+  }
+  const stored = (allStored || {})[marketplace] || {};
   const envMap = {
     flipkart: { email: process.env.FLIPKART_EMAIL, password: process.env.FLIPKART_PASSWORD, pricePhone: process.env.FLIPKART_PRICE_PHONE },
     amazon: { email: process.env.AMAZON_EMAIL, password: process.env.AMAZON_PASSWORD },
     myntra: { email: process.env.MYNTRA_EMAIL, password: process.env.MYNTRA_PASSWORD },
   };
   const fromEnv = envMap[marketplace] || {};
+  const envEmail = isPlaceholderCred(fromEnv.email, '') ? '' : String(fromEnv.email || '').trim();
+  const envPassword = isPlaceholderCred('', fromEnv.password) ? '' : String(fromEnv.password || '');
   const creds = {
-    email: stored.email || fromEnv.email || '',
-    password: stored.password || fromEnv.password || '',
+    email: (isPlaceholderCred(stored.email, '') ? '' : String(stored.email || '').trim()) || envEmail || '',
+    password: (isPlaceholderCred('', stored.password) ? '' : String(stored.password || '')) || envPassword || '',
     pricePhone: stored.pricePhone || fromEnv.pricePhone || '',
   };
-  // server.js seeds FLIPKART_EMAIL/PASSWORD with placeholders so legacy modules load; they are not a login
-  // and must never be typed into a real marketplace.
-  if (/^seller@local$/i.test(creds.email) || creds.password === 'local') return { email: '', password: '', pricePhone: creds.pricePhone };
+  if (isPlaceholderCred(creds.email, creds.password)) return { email: '', password: '', pricePhone: creds.pricePhone };
   return creds;
 }
 
@@ -121,11 +162,29 @@ async function readDbState(marketplace, accountKey = 'default') {
 }
 
 function readSessionFile(marketplace) {
-  try {
-    const parsed = JSON.parse(fs.readFileSync(sessionFilePath(marketplace), 'utf8'));
-    if (parsed && Array.isArray(parsed.cookies)) return parsed;
-  } catch (_) {}
+  const candidates = [sessionFilePath(marketplace)];
+  if (backupRoot && !isIsolatedDataDirOverride()) {
+    candidates.push(path.join(backupRoot, 'sessions', `${marketplace}.json`));
+  }
+  for (const file of candidates) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+      if (parsed && Array.isArray(parsed.cookies) && parsed.cookies.length > 0) return parsed;
+    } catch (_) {}
+  }
   return null;
+}
+
+async function clearCooldown(marketplace, { accountKey = 'default' } = {}) {
+  try {
+    await ensureSessionsTable();
+    await db.query(
+      `UPDATE marketplace_sessions
+       SET fail_count = 0, next_attempt_at = NULL, last_error = NULL, updated_at = now()
+       WHERE marketplace = $1 AND account_key = $2`,
+      [marketplace, accountKey]
+    );
+  } catch (_) {}
 }
 
 async function upsertDbSession({ marketplace, accountKey, cookies, localStorage, userAgent, state, loginMethod, failCount, nextAttemptAt, lastError, updatedByDevice }) {
@@ -186,11 +245,29 @@ async function recordSuccess(marketplace, accountKey, method) {
   } catch (_) {}
 }
 
-async function capturePageSession(page) {
+async function capturePageSession(page, marketplace = null) {
   let cookies = [];
   let localStorageData = {};
   let userAgent = null;
-  try { cookies = await page.cookies(); } catch (_) {}
+  let cdp = null;
+  try {
+    const target = typeof page.target === 'function' ? page.target() : null;
+    if (target && typeof target.createCDPSession === 'function') {
+      cdp = await target.createCDPSession();
+      const res = await cdp.send('Network.getAllCookies');
+      const all = Array.isArray(res?.cookies) ? res.cookies : [];
+      const domainMatch = marketplace === 'amazon'
+        ? /amazon\./i
+        : (marketplace === 'myntra' ? /myntra\./i : /flipkart\.com/i);
+      const filtered = all.filter((c) => c && c.domain && domainMatch.test(c.domain));
+      if (filtered.length > 0) cookies = filtered;
+    }
+  } catch (_) {} finally {
+    if (cdp) { try { await cdp.detach(); } catch (_) {} }
+  }
+  if (!cookies.length) {
+    try { cookies = await page.cookies(); } catch (_) {}
+  }
   try {
     localStorageData = await page.evaluate(() => {
       const out = {};
@@ -206,14 +283,22 @@ async function capturePageSession(page) {
 }
 
 async function persistSession(marketplace, page, { accountKey = 'default', method, notify, updatedByDevice } = {}) {
-  const captured = await capturePageSession(page);
+  const captured = await capturePageSession(page, marketplace);
+  const payload = {
+    marketplace, accountKey, savedAt: new Date().toISOString(),
+    cookies: captured.cookies, localStorage: captured.localStorage, userAgent: captured.userAgent,
+  };
   try {
     fs.mkdirSync(sessionsDir, { recursive: true });
-    fs.writeFileSync(sessionFilePath(marketplace), JSON.stringify({
-      marketplace, accountKey, savedAt: new Date().toISOString(),
-      cookies: captured.cookies, localStorage: captured.localStorage, userAgent: captured.userAgent,
-    }, null, 2), 'utf8');
+    fs.writeFileSync(sessionFilePath(marketplace), JSON.stringify(payload, null, 2), 'utf8');
   } catch (_) {}
+  if (backupRoot && !isIsolatedDataDirOverride()) {
+    try {
+      const backupSessions = path.join(backupRoot, 'sessions');
+      fs.mkdirSync(backupSessions, { recursive: true });
+      fs.writeFileSync(path.join(backupSessions, `${marketplace}.json`), JSON.stringify(payload, null, 2), 'utf8');
+    } catch (_) {}
+  }
   try {
     await upsertDbSession({
       marketplace, accountKey, cookies: captured.cookies, localStorage: captured.localStorage,
@@ -765,6 +850,7 @@ module.exports = {
   persistSession,
   restoreSession,
   clearSession,
+  clearCooldown,
   saveCredentials,
   getConfiguredCredentials,
   getAdapter,

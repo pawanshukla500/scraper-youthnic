@@ -82,10 +82,19 @@ function applyGrant(grant, deps = {}) {
   const marketplaces = grant.marketplaces || {};
   for (const name of ['flipkart', 'amazon', 'myntra']) {
     const creds = marketplaces[name];
-    if (!creds) continue;
+    if (!creds || typeof creds !== 'object') continue;
+    const email = String(creds.email || '').trim();
+    const password = String(creds.password || '');
+    const pricePhone = String(creds.pricePhone || '').trim();
+    // Never overwrite locally saved credentials with empty server grant fields.
+    if (!email && !password && !pricePhone) continue;
     if (typeof deps.saveMarketplaceCredentials === 'function') {
       try {
-        deps.saveMarketplaceCredentials(name, creds);
+        deps.saveMarketplaceCredentials(name, {
+          ...(email ? { email } : {}),
+          ...(password ? { password } : {}),
+          ...(pricePhone ? { pricePhone } : {}),
+        });
         summary.credentials.push(name);
       } catch (err) {
         log('warn', `Could not store ${name} credentials from grant: ${err.message}`);
@@ -93,9 +102,9 @@ function applyGrant(grant, deps = {}) {
     }
     if (name === 'flipkart') {
       // Legacy root-app modules read these env vars directly.
-      if (creds.email) env.FLIPKART_EMAIL = String(creds.email);
-      if (creds.password) env.FLIPKART_PASSWORD = String(creds.password);
-      if (creds.pricePhone) env.FLIPKART_PRICE_PHONE = String(creds.pricePhone);
+      if (email && !/^seller@local$/i.test(email)) env.FLIPKART_EMAIL = email;
+      if (password && password !== 'local') env.FLIPKART_PASSWORD = password;
+      if (pricePhone) env.FLIPKART_PRICE_PHONE = pricePhone;
     }
   }
 
