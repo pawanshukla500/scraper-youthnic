@@ -735,7 +735,14 @@ router.get('/bbd-sheet/stats', async (req, res) => {
     const stats = await bbdSheetJobManager.getSheetStats();
     res.json({ ok: true, stats });
   } catch (err) {
-    res.status(500).json({ ok: false, error: err.message });
+    // Sheet reads go to Google upstream; a missing/unreachable sheet is a
+    // degraded state for the page, not a server fault. Return empty stats
+    // with the reason so the UI can say so without a 500.
+    res.json({
+      ok: false,
+      stats: { total: 0, priced: 0, pending: 0 },
+      error: `Google Sheet unavailable: ${err.message}`,
+    });
   }
 });
 
@@ -2119,10 +2126,25 @@ router.get('/desktop-worker/status', async (req, res) => {
       amazon.rows[0], myntra.rows[0], reviews.rows[0]
     ].some((j) => j && j.status === 'running');
 
+    // Lets browser pages decide whether a same-PC desktop app is plausible
+    // before probing 127.0.0.1 directly (avoids guaranteed-refused console
+    // errors for pure-VPS visitors). Missing table (pre-migration DB) → false.
+    let agentSeenRecently = false;
+    let lastAgentSeenAt = null;
+    try {
+      const seen = await db.query(
+        `SELECT max(last_seen_at) AS last_seen_at FROM desktop_devices WHERE last_seen_at > now() - interval '15 minutes'`
+      );
+      lastAgentSeenAt = seen.rows[0]?.last_seen_at || null;
+      agentSeenRecently = Boolean(lastAgentSeenAt);
+    } catch (_) {}
+
     res.json({
       ok: true,
       queueActive: true,
       anyRunning,
+      agentSeenRecently,
+      lastAgentSeenAt,
       latestJobs: {
         offers: offers.rows[0] || null,
         prices: prices.rows[0] || null,
