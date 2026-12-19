@@ -25,6 +25,7 @@ const amazonWorker = require('../scraper/amazon-worker');
 const myntraWorker = require('../scraper/myntra-worker');
 const reviewsWorker = require('../scraper/reviews-worker');
 const cronExpr = require('./cron-expr');
+const { formatErrorMessage } = require('../utils/format-error');
 
 // WORKER_CONFIG_PATH lets tests (and unusual installs) keep the schedule out of the default file.
 const configPath = process.env.WORKER_CONFIG_PATH || path.resolve(__dirname, '..', '..', 'worker-config.json');
@@ -244,8 +245,23 @@ class CronManager extends EventEmitter {
     this.config = normalizeConfig(loadRawConfig());
     this.timer = null;
     this.isPipelineRunning = false;
+    this._readinessGate = null;
+    this._blockedByReadiness = false;
+    this._waitingNoticeLogged = false;
     /** Runs that came due while another scraper was active: name -> { dateStr, slot, since, trigger } */
     this.deferred = new Map();
+  }
+
+  setReadinessGate(fn) {
+    this._readinessGate = typeof fn === 'function' ? fn : null;
+  }
+
+  notifyReady() {
+    this._waitingNoticeLogged = false;
+    if (this.timer && this._blockedByReadiness) {
+      this.recoverMissedRuns();
+      this.checkSchedule().catch(() => {});
+    }
   }
 
   log(level, message) {
@@ -271,12 +287,14 @@ class CronManager extends EventEmitter {
       };
       fs.writeFileSync(configPath, JSON.stringify(full, null, 2), 'utf8');
     } catch (err) {
-      this.log('warn', `Could not persist scheduler config: ${err.message}`);
+      this.log('warn', `Could not persist scheduler config: ${formatErrorMessage(err)}`);
     }
   }
 
   start() {
     this.stop();
+    this._blockedByReadiness = false;
+    this._waitingNoticeLogged = false;
     const enabled = TASK_NAMES.filter((n) => this.config.tasks[n].enabled).join(', ') || 'none';
     this.log('info', `Scheduler started (${this.config.timezone}). Enabled tasks: ${enabled}.`);
     this.recoverMissedRuns();
@@ -299,6 +317,17 @@ class CronManager extends EventEmitter {
    * one at a time by checkSchedule, so nothing starts while another scraper is busy.
    */
   recoverMissedRuns(now = new Date()) {
+    if (this._readinessGate && !this._readinessGate()) {
+      if (this.config.enabled) {
+        this._blockedByReadiness = true;
+        if (!this._waitingNoticeLogged) {
+          this._waitingNoticeLogged = true;
+          this.log('info', 'Waiting for web console sign-in or database connection before running catch-up schedules.');
+        }
+      }
+      return;
+    }
+    this._blockedByReadiness = false;
     if (!this.config.enabled) return;
     const { dateStr, timeStr, weekday } = tzParts(now, this.config.timezone);
     for (const name of TASK_NAMES) {
@@ -385,7 +414,7 @@ class CronManager extends EventEmitter {
       if (res && typeof res.version === 'number') this.remoteScheduleVersion = res.version;
       return true;
     } catch (err) {
-      this.log('warn', `Schedule push to server failed: ${err.message}`);
+      this.log('warn', `Schedule push to server failed: ${formatErrorMessage(err)}`);
       return false;
     }
   }
@@ -438,7 +467,7 @@ class CronManager extends EventEmitter {
       const claimed = await this._runClaimer.claim(name, day, this._claimDeviceId || 'desktop', slot);
       return { claimed: Boolean(claimed), dateStr: day };
     } catch (err) {
-      this.log('warn', `Schedule run claim check failed for ${name}: ${err.message} — running locally.`);
+      this.log('warn', `Schedule run claim check failed for ${name}: ${formatErrorMessage(err)} — running locally.`);
       return { claimed: true, dateStr: day };
     }
   }
@@ -448,7 +477,7 @@ class CronManager extends EventEmitter {
     try {
       await this._runClaimer.finish(name, dateStr, status, error || null, slot);
     } catch (err) {
-      this.log('warn', `Schedule run finish report failed for ${name}: ${err.message}`);
+      this.log('warn', `Schedule run finish report failed for ${name}: ${formatErrorMessage(err)}`);
     }
   }
 
@@ -458,7 +487,7 @@ class CronManager extends EventEmitter {
     try {
       await this._runClaimer.release(name, dateStr, slot);
     } catch (err) {
-      this.log('warn', `Schedule run release failed for ${name}: ${err.message}`);
+      this.log('warn', `Schedule run release failed for ${name}: ${formatErrorMessage(err)}`);
     }
   }
 
@@ -551,11 +580,12 @@ class CronManager extends EventEmitter {
       return { status: 'success', durationMs };
     } catch (err) {
       const durationMs = Date.now() - startedAt;
-      this.config.tasks[name].lastResult = `failed: ${err.message}`;
+      const errMsg = formatErrorMessage(err);
+      this.config.tasks[name].lastResult = `failed: ${errMsg}`;
       this.config.tasks[name].lastDurationMs = durationMs;
-      this.log('error', `Scheduled ${name} scrape failed: ${err.message}`);
+      this.log('error', `Scheduled ${name} scrape failed: ${errMsg}`);
       this.persist();
-      this.emit('task_error', { task: name, message: err.message });
+      this.emit('task_error', { task: name, message: errMsg });
       throw err;
     } finally {
       worker.removeListener('error', onWorkerError);
@@ -582,8 +612,9 @@ class CronManager extends EventEmitter {
     try {
       outcome = await this.launchTask(name, trigger);
     } catch (err) {
-      await this.finishClaimedRun(name, dateStr, 'failed', err.message, slot);
-      return { status: 'failed', error: err.message };
+      const errMsg = formatErrorMessage(err);
+      await this.finishClaimedRun(name, dateStr, 'failed', errMsg, slot);
+      return { status: 'failed', error: errMsg };
     }
     if (outcome && (outcome.status === 'deferred' || (outcome.status === 'skipped' && outcome.reason === 'already-running'))) {
       await this.releaseClaim(name, dateStr, slot);
@@ -596,6 +627,10 @@ class CronManager extends EventEmitter {
 
   async checkSchedule(now = new Date()) {
     if (!this.config.enabled) return;
+    if (this._readinessGate && !this._readinessGate()) return;
+    if (this._blockedByReadiness) {
+      this.recoverMissedRuns(now);
+    }
 
     // 1. A run that came due while another scraper was busy starts as soon as the machine is free.
     if (!this.isBusy() && this.deferred.size) {
@@ -665,7 +700,7 @@ class CronManager extends EventEmitter {
 
       this.log('info', '=== Full Pipeline Completed Successfully! ===');
     } catch (err) {
-      this.log('error', `Full Pipeline failed: ${err.message}`);
+      this.log('error', `Full Pipeline failed: ${formatErrorMessage(err)}`);
       throw err;
     } finally {
       this.isPipelineRunning = false;

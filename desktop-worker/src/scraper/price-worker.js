@@ -3,6 +3,7 @@
 const EventEmitter = require('events');
 const https = require('https');
 const db = require('../db/db-client');
+const { formatErrorMessage } = require('../utils/format-error');
 const browserService = require('./browser-service');
 const stagingManager = require('../staging/staging-manager');
 
@@ -469,10 +470,11 @@ class PriceWorker extends EventEmitter {
       });
 
     } catch (err) {
-      this.log('error', `Price Scraper Fatal Error: ${err.message}`);
+      const errMsg = formatErrorMessage(err);
+      this.log('error', `Price Scraper Fatal Error: ${errMsg}`);
       if (this.currentJobId) {
-        await db.query(`UPDATE price_scrape_jobs SET status = 'failed', error_message = $1, finished_at = now() WHERE id = $2`, [err.message, this.currentJobId]).catch(() => {});
-        await this.appendDbLog('error', `Fatal error: ${err.message}`);
+        await db.query(`UPDATE price_scrape_jobs SET status = 'failed', error_message = $1, finished_at = now() WHERE id = $2`, [errMsg, this.currentJobId]).catch(() => {});
+        await this.appendDbLog('error', `Fatal error: ${errMsg}`);
       }
       this.emit('error', err);
     } finally {

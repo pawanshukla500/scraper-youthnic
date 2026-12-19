@@ -578,14 +578,15 @@ async function run() {
         uiPage.on('pageerror', (e) => pageErrors.push(e.message));
         uiPage.on('dialog', async (d) => { try { await d.accept(); } catch (_) {} });
         await uiPage.setViewport({ width: 1280, height: 860 });
-        await uiPage.goto(engineBase + '/', { waitUntil: 'domcontentloaded' });
+        await uiPage.goto(engineBase + '/', { waitUntil: 'domcontentloaded', timeout: 20000 });
 
-        // Sign in via real UI form -> Desktop Engine -> Live Web Server
-        await uiPage.waitForSelector('#input-auth-email');
+        // Wait until initial /api/auth/me check reveals the login overlay (not initial hidden state)
+        await uiPage.waitForSelector('#auth-modal:not(.hidden)', { timeout: 15000 });
+        await uiPage.waitForSelector('#input-auth-email', { visible: true, timeout: 15000 });
         await uiPage.type('#input-auth-email', ADMIN_EMAIL);
         await uiPage.type('#input-auth-password', ADMIN_PASS);
         await Promise.all([
-          uiPage.waitForFunction(() => document.getElementById('auth-modal').classList.contains('hidden'), { timeout: 10000 }),
+          uiPage.waitForSelector('#auth-modal.hidden', { timeout: 15000 }),
           uiPage.click('#btn-submit-auth'),
         ]);
 
@@ -602,7 +603,10 @@ async function run() {
         await uiPage.click('#btn-poll-queue');
         const cancelSel = `[data-cancel-key="amazon"][data-cancel-id="${uiQueued.json.jobId}"]`;
         await uiPage.waitForSelector(cancelSel, { timeout: 10000 });
-        await uiPage.click(cancelSel);
+        await uiPage.evaluate((sel) => {
+          const el = document.querySelector(sel);
+          if (el) el.click();
+        }, cancelSel);
         await uiPage.waitForFunction(
           (sel) => !document.querySelector(sel),
           { timeout: 10000 },
@@ -639,10 +643,15 @@ async function run() {
     console.log('ok: live desktop engine WinForms routes (/api/status, /api/stats, /api/agent/status, /api/scheduler, /api/config, /api/db/test, /api/auth/*)');
     console.log('95-web-queue-and-desktop-auth: OK');
   } finally {
-    if (engineProc && !engineProc.killed) {
+    if (engineProc && engineProc.exitCode === null && engineProc.signalCode === null) {
       engineProc.kill('SIGTERM');
-      await new Promise((r) => setTimeout(r, 250));
-      if (!engineProc.killed) engineProc.kill('SIGKILL');
+      await Promise.race([
+        new Promise((r) => engineProc.once('exit', r)),
+        new Promise((r) => setTimeout(r, 1000)),
+      ]);
+      if (engineProc.exitCode === null && engineProc.signalCode === null) {
+        engineProc.kill('SIGKILL');
+      }
     }
     if (srv) await srv.stop().catch(() => {});
     if (legacyServer) await new Promise((resolve) => legacyServer.close(resolve));

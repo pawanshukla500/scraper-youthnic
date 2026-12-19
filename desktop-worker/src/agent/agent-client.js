@@ -180,9 +180,10 @@ class AgentClient extends EventEmitter {
     return this.serverUrl;
   }
 
-  async _request(method, pathname, body) {
+  async _request(method, pathname, body, options = {}) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+    const timeoutMs = Number(options?.timeoutMs) > 0 ? Number(options.timeoutMs) : REQUEST_TIMEOUT_MS;
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
       const res = await this.fetchImpl(`${this.serverUrl}${pathname}`, {
         method,
@@ -240,7 +241,9 @@ class AgentClient extends EventEmitter {
         appVersion: this.appVersion,
       });
       this._saveSession({ token: json.token, user: json.user, expiresAt: json.expiresAt });
-      await this.fetchGrant().catch(() => {});
+      await this.fetchGrant().catch((err) => {
+        this._emitLog('warn', `Initial server settings fetch failed (${err && err.message ? err.message : err}); will retry on heartbeat.`);
+      });
       this._setState('connected');
       this._heartbeatFailures = 0;
       this._scheduleHeartbeat();

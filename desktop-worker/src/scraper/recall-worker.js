@@ -4,6 +4,7 @@ const EventEmitter = require('events');
 const path = require('path');
 const fs = require('fs');
 const db = require('../db/db-client');
+const { formatErrorMessage } = require('../utils/format-error');
 const stagingManager = require('../staging/staging-manager');
 
 // Find root src
@@ -193,12 +194,13 @@ class RecallWorker extends EventEmitter {
 
       return result;
     } catch (err) {
-      this.log('error', `FBF Recall scrape failed: ${err.message}`);
+      const errMsg = formatErrorMessage(err);
+      this.log('error', `FBF Recall scrape failed: ${errMsg}`);
       if (this.currentJobId) {
         try {
           await db.query(
             `UPDATE recall_scrape_jobs SET status = 'failed', error_message = $1, finished_at = now() WHERE id = $2`,
-            [err.message, this.currentJobId]
+            [errMsg, this.currentJobId]
           );
         } catch (_) {}
       }

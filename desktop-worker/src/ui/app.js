@@ -428,6 +428,12 @@ function setupEventSource() {
   evtSource.addEventListener('reviews_complete', () => setReviewsUiState(false));
   evtSource.addEventListener('reviews_error', () => setReviewsUiState(false));
 
+  evtSource.addEventListener('db_transport', () => {
+    refreshStatus();
+    refreshStats();
+    refreshQueue();
+  });
+
   evtSource.addEventListener('update_progress', (e) => {
     const p = JSON.parse(e.data);
     updateCheckStatus.innerText = `Downloading update automatically: ${p.percent}% (${(p.downloaded / (1024 * 1024)).toFixed(1)} MB / ${(p.totalBytes / (1024 * 1024)).toFixed(1)} MB)...`;
@@ -657,13 +663,18 @@ async function refreshStatus() {
 
     // Database connection badge (offline tooltip carries the reason and the fix hint)
     if (data.db?.ok) {
+      const isRelay = data.db.mode === 'https-relay' || data.db.transport === 'https-relay';
+      const latText = data.db.latencyMs != null ? `${data.db.latencyMs}ms` : 'OK';
       dbBadge.className = 'status-pill status-connected';
-      dbBadge.innerHTML = `<span class="dot"></span><span class="text">DB Connected (${data.db.latencyMs}ms)</span>`;
-      dbBadge.title = `Database: ${data.db.database}`;
-      sysDbLatency.innerText = `${data.db.latencyMs} ms`;
+      dbBadge.innerHTML = `<span class="dot"></span><span class="text">DB Connected (${latText}${isRelay ? ' · Relay' : ''})</span>`;
+      dbBadge.title = isRelay
+        ? `Connected via Admin HTTPS DB Relay · Database: ${data.db.database || '--'}`
+        : `Database: ${data.db.database || '--'} (${data.db.target || 'direct'})`;
+      sysDbLatency.innerText = isRelay ? `${latText} (HTTPS Relay)` : `${data.db.latencyMs} ms`;
+      sysDbLatency.title = dbBadge.title;
       appState.dbConnected = true;
     } else {
-      const reason = [data.db?.error, data.db?.hint].filter(Boolean).join(' ');
+      const reason = [data.db?.target ? `[${data.db.target}]` : '', data.db?.error, data.db?.hint].filter(Boolean).join(' ');
       dbBadge.className = 'status-pill status-error';
       dbBadge.innerHTML = `<span class="dot"></span><span class="text">DB Offline</span>`;
       dbBadge.title = reason || 'Database unavailable';
@@ -841,6 +852,7 @@ btnStopActiveListings?.addEventListener('click', async () => {
 // Server Queue Monitor, Config Load & Save
 let latestQueueJobs = [];
 let activeOtpTarget = null;
+let lastRenderedQueueHtml = null;
 
 function formatRelativeTime(iso) {
   if (!iso) return '--';
@@ -886,11 +898,15 @@ function renderQueueTable(jobs, summary) {
   });
 
   if (!filtered.length) {
-    queueTableBody.innerHTML = `<tr><td colspan="7" class="queue-empty">No ${filter === 'all' ? '' : `${escapeHtml(filter)} `}jobs in shared queue.</td></tr>`;
+    const emptyHtml = `<tr><td colspan="7" class="queue-empty">No ${filter === 'all' ? '' : `${escapeHtml(filter)} `}jobs in shared queue.</td></tr>`;
+    if (emptyHtml !== lastRenderedQueueHtml) {
+      lastRenderedQueueHtml = emptyHtml;
+      queueTableBody.innerHTML = emptyHtml;
+    }
     return;
   }
 
-  queueTableBody.innerHTML = filtered.map((j) => {
+  const nextHtml = filtered.map((j) => {
     const isActive = ['queued', 'pending', 'running', 'awaiting_otp'].includes(j.status);
     const pct = j.total > 0 ? Math.min(100, Math.round((j.processed / j.total) * 100)) : 0;
     const progressText = j.total > 0 ? `${j.processed}/${j.total} (${pct}%)` : (j.processed > 0 ? `${j.processed}` : '--');
@@ -916,6 +932,10 @@ function renderQueueTable(jobs, summary) {
       </tr>
     `;
   }).join('');
+  if (nextHtml !== lastRenderedQueueHtml) {
+    lastRenderedQueueHtml = nextHtml;
+    queueTableBody.innerHTML = nextHtml;
+  }
 }
 
 async function refreshQueue() {

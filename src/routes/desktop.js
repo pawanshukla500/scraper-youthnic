@@ -14,6 +14,7 @@ const store = require('../utils/desktopStore');
 const desktopGrant = require('../utils/desktopGrant');
 const desktopSchedule = require('../utils/desktopSchedule');
 const deviceAuth = require('../utils/desktopDeviceAuth');
+const desktopDbRelay = require('../utils/desktopDbRelay');
 
 const { sendError, httpsGate, requireDevice } = deviceAuth;
 
@@ -177,6 +178,72 @@ router.put('/schedule', requireDevice, async (req, res) => {
     if (err.status === 400) return sendError(res, 400, 'bad_request', err.message);
     logger.warn({ err: err.message }, 'Desktop schedule write failed');
     return sendError(res, 503, 'server_error', 'Schedule unavailable');
+  }
+});
+
+// Authenticated Admin HTTPS DB Relay: allows signed-in admin desktops to access the server's
+// PostgreSQL databases cleanly even when port 5432 is firewalled or loopback-only.
+router.post('/db/ping', requireDevice, async (req, res) => {
+  try {
+    const target = req.body?.target || 'primary';
+    const result = await desktopDbRelay.pingTarget(target);
+    return res.json(result);
+  } catch (err) {
+    if (err.status && err.status < 500) return sendError(res, err.status, err.code || 'bad_request', err.message);
+    logger.warn({ err: err.message }, 'Desktop DB relay ping failed');
+    return sendError(res, 503, 'db_unavailable', err.message || 'Database ping failed');
+  }
+});
+
+router.post('/db/query', requireDevice, async (req, res) => {
+  try {
+    const result = await desktopDbRelay.executeQuery({
+      target: req.body?.target || 'primary',
+      text: req.body?.text,
+      params: req.body?.params,
+      steps: req.body?.steps,
+    });
+    return res.json(result);
+  } catch (err) {
+    if (err.status && err.status < 500) return sendError(res, err.status, err.code || 'bad_request', err.message, { pgCode: err.code || null });
+    logger.warn({ err: err.message }, 'Desktop DB relay query failed');
+    return sendError(res, 503, 'db_query_failed', err.message || 'Database query failed', { pgCode: err.code || null });
+  }
+});
+
+router.post('/db/tx', requireDevice, async (req, res) => {
+  const action = String(req.body?.action || '').trim().toLowerCase();
+  try {
+    if (action === 'begin') {
+      const result = await desktopDbRelay.beginTx({
+        deviceId: req.device.deviceId,
+        target: req.body?.target || 'primary',
+        transactional: req.body?.transactional !== false,
+      });
+      return res.json(result);
+    }
+    if (action === 'query') {
+      const result = await desktopDbRelay.queryTx({
+        deviceId: req.device.deviceId,
+        txId: req.body?.txId,
+        text: req.body?.text,
+        params: req.body?.params,
+      });
+      return res.json(result);
+    }
+    if (action === 'commit' || action === 'rollback' || action === 'release') {
+      const result = await desktopDbRelay.endTx({
+        deviceId: req.device.deviceId,
+        txId: req.body?.txId,
+        action,
+      });
+      return res.json(result);
+    }
+    return sendError(res, 400, 'bad_request', "tx action must be 'begin', 'query', 'commit', 'rollback', or 'release'");
+  } catch (err) {
+    if (err.status && err.status < 500) return sendError(res, err.status, err.code || 'bad_request', err.message, { pgCode: err.code || null });
+    logger.warn({ err: err.message, action }, 'Desktop DB relay tx failed');
+    return sendError(res, 503, 'db_tx_failed', err.message || 'Database transaction failed', { pgCode: err.code || null });
   }
 });
 

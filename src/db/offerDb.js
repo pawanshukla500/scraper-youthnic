@@ -42,11 +42,20 @@ pool.on('error', (err) => {
   logger.error({ err }, 'Unexpected offer DB pool error');
 });
 
+function getRelay() {
+  const r = global.__fdwDbRelay;
+  return r && typeof r.isActive === 'function' && r.isActive('offer') ? r : null;
+}
+
 async function query(text, params) {
+  const relay = getRelay();
+  if (relay) return relay.query('offer', text, params);
   return pool.query(text, params);
 }
 
 async function withClient(fn) {
+  const relay = getRelay();
+  if (relay) return relay.withClient('offer', fn);
   const client = await pool.connect();
   try {
     return await fn(client);
@@ -56,6 +65,8 @@ async function withClient(fn) {
 }
 
 async function withTransaction(fn) {
+  const relay = getRelay();
+  if (relay) return relay.withTransaction('offer', fn);
   return withClient(async (client) => {
     await client.query('BEGIN');
     try {
@@ -70,6 +81,15 @@ async function withTransaction(fn) {
 }
 
 async function ping() {
+  const relay = getRelay();
+  if (relay) {
+    try {
+      const r = await relay.ping('offer');
+      return Boolean(r && r.ok);
+    } catch {
+      return false;
+    }
+  }
   try {
     await pool.query('SELECT 1');
     return true;
@@ -387,10 +407,10 @@ let schemaReady = false;
 
 async function ensureSchema() {
   if (schemaReady) return;
-  await pool.query(SCHEMA_SQL);
+  await query(SCHEMA_SQL);
   // Widen status check if an older CHECK exists — recreate safely
   try {
-    await pool.query(`
+    await query(`
       DO $$
       BEGIN
         ALTER TABLE scrape_jobs DROP CONSTRAINT IF EXISTS scrape_jobs_status_check;
@@ -401,7 +421,7 @@ async function ensureSchema() {
     /* ignore */
   }
   try {
-    await pool.query(`
+    await query(`
       ALTER TABLE recall_scrape_jobs DROP CONSTRAINT IF EXISTS recall_scrape_jobs_status_check;
       ALTER TABLE recall_scrape_jobs ADD CONSTRAINT recall_scrape_jobs_status_check
         CHECK (status IN ('queued','running','awaiting_otp','success','partial','failed','cancelled'));
@@ -417,7 +437,7 @@ async function ensureSchema() {
     logger.warn({ err: err.message }, 'Recall schema migrate skipped');
   }
   try {
-    await pool.query(`
+    await query(`
       ALTER TABLE IF EXISTS scrape_jobs
         ADD COLUMN IF NOT EXISTS options JSONB NOT NULL DEFAULT '{}'::jsonb,
         ADD COLUMN IF NOT EXISTS claimed_by_device TEXT,
