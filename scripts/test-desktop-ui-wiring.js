@@ -13,10 +13,22 @@ const path = require('path');
 
 const uiDir = path.join(__dirname, '..', 'desktop-worker', 'src', 'ui');
 const html = fs.readFileSync(path.join(uiDir, 'index.html'), 'utf8');
-const js = fs.readFileSync(path.join(uiDir, 'app.js'), 'utf8');
+// Every script the page loads (app.js plus the feature modules) is held to the same contract.
+const js = fs
+  .readdirSync(uiDir)
+  .filter((f) => f.endsWith('.js'))
+  .map((f) => fs.readFileSync(path.join(uiDir, f), 'utf8'))
+  .join('\n');
 const server = fs.readFileSync(path.join(__dirname, '..', 'desktop-worker', 'src', 'server.js'), 'utf8');
 
 function main() {
+  // 0. Every script the page references exists
+  const scripts = [...html.matchAll(/<script src="([^"]+)"/g)].map((m) => m[1]);
+  for (const f of scripts) assert.ok(fs.existsSync(path.join(uiDir, f)), `index.html loads a missing script: ${f}`);
+  for (const f of fs.readdirSync(uiDir).filter((n) => n.endsWith('.js'))) {
+    assert.ok(scripts.includes(f), `${f} is in the UI folder but index.html does not load it`);
+  }
+
   // 1. Element IDs
   const htmlIds = new Set([...html.matchAll(/ id="([^"]+)"/g)].map((m) => m[1]));
   const jsIds = [...js.matchAll(/getElementById\('([^']+)'\)/g)].map((m) => m[1]);
@@ -30,7 +42,11 @@ function main() {
       m[1].replace(/:[^/]+/g, '*')
     )
   );
-  const fetches = [...js.matchAll(/fetch\('(\/api\/[^'?]+)'/g)].map((m) => m[1]);
+  const fetches = [
+    ...[...js.matchAll(/(?:fetch|getJson)\('(\/api\/[^'?]+)'/g)].map((m) => m[1]),
+    // template-literal paths: ${...} segments stand for route parameters
+    ...[...js.matchAll(/(?:fetch|getJson)\(`(\/api\/[^`?]+)`/g)].map((m) => m[1].replace(/\$\{[^}]+\}/g, 'x')),
+  ];
   assert.ok(fetches.length > 10, `expected many fetch calls, found ${fetches.length}`);
   const unmatched = [...new Set(fetches)].filter((p) => {
     if (routes.has(p)) return false;

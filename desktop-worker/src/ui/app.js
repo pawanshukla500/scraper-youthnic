@@ -104,11 +104,6 @@ const btnClearLogs = document.getElementById('btn-clear-logs');
 const btnDownloadLogs = document.getElementById('btn-download-logs');
 
 // Session Elements
-const sellerSessionEmail = document.getElementById('seller-session-email');
-const sellerSessionBadge = document.getElementById('seller-session-badge');
-const sellerSessionTime = document.getElementById('seller-session-time');
-const btnOpenLoginWindow = document.getElementById('btn-open-login-window');
-const btnAutoSellerLogin = document.getElementById('btn-auto-seller-login');
 
 // Scheduler Elements
 const schedMasterEnable = document.getElementById('sched-master-enable');
@@ -129,6 +124,7 @@ function renderSchedulerTasks(scheduler) {
   if (schedTimezoneLabel && scheduler.timezoneLabel) {
     schedTimezoneLabel.innerText = `Timezone: ${scheduler.timezoneLabel}`;
   }
+  window.FdwAgentUi?.renderSchedulerBanner(scheduler);
   for (const name of SCHED_TASKS) {
     const t = scheduler.tasks[name];
     if (!t) continue;
@@ -138,6 +134,7 @@ function renderSchedulerTasks(scheduler) {
     const lastEl = document.getElementById(`sched-last-${name}`);
     if (enableEl) enableEl.checked = Boolean(t.enabled);
     if (timeEl && t.time) timeEl.value = t.time;
+    window.FdwAgentUi?.fillCron(name, t);
     if (nextEl) nextEl.innerText = `Next: ${t.nextIn || '--'}${t.nextRun ? ` (${t.nextRun})` : ''}`;
     if (lastEl) {
       const dur = t.lastDurationMs != null ? `, ${(t.lastDurationMs / 1000).toFixed(0)}s` : '';
@@ -205,12 +202,15 @@ function setUserLoggedIn(user) {
   navUserName.innerText = user.name || user.email;
   navUserRole.innerText = user.role || 'member';
   authErrorAlert.classList.add('hidden');
+  window.FdwAgentUi?.setSignedIn(true);
 }
 
 function setUserLoggedOut() {
   appState.user = null;
   authModal.classList.remove('hidden');
   userProfilePill.classList.add('hidden');
+  window.FdwAgentUi?.setSignedIn(false);
+  window.FdwAgentUi?.prepareAuthOverlay();
 }
 
 authForm.addEventListener('submit', async (e) => {
@@ -219,7 +219,7 @@ authForm.addEventListener('submit', async (e) => {
   const password = inputAuthPassword.value;
 
   btnSubmitAuth.disabled = true;
-  btnSubmitAuth.innerText = 'Authenticating...';
+  btnSubmitAuth.innerText = 'Signing in...';
   authErrorAlert.classList.add('hidden');
 
   try {
@@ -228,27 +228,33 @@ authForm.addEventListener('submit', async (e) => {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ email, password })
     });
-    const data = await res.json();
+    const data = await res.json().catch(() => ({}));
     if (data.success && data.user) {
       setUserLoggedIn(data.user);
       inputAuthPassword.value = '';
       refreshStatus();
       refreshStats();
+    } else if (window.FdwAgentUi) {
+      window.FdwAgentUi.showAuthError(data, res.status);
     } else {
       authErrorAlert.classList.remove('hidden');
       authErrorText.innerText = data.error || 'Invalid email or password.';
     }
   } catch (err) {
-    authErrorAlert.classList.remove('hidden');
-    authErrorText.innerText = `Sign in error: ${err.message}`;
+    if (window.FdwAgentUi) {
+      window.FdwAgentUi.showAuthError({ code: 'unreachable' }, 0);
+    } else {
+      authErrorAlert.classList.remove('hidden');
+      authErrorText.innerText = `Sign in error: ${err.message}`;
+    }
   } finally {
     btnSubmitAuth.disabled = false;
-    btnSubmitAuth.innerText = '🔐 Sign In & Save Token';
+    btnSubmitAuth.innerText = 'Sign in';
   }
 });
 
 btnSignOut.addEventListener('click', async () => {
-  if (confirm('Sign out of Desktop Worker? You will need your dashboard credentials to log back in.')) {
+  if (confirm('Sign out of Desktop Worker? Scheduled work on this PC will stop until you sign in again.')) {
     await fetch('/api/auth/logout', { method: 'POST' });
     setUserLoggedOut();
   }
@@ -315,6 +321,7 @@ function escapeHtml(str) {
 // 4. Connect to SSE Stream
 function setupEventSource() {
   const evtSource = new EventSource('/api/events');
+  window.FdwAgentUi?.bind(evtSource);
 
   evtSource.addEventListener('initial_state', (e) => {
     const data = JSON.parse(e.data);
@@ -410,6 +417,8 @@ function setupEventSource() {
   });
 
   evtSource.onerror = () => {
+    // Close first: otherwise the browser's own reconnect and ours would stack duplicate streams.
+    evtSource.close();
     console.warn('SSE connection lost, reconnecting in 3s...');
     setTimeout(setupEventSource, 3000);
   };
@@ -625,18 +634,6 @@ async function refreshStatus() {
     if (data.system) {
       sysAppRam.innerText = `${data.system.procMemMb} MB`;
       sysFreeRam.innerText = `${data.system.memFreeMb} MB`;
-    }
-
-    // Seller Login
-    if (data.sellerLogin?.isLoggedIn) {
-      sellerSessionBadge.className = 'badge badge-success';
-      sellerSessionBadge.innerText = 'Session Active';
-      sellerSessionEmail.innerText = data.sellerLogin.email || 'manual-seller@vbexports.co.in';
-      sellerSessionTime.innerText = `Last Login: ${new Date(data.sellerLogin.lastLogin).toLocaleString()}`;
-    } else {
-      sellerSessionBadge.className = 'badge badge-error';
-      sellerSessionBadge.innerText = 'Login Required';
-      sellerSessionTime.innerText = 'No active Flipkart session found.';
     }
 
     // Scheduler Countdown
@@ -868,45 +865,20 @@ btnStopRecall?.addEventListener('click', async () => {
   refreshStatus();
 });
 
-// Automated Human Seller Login Button
-btnAutoSellerLogin?.addEventListener('click', async () => {
-  btnAutoSellerLogin.disabled = true;
-  btnAutoSellerLogin.innerText = '🤖 Logging in...';
-  try {
-    const res = await fetch('/api/login/auto', { method: 'POST' });
-    const data = await res.json();
-    if (!data.success && res.status === 401) checkAuth();
-  } catch (err) {
-    alert(`Auto-login request failed: ${err.message}`);
-  } finally {
-    setTimeout(() => {
-      btnAutoSellerLogin.disabled = false;
-      btnAutoSellerLogin.innerText = '🤖 Run Human-Like Auto Login';
-    }, 5000);
-  }
-});
-
-btnOpenLoginWindow.addEventListener('click', async () => {
-  btnOpenLoginWindow.disabled = true;
-  btnOpenLoginWindow.innerText = 'Launching Chrome...';
-  try {
-    const res = await fetch('/api/login/open', { method: 'POST' });
-    if (res.status === 401) checkAuth();
-  } finally {
-    setTimeout(() => {
-      btnOpenLoginWindow.disabled = false;
-      btnOpenLoginWindow.innerText = '🖥️ Open Flipkart Seller Hub in Chrome';
-    }, 4000);
-  }
-});
-
 btnSaveScheduler.addEventListener('click', async () => {
   const tasks = {};
   for (const name of SCHED_TASKS) {
     const enableEl = document.getElementById(`sched-enable-${name}`);
     const timeEl = document.getElementById(`sched-time-${name}`);
+    const cronEl = document.getElementById(`sched-cron-${name}`);
     if (!enableEl || !timeEl) continue;
-    tasks[name] = { enabled: enableEl.checked, time: timeEl.value || undefined };
+    const cron = cronEl ? cronEl.value.trim() : '';
+    if (cron && window.FdwAgentUi && !window.FdwAgentUi.cronLooksValid(cron)) {
+      alert(`The cron expression for ${name} is not valid. Use 5 fields: minute hour day-of-month month weekday (for example 0 9,15 * * *).`);
+      cronEl.focus();
+      return;
+    }
+    tasks[name] = { enabled: enableEl.checked, time: timeEl.value || undefined, cron: cron || null };
   }
   const payload = {
     enabled: schedMasterEnable.checked,
@@ -914,17 +886,23 @@ btnSaveScheduler.addEventListener('click', async () => {
     priceTime: schedPriceTime.value,
     tasks
   };
-  const res = await fetch('/api/scheduler', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload)
-  });
-  const data = await res.json();
-  if (data.success) {
-    alert('Scheduler settings saved successfully!');
-    refreshStatus();
-  } else if (res.status === 401) {
-    checkAuth();
+  try {
+    const res = await fetch('/api/scheduler', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const data = await res.json().catch(() => ({}));
+    if (data.success) {
+      alert('Scheduler settings saved successfully!');
+      refreshStatus();
+    } else if (res.status === 401) {
+      checkAuth();
+    } else {
+      alert(`Could not save the schedule: ${data.error || 'unknown error'}`);
+    }
+  } catch (err) {
+    alert(`Could not save the schedule: ${err.message}`);
   }
 });
 

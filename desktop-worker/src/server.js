@@ -764,6 +764,19 @@ app.get('/api/scheduler', (req, res) => {
 
 app.post('/api/scheduler', requireAuth, (req, res) => {
   const { enabled, offerTime, priceTime, intervalHours, autoResume, timezone, tasks } = req.body || {};
+  if (tasks && typeof tasks === 'object') {
+    for (const [name, t] of Object.entries(tasks)) {
+      const expr = t && typeof t === 'object' ? t.cron : null;
+      if (typeof expr === 'string' && expr.trim() && !require('./scheduler/cron-expr').isValidCron(expr)) {
+        return res.status(400).json({ error: `Invalid cron expression for ${name}: "${expr.trim().slice(0, 60)}". Use 5 fields: minute hour day-of-month month weekday.` });
+      }
+    }
+  }
+  if (typeof timezone === 'string' && timezone) {
+    try { new Intl.DateTimeFormat('en-US', { timeZone: timezone }); } catch (_) {
+      return res.status(400).json({ error: `Unknown timezone: ${timezone.slice(0, 60)}` });
+    }
+  }
   cronManager.updateConfig({ enabled, offerTime, priceTime, intervalHours, autoResume, timezone, tasks });
   res.json({ success: true, scheduler: cronManager.getStatus() });
 });
