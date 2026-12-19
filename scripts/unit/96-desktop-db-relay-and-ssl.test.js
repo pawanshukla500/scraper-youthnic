@@ -18,6 +18,7 @@
 const assert = require('assert');
 const { spawn, spawnSync } = require('child_process');
 const fs = require('fs');
+const net = require('net');
 const os = require('os');
 const path = require('path');
 
@@ -105,7 +106,11 @@ async function main() {
       databaseUrlPinned: false,
     });
     assert.strictEqual(summary.restartRequired, true, 'receiving AMAZON_DATABASE_URL after null boot triggers restart');
-    console.log('ok: boot-grant restores grant.env and applyGrant flags DB env changes');
+
+    const { buildApplyPowerShellScript } = require(path.join(ROOT, 'desktop-worker', 'src', 'updater', 'github-updater'))._internals;
+    const psScript = buildApplyPowerShellScript({ rootAppDir: 'C:\\Users\\demo\\AppData\\Local\\Programs\\Flipkart Scraper Worker', zipPath: 'C:\\tmp\\u.zip' });
+    assert.ok(psScript.includes('*\\engine\\src\\server.js*'), 'updater stop script must match installed engine paths');
+    console.log('ok: boot-grant restores grant.env, applyGrant flags DB env changes, and updater stops installed engine path');
   } finally {
     fs.rmSync(tmpBoot, { recursive: true, force: true });
   }
@@ -225,6 +230,57 @@ async function main() {
     dbClient.resetTransportState();
     agent.stop();
     console.log('ok: Admin HTTPS DB Relay executes queries, commits/rollbacks tx, offerDb/priceDb, and claims jobs');
+
+    // 3b. Verify fast 2s relay failover + in-flight deduplication under a stalling TCP port 5432
+    //     plus synchronous session hydration via AgentClient.loadCachedSessionSync().
+    const stalledSockets = [];
+    const stalledServer = net.createServer((sock) => {
+      stalledSockets.push(sock);
+      // Intentionally accept TCP and never send PostgreSQL startup response (reproduces timeout hang)
+    });
+    await new Promise((resolve) => stalledServer.listen(0, '127.0.0.1', resolve));
+    const stalledPort = stalledServer.address().port;
+    try {
+      const stalledAgent = new AgentClient({
+        baseUrl: web.baseUrl,
+        allowInsecureServer: true,
+        dataDir: path.join(tmpWork, 'stalled-agent'),
+      });
+      const rLogin = await stalledAgent.login(adminEmail, adminPass);
+      assert.strictEqual(rLogin.ok, true);
+      stalledAgent.stop();
+
+      const hydratedAgent = new AgentClient({
+        baseUrl: web.baseUrl,
+        allowInsecureServer: true,
+        dataDir: path.join(tmpWork, 'stalled-agent'),
+      });
+      assert.strictEqual(hydratedAgent.token, null);
+      assert.strictEqual(hydratedAgent.loadCachedSessionSync(), true, 'sync cache hydration restores device token immediately');
+      assert.ok(hydratedAgent.token && hydratedAgent.grant, 'token and cached grant available before network I/O');
+
+      dbClient.setRelay(hydratedAgent);
+      dbClient.updateDatabaseUrl(`postgresql://nobody:none@127.0.0.1:${stalledPort}/stalled`);
+
+      const t0 = Date.now();
+      const [h1, h2, h3] = await Promise.all([
+        dbClient.testConnection(),
+        dbClient.testConnection(),
+        dbClient.testConnection(),
+      ]);
+      const elapsedMs = Date.now() - t0;
+      assert.ok(elapsedMs < 5000, `stalled TCP 5432 must fail over via fast relay in <5s (took ${elapsedMs}ms)`);
+      assert.strictEqual(h1.ok, true);
+      assert.strictEqual(h1.mode, 'https-relay');
+      assert.strictEqual(h2.ok, true);
+      assert.strictEqual(h3.ok, true);
+      await hydratedAgent.logout();
+      dbClient.resetTransportState();
+      console.log(`ok: concurrent testConnection under stalled TCP fails over to HTTPS Relay in ${elapsedMs}ms`);
+    } finally {
+      for (const s of stalledSockets) { try { s.destroy(); } catch (_) {} }
+      await new Promise((resolve) => stalledServer.close(resolve));
+    }
 
     // 4. Live engine process with server database loopback-only (server denies raw DB URL to remote caller):
     //    set desktop_database_url='' and simulate X-Forwarded-For non-loopback so grant.database.url is null,

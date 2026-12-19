@@ -9,13 +9,16 @@
  */
 
 const DEFAULT_RELAY_TIMEOUT_MS = 45_000;
+const UNSUPPORTED_BACKOFF_MS = 30_000;
 
 let activeAgentClient = null;
-let serverSupported = null; // null = unknown, true = supported, false = HTTP 404 (server not updated)
+let serverSupported = null; // null = unknown, true = supported, false = recent 404
+let relayUnsupportedUntil = 0;
 
 function configure(agentClient) {
   activeAgentClient = agentClient || null;
   serverSupported = null;
+  relayUnsupportedUntil = 0;
 }
 
 function getAgentClient() {
@@ -25,59 +28,54 @@ function getAgentClient() {
 function canUse() {
   if (process.env.DESKTOP_DISABLE_DB_RELAY === '1') return false;
   if (!activeAgentClient || !activeAgentClient.token) return false;
-  if (serverSupported === false) return false;
+  if (serverSupported === false && Date.now() < relayUnsupportedUntil) return false;
   return true;
 }
 
 function resetSupportCache() {
   serverSupported = null;
+  relayUnsupportedUntil = 0;
 }
 
 function isSupported() {
-  return serverSupported !== false;
+  return !(serverSupported === false && Date.now() < relayUnsupportedUntil);
 }
 
 function markRelayResponseError(err) {
   if (!err) return;
   if (err.status === 404) {
     serverSupported = false;
+    relayUnsupportedUntil = Date.now() + UNSUPPORTED_BACKOFF_MS;
+  }
+  if (err && err.body && err.body.pgCode) {
+    err.pgCode = err.body.pgCode;
+    if (err.code === 'db_query_failed' || err.code === 'db_tx_failed') {
+      err.code = err.body.pgCode;
+    }
   }
 }
 
-async function relayPost(pathname, body, { timeoutMs = DEFAULT_RELAY_TIMEOUT_MS } = {}) {
+async function relayPost(pathname, body, { timeoutMs = DEFAULT_RELAY_TIMEOUT_MS, retryOnWaking = false } = {}) {
   if (!activeAgentClient || !activeAgentClient.token) {
     const err = new Error('Not signed in to the desktop agent server');
     err.code = 'NOT_SIGNED_IN';
     throw err;
   }
   try {
-    const res = await activeAgentClient._request('POST', pathname, body, { timeoutMs });
+    const res = await activeAgentClient._request('POST', pathname, body, { timeoutMs, retryOnWaking });
     if (pathname === '/api/desktop/db/ping' && res && res.ok) {
       serverSupported = true;
+      relayUnsupportedUntil = 0;
     }
     return res;
   } catch (err) {
     markRelayResponseError(err);
-    if (err && err.body && err.body.pgCode) {
-      err.pgCode = err.body.pgCode;
-      if (err.code === 'db_query_failed' || err.code === 'db_tx_failed') {
-        err.code = err.body.pgCode;
-      }
-    }
     throw err;
   }
 }
 
 async function ping(target = 'primary') {
-  try {
-    return await relayPost('/api/desktop/db/ping', { target }, { timeoutMs: 20_000 });
-  } catch (err) {
-    if (err && (err.code === 'server_waking' || err.status === 502 || err.status === 503)) {
-      await new Promise((r) => setTimeout(r, 1500));
-      return relayPost('/api/desktop/db/ping', { target }, { timeoutMs: 20_000 });
-    }
-    throw err;
-  }
+  return relayPost('/api/desktop/db/ping', { target }, { timeoutMs: 20_000, retryOnWaking: true });
 }
 
 async function query(target = 'primary', text, params) {

@@ -270,8 +270,10 @@ function Stop-AppProcesses {
   while ((Get-Date) -lt $deadline) {
     $procs = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {
       $_.Name -eq 'Flipkart-Scraper-Worker.exe' -or
-      ($_.Name -eq 'node.exe' -and $_.CommandLine -like '*Flipkart-Scraper-Worker-Tool\\engine\\src\\server.js*') -or
-      ($_.Name -eq 'node.exe' -and $_.CommandLine -like '*desktop-worker\\src\\server.js*')
+      ($_.Name -eq 'node.exe' -and (
+        $_.CommandLine -like '*\\engine\\src\\server.js*' -or
+        $_.CommandLine -like '*\\desktop-worker\\src\\server.js*'
+      ))
     }
     if (-not $procs) { break }
     $procs | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }

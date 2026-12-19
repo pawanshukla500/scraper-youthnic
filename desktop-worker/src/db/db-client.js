@@ -5,16 +5,19 @@ const fs = require('fs');
 const path = require('path');
 const httpsRelay = require('./https-relay');
 const { formatErrorMessage, primaryErrorCode } = require('../utils/format-error');
+const { isPlaceholderDatabaseUrl } = require('../agent/boot-grant');
 
 const DEFAULT_DATABASE_URL = 'postgresql://postgres:postgres@localhost:5432/flipkart';
 const MANAGED_SSL_HOSTS = /(neon\.tech|render\.com|prisma\.io|supabase\.co|supabase\.com|aivencloud\.com|cockroachlabs\.cloud|amazonaws\.com|ondigitalocean\.com|railway\.app|rlwy\.net)/i;
-const DIRECT_COOLDOWN_MS = 60_000;
+const DIRECT_COOLDOWN_MS = 300_000;
+const RELAY_FAST_THRESHOLD_MS = 2_000;
 
 const sslOverrideByUrl = new Map();
 let activeTransport = 'direct'; // 'direct' | 'relay'
 let directUnavailableUntil = 0;
 let lastDirectError = null;
 let transportHook = null;
+let inFlightImplicitTest = null;
 
 function isLoopbackUrl(url) {
   try {
@@ -119,6 +122,8 @@ function setTransportMode(mode, details = {}) {
         clearTimeout(listenerReconnectTimeout);
         listenerReconnectTimeout = null;
       }
+    } else if (mode === 'direct' && activeListenerHooks && !listenerClient) {
+      startQueueListener(activeListenerHooks.onNotification, activeListenerHooks.onLog);
     }
     if (transportHook && typeof transportHook.onTransportSwitch === 'function') {
       transportHook.onTransportSwitch({ mode, ...details });
@@ -138,7 +143,7 @@ function initPool(connStr) {
     connectionString: url,
     max: 8,
     idleTimeoutMillis: 20000,
-    connectionTimeoutMillis: 15000,
+    connectionTimeoutMillis: 8000,
     ssl: pgSslOption(useSsl),
   });
 
@@ -292,7 +297,7 @@ function connectionHint(err, url) {
   }
 }
 
-async function runSingleConnectionTest(url, useSsl, timeoutMs = 15000) {
+async function runSingleConnectionTest(url, useSsl, timeoutMs = 8000) {
   const tempPool = new Pool({
     connectionString: url,
     connectionTimeoutMillis: timeoutMs,
@@ -319,9 +324,9 @@ async function runSingleConnectionTest(url, useSsl, timeoutMs = 15000) {
   }
 }
 
-async function testDirectConnection(url) {
+async function testDirectConnection(url, { timeoutMs = 8000 } = {}) {
   const initialSsl = resolveSslFlag(url);
-  const res = await runSingleConnectionTest(url, initialSsl, 15000);
+  const res = await runSingleConnectionTest(url, initialSsl, timeoutMs);
   if (res.ok) return { ...res, mode: 'direct', transport: 'direct' };
 
   const canRetrySsl =
@@ -332,7 +337,7 @@ async function testDirectConnection(url) {
 
   if (canRetrySsl) {
     const altSsl = !initialSsl;
-    const altRes = await runSingleConnectionTest(url, altSsl, 12000);
+    const altRes = await runSingleConnectionTest(url, altSsl, timeoutMs);
     if (altRes.ok) {
       sslOverrideByUrl.set(url, altSsl);
       if (url === currentConfig.databaseUrl) {
@@ -347,11 +352,7 @@ async function testDirectConnection(url) {
   return { ...res, mode: 'direct', transport: 'direct' };
 }
 
-async function testConnection(customUrl) {
-  if (customUrl) {
-    return testDirectConnection(customUrl);
-  }
-
+async function runImplicitTestConnection() {
   if (activeTransport === 'relay' && Date.now() < directUnavailableUntil && httpsRelay.canUse()) {
     try {
       const ping = await httpsRelay.ping('primary');
@@ -373,12 +374,47 @@ async function testConnection(customUrl) {
     }
   }
 
-  const directRes = await testDirectConnection(currentConfig.databaseUrl);
-  if (directRes.ok) {
-    directUnavailableUntil = 0;
-    lastDirectError = null;
-    setTransportMode('direct', { database: directRes.database });
-    return directRes;
+  const relayReady = httpsRelay.canUse();
+  const isDefaultPlaceholder = isPlaceholderDatabaseUrl(currentConfig.databaseUrl);
+  const directTimeoutMs = relayReady ? (isDefaultPlaceholder ? 2000 : 6000) : 12000;
+  const directPromise = testDirectConnection(currentConfig.databaseUrl, { timeoutMs: directTimeoutMs });
+
+  // When direct probe finishes later in the background, update transport/cooldown state cleanly.
+  directPromise.then((res) => {
+    if (res && res.ok) {
+      directUnavailableUntil = 0;
+      lastDirectError = null;
+      setTransportMode('direct', { database: res.database });
+    } else if (res) {
+      lastDirectError = res.error;
+      if (relayReady) directUnavailableUntil = Date.now() + DIRECT_COOLDOWN_MS;
+    }
+  }).catch(() => {});
+
+  let directRes = null;
+  if (relayReady) {
+    let thresholdTimer = null;
+    const winner = await Promise.race([
+      directPromise.then((r) => ({ kind: 'direct', res: r })),
+      new Promise((resolve) => {
+        thresholdTimer = setTimeout(() => resolve({ kind: 'timeout' }), RELAY_FAST_THRESHOLD_MS);
+        if (typeof thresholdTimer.unref === 'function') thresholdTimer.unref();
+      }),
+    ]);
+    if (thresholdTimer) clearTimeout(thresholdTimer);
+    if (winner.kind === 'direct' && winner.res && winner.res.ok) {
+      return winner.res;
+    }
+    directRes = winner.kind === 'direct' ? winner.res : {
+      ok: false,
+      error: `Direct PostgreSQL did not respond within ${RELAY_FAST_THRESHOLD_MS}ms`,
+      target: sanitizeDbTarget(currentConfig.databaseUrl),
+      mode: 'direct',
+      transport: 'direct',
+    };
+  } else {
+    directRes = await directPromise;
+    if (directRes.ok) return directRes;
   }
 
   lastDirectError = directRes.error;
@@ -388,7 +424,7 @@ async function testConnection(customUrl) {
       if (relayRes && relayRes.ok) return relayRes;
     } catch (relayErr) {
       const rMsg = formatErrorMessage(relayErr);
-      if (httpsRelay.isSupported() === false) {
+      if (!httpsRelay.isSupported()) {
         directRes.hint = `${directRes.hint ? directRes.hint + ' ' : ''}Web server responded HTTP 404 on /api/desktop/db/ping — update the server deployment to enable HTTPS DB Relay.`;
       } else {
         directRes.relayError = rMsg;
@@ -396,6 +432,18 @@ async function testConnection(customUrl) {
     }
   }
   return directRes;
+}
+
+async function testConnection(customUrl) {
+  if (customUrl) {
+    return testDirectConnection(customUrl, { timeoutMs: 8000 });
+  }
+  if (!inFlightImplicitTest) {
+    inFlightImplicitTest = runImplicitTestConnection().finally(() => {
+      inFlightImplicitTest = null;
+    });
+  }
+  return inFlightImplicitTest;
 }
 
 const SCHEMA_SQL = `
@@ -699,7 +747,7 @@ const QUEUE_SPECS = [
 
 async function getQueueJobsSnapshot({ limitPerTable = 8, currentDeviceId = null } = {}) {
   const jobs = [];
-  for (const spec of QUEUE_SPECS) {
+  await Promise.all(QUEUE_SPECS.map(async (spec) => {
     try {
       const res = await query(spec.sql, [limitPerTable]);
       for (const r of res.rows) {
@@ -724,10 +772,10 @@ async function getQueueJobsSnapshot({ limitPerTable = 8, currentDeviceId = null 
         });
       }
     } catch (err) {
-      if (err && err.code === '42P01') continue;
+      if (err && err.code === '42P01') return;
       console.warn(`[QUEUE SNAPSHOT] Skipped ${spec.table}:`, formatErrorMessage(err));
     }
-  }
+  }));
   const rank = (s) => (s === 'awaiting_otp' ? 0 : s === 'running' ? 1 : (s === 'queued' || s === 'pending') ? 2 : 3);
   jobs.sort((a, b) => {
     const ra = rank(a.status);

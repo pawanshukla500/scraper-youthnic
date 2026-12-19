@@ -1899,7 +1899,7 @@ namespace FlipkartScraperDesktop
         private string HttpGet(string url)
         {
             HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
-            req.Timeout = 20000;
+            req.Timeout = 30000;
             if (!string.IsNullOrEmpty(_authToken))
             {
                 req.Headers["Authorization"] = "Bearer " + _authToken;
@@ -1933,7 +1933,7 @@ namespace FlipkartScraperDesktop
             HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
             req.Method = "POST";
             req.ContentType = "application/json";
-            req.Timeout = 25000;
+            req.Timeout = 35000;
             if (!string.IsNullOrEmpty(_authToken))
             {
                 req.Headers["Authorization"] = "Bearer " + _authToken;
@@ -2085,11 +2085,17 @@ namespace FlipkartScraperDesktop
                                 _authToken = token;
                                 _userEmail = signedEmail;
                                 _isSignedIn = true;
+                                _lastLoggedDbErr = "";
                                 _lblUser.Text = _userEmail;
                                 _lblUser.ForeColor = StatusOk;
                                 _btnSignOut.Text = "Sign Out";
                                 AppendLog("AUTH", "Successfully signed in as " + _userEmail + " via " + _serverUrl, StatusOk);
                                 RefreshStatus();
+                                ThreadPool.QueueUserWorkItem(delegate(object wState)
+                                {
+                                    Thread.Sleep(2500);
+                                    try { this.BeginInvoke(new Action(RefreshStatus)); } catch { }
+                                });
                                 dlg.Close();
                             }));
                         }
