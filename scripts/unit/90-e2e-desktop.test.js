@@ -202,6 +202,19 @@ async function main() {
     assert.strictEqual((await eng('POST', '/api/sessions/ebay/login', { mode: 'auto' })).status, 400);
     console.log('ok: marketplace login granted by the server, hidden from the UI');
 
+    if (process.platform === 'win32') {
+      // The device token and the cached grant must really be DPAPI-protected (a silent AES fallback would also pass
+      // every other assertion here), and no secret may be readable on disk.
+      const secureFiles = fs.readdirSync(dataDir).filter((f) => f.endsWith('.secure.json'));
+      assert.ok(secureFiles.length >= 2, `expected the device token and the grant cache on disk, found: ${secureFiles.join(', ')}`);
+      for (const f of secureFiles) {
+        const raw = fs.readFileSync(path.join(dataDir, f), 'utf8');
+        assert.strictEqual(JSON.parse(raw).mode, 'dpapi', `${f} must be DPAPI-protected on Windows`);
+        assert.ok(!/seller-secret-pw|fdw_/.test(raw), `${f} holds no readable secret`);
+      }
+      console.log(`ok: ${secureFiles.length} secure files on disk, all DPAPI-protected`);
+    }
+
     /* ---- the web console is the source of truth for the schedule ------------------------------------- */
     await eng('POST', '/api/agent/sync');
     let sched = (await eng('GET', '/api/scheduler')).json;
