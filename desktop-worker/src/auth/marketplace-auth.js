@@ -592,6 +592,7 @@ async function ensureSession({
     const inCooldown = dbState?.next_attempt_at && new Date(dbState.next_attempt_at).getTime() > Date.now();
     let autoAttempted = false;
     let lastAutoError = null;
+    let failureRecorded = false; // tracked locally: a stale next_attempt_at from an earlier failure must not hide this one
     if (creds.email && creds.password && !inCooldown) {
       for (let attempt = 1; attempt <= MAX_AUTO_ATTEMPTS; attempt += 1) {
         autoAttempted = true;
@@ -603,15 +604,14 @@ async function ensureSession({
         lastAutoError = res.error || 'Auto login did not authenticate';
         if (res.captcha) {
           await recordFailure(marketplace, accountKey, 'CAPTCHA detected during auto login', notify);
+          failureRecorded = true;
           break;
         }
         notify(`${marketplace} auto login attempt ${attempt} failed: ${lastAutoError}`);
         if (attempt < MAX_AUTO_ATTEMPTS) await sleep(3000);
       }
-      if (lastAutoError && !(await readDbState(marketplace, accountKey))?.next_attempt_at) {
+      if (lastAutoError && !failureRecorded) {
         await recordFailure(marketplace, accountKey, lastAutoError, notify);
-      } else if (autoAttempted && lastAutoError) {
-        // Cool-down was just recorded (CAPTCHA path) or already active.
       }
     } else if (inCooldown) {
       notify(`${marketplace} auto login is in cool-down until ${dbState.next_attempt_at}.`);
