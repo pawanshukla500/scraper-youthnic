@@ -24,6 +24,21 @@ const sysAppRam = document.getElementById('sys-app-ram');
 const sysFreeRam = document.getElementById('sys-free-ram');
 const sysDbLatency = document.getElementById('sys-db-latency');
 const sysStagingCount = document.getElementById('sys-staging-count');
+const sysQueueListener = document.getElementById('sys-queue-listener');
+const sysBrowserStatus = document.getElementById('sys-browser-status');
+
+// Queue Monitor & Settings Inputs
+const queueSummaryText = document.getElementById('queue-summary-text');
+const queueFilterSelect = document.getElementById('queue-filter');
+const queueTableBody = document.getElementById('queue-table-body');
+const btnPollQueue = document.getElementById('btn-poll-queue');
+const queueOtpBanner = document.getElementById('queue-otp-banner');
+const queueOtpJobLabel = document.getElementById('queue-otp-job-label');
+const inputQueueOtp = document.getElementById('input-queue-otp');
+const btnSubmitQueueOtp = document.getElementById('btn-submit-queue-otp');
+const cfgServerUrl = document.getElementById('cfg-server-url');
+const btnSaveAllSettings = document.getElementById('btn-save-all-settings');
+const saveConfigFeedback = document.getElementById('save-config-feedback');
 
 // Auth Elements
 const authModal = document.getElementById('auth-modal');
@@ -234,6 +249,8 @@ authForm.addEventListener('submit', async (e) => {
       inputAuthPassword.value = '';
       refreshStatus();
       refreshStats();
+      refreshQueue();
+      loadConfig();
     } else if (window.FdwAgentUi) {
       window.FdwAgentUi.showAuthError(data, res.status);
     } else {
@@ -599,7 +616,7 @@ function updateOverallBadge() {
 function updateStagingDisplay(s) {
   if (!s) return;
   if (sysStagingCount) {
-    sysStagingCount.innerText = s.totalPending > 0 ? `${s.totalPending} pending` : '0 files (clean)';
+    sysStagingCount.innerText = s.totalPending > 0 ? `${s.totalPending} pending` : '0 files';
   }
   if (cfgStagingStatus) {
     cfgStagingStatus.value = s.totalPending > 0
@@ -655,10 +672,17 @@ async function refreshStatus() {
       appState.dbConnected = false;
     }
 
-    // System resources
+    // System resources & listener/browser indicators
     if (data.system) {
       sysAppRam.innerText = `${data.system.procMemMb} MB`;
       sysFreeRam.innerText = `${data.system.memFreeMb} MB`;
+    }
+    if (sysQueueListener && typeof data.queueListenerConnected === 'boolean') {
+      sysQueueListener.innerText = data.queueListenerConnected ? 'LISTEN active' : 'Polling (15s)';
+    }
+    if (sysBrowserStatus && typeof data.browserDetected === 'boolean') {
+      sysBrowserStatus.innerText = data.browserDetected ? 'Ready' : 'Not found';
+      sysBrowserStatus.title = data.browserPath || 'Install Google Chrome or Microsoft Edge';
     }
 
     // Scheduler Countdown
@@ -804,16 +828,249 @@ btnStopActiveListings?.addEventListener('click', async () => {
   setActiveListingsUiState(false);
 });
 
+// Server Queue Monitor, Config Load & Save
+let latestQueueJobs = [];
+let activeOtpTarget = null;
+
+function formatRelativeTime(iso) {
+  if (!iso) return '--';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '--';
+  return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+}
+
+function queueBadgeClass(status) {
+  if (status === 'success') return 'badge-success';
+  if (status === 'failed' || status === 'cancelled') return 'badge-error';
+  if (status === 'awaiting_otp') return 'badge-warn';
+  if (status === 'running') return 'badge-running';
+  return 'badge-idle';
+}
+
+function renderQueueTable(jobs, summary) {
+  if (queueSummaryText && summary) {
+    const modeLabel = summary.listenerConnected ? 'LISTEN active' : '15s fallback poll';
+    queueSummaryText.innerText = `${summary.running || 0} running · ${summary.queued || 0} queued · ${summary.completedToday || 0} done today (${modeLabel})`;
+  }
+
+  const waitingJob = (jobs || []).find((j) => j.status === 'awaiting_otp');
+  activeOtpTarget = waitingJob || null;
+  if (queueOtpBanner) {
+    if (waitingJob) {
+      queueOtpBanner.classList.remove('hidden');
+      if (queueOtpJobLabel) {
+        queueOtpJobLabel.innerText = `${waitingJob.label} #${waitingJob.id} is waiting for a Seller Hub OTP code.`;
+      }
+    } else {
+      queueOtpBanner.classList.add('hidden');
+    }
+  }
+
+  if (!queueTableBody) return;
+  const filter = queueFilterSelect?.value || 'all';
+  const filtered = (jobs || []).filter((j) => {
+    if (filter === 'active') return ['queued', 'pending', 'running', 'awaiting_otp'].includes(j.status);
+    if (filter === 'finished') return ['success', 'partial', 'failed', 'cancelled'].includes(j.status);
+    return true;
+  });
+
+  if (!filtered.length) {
+    queueTableBody.innerHTML = `<tr><td colspan="7" class="queue-empty">No ${filter === 'all' ? '' : `${escapeHtml(filter)} `}jobs in shared queue.</td></tr>`;
+    return;
+  }
+
+  queueTableBody.innerHTML = filtered.map((j) => {
+    const isActive = ['queued', 'pending', 'running', 'awaiting_otp'].includes(j.status);
+    const pct = j.total > 0 ? Math.min(100, Math.round((j.processed / j.total) * 100)) : 0;
+    const progressText = j.total > 0 ? `${j.processed}/${j.total} (${pct}%)` : (j.processed > 0 ? `${j.processed}` : '--');
+    const execLabel = j.thisDevice ? 'This PC' : (j.claimedByDevice ? `${String(j.claimedByDevice).slice(0, 8)}...` : 'Unclaimed');
+    const timeText = formatRelativeTime(j.finishedAt || j.startedAt || j.claimedAt);
+    const errHtml = j.errorMessage ? `<div class="queue-err-line">${escapeHtml(j.errorMessage)}</div>` : '';
+    const actionHtml = isActive
+      ? `<button type="button" class="btn btn-danger btn-sm" data-cancel-key="${escapeHtml(j.key)}" data-cancel-id="${j.id}">Cancel</button>`
+      : `<span class="hint">${j.status === 'success' ? 'Done' : escapeHtml(j.status)}</span>`;
+    return `
+      <tr>
+        <td>
+          <span class="queue-job-title">${escapeHtml(j.label)}</span>
+          <span class="queue-job-id">#${j.id}</span>
+          ${errHtml}
+        </td>
+        <td>${escapeHtml(j.triggeredBy || 'manual')}</td>
+        <td><span class="badge ${queueBadgeClass(j.status)}">${escapeHtml(j.status)}</span></td>
+        <td>${escapeHtml(progressText)}</td>
+        <td>${escapeHtml(execLabel)}</td>
+        <td>${escapeHtml(timeText)}</td>
+        <td class="text-right">${actionHtml}</td>
+      </tr>
+    `;
+  }).join('');
+}
+
+async function refreshQueue() {
+  try {
+    const res = await fetch('/api/queue/jobs');
+    if (!res.ok) return;
+    const data = await res.json();
+    latestQueueJobs = Array.isArray(data.jobs) ? data.jobs : [];
+    renderQueueTable(latestQueueJobs, data.summary || null);
+  } catch (_) {}
+}
+
+queueFilterSelect?.addEventListener('change', () => renderQueueTable(latestQueueJobs, null));
+
+queueTableBody?.addEventListener('click', async (e) => {
+  const btn = e.target.closest('[data-cancel-key]');
+  if (!btn) return;
+  const key = btn.getAttribute('data-cancel-key');
+  const id = btn.getAttribute('data-cancel-id');
+  btn.disabled = true;
+  btn.innerText = 'Cancelling...';
+  try {
+    const res = await fetch(`/api/queue/jobs/${encodeURIComponent(key)}/${encodeURIComponent(id)}/cancel`, { method: 'POST' });
+    if (res.status === 401) {
+      checkAuth();
+      return;
+    }
+    await refreshQueue();
+    await refreshStatus();
+  } catch (err) {
+    alert(`Could not cancel job: ${err.message}`);
+  }
+});
+
+btnPollQueue?.addEventListener('click', async () => {
+  btnPollQueue.disabled = true;
+  const orig = btnPollQueue.innerText;
+  btnPollQueue.innerText = 'Checking...';
+  try {
+    const res = await fetch('/api/queue/poll', { method: 'POST' });
+    if (res.status === 401) {
+      checkAuth();
+      return;
+    }
+    const data = await res.json().catch(() => ({}));
+    if (Array.isArray(data.jobs)) {
+      latestQueueJobs = data.jobs;
+      renderQueueTable(latestQueueJobs, data.summary || null);
+    }
+  } finally {
+    btnPollQueue.disabled = false;
+    btnPollQueue.innerText = orig;
+  }
+});
+
+btnSubmitQueueOtp?.addEventListener('click', async () => {
+  if (!activeOtpTarget) return;
+  const code = (inputQueueOtp?.value || '').trim();
+  if (!code) {
+    alert('Enter the OTP code first.');
+    return;
+  }
+  const endpoint = activeOtpTarget.key === 'activeListings' ? '/api/active-listings/otp' : '/api/recalls/otp';
+  const res = await fetch(endpoint, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ jobId: activeOtpTarget.id, code }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    alert(data.error || 'Could not submit OTP');
+    return;
+  }
+  if (inputQueueOtp) inputQueueOtp.value = '';
+  refreshQueue();
+});
+
+async function loadConfig() {
+  try {
+    const [cfgRes, agentRes] = await Promise.all([
+      fetch('/api/config'),
+      fetch('/api/agent/status'),
+    ]);
+    const cfg = cfgRes.ok ? await cfgRes.json() : {};
+    const agent = agentRes.ok ? (await agentRes.json()).agent || {} : {};
+    if (cfgServerUrl && !cfgServerUrl.matches(':focus')) {
+      cfgServerUrl.value = cfg.serverUrl || agent.serverUrl || '';
+    }
+    if (cfgDbUrl && !cfgDbUrl.matches(':focus') && cfg.databaseUrl) {
+      cfgDbUrl.value = cfg.databaseUrl;
+    }
+    if (cfgGithubRepo && !cfgGithubRepo.matches(':focus') && cfg.githubRepo) {
+      cfgGithubRepo.value = cfg.githubRepo;
+    }
+    const pw = document.getElementById('cfg-price-workers');
+    const pb = document.getElementById('cfg-price-batch-size');
+    if (pw && cfg.priceWorkers) pw.value = String(cfg.priceWorkers);
+    if (pb && cfg.priceBatchSize) pb.value = String(cfg.priceBatchSize);
+  } catch (_) {}
+}
+
+btnSaveAllSettings?.addEventListener('click', async () => {
+  const payload = {
+    priceWorkers: Number(document.getElementById('cfg-price-workers')?.value || 3),
+    priceBatchSize: Number(document.getElementById('cfg-price-batch-size')?.value || 60),
+    githubRepo: (cfgGithubRepo?.value || '').trim() || undefined,
+  };
+  const srvVal = (cfgServerUrl?.value || '').trim();
+  if (srvVal) payload.serverUrl = srvVal;
+  const dbVal = (cfgDbUrl?.value || '').trim();
+  if (dbVal) payload.databaseUrl = dbVal;
+
+  if (saveConfigFeedback) {
+    saveConfigFeedback.innerText = 'Saving settings...';
+    saveConfigFeedback.className = 'test-feedback';
+  }
+  btnSaveAllSettings.disabled = true;
+  try {
+    const res = await fetch('/api/config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 401) {
+      checkAuth();
+      return;
+    }
+    if (!res.ok) {
+      if (saveConfigFeedback) {
+        saveConfigFeedback.innerText = data.error || 'Failed to save configuration.';
+        saveConfigFeedback.className = 'test-feedback error';
+      }
+      return;
+    }
+    if (saveConfigFeedback) {
+      saveConfigFeedback.innerText = 'Configuration saved.';
+      saveConfigFeedback.className = 'test-feedback success';
+    }
+    window.FdwAgentUi?.refreshAgent();
+    refreshStatus();
+    refreshQueue();
+  } catch (err) {
+    if (saveConfigFeedback) {
+      saveConfigFeedback.innerText = `Save failed: ${err.message}`;
+      saveConfigFeedback.className = 'test-feedback error';
+    }
+  } finally {
+    btnSaveAllSettings.disabled = false;
+  }
+});
+
 // Amazon Scraper Controls
 btnStartAmazon?.addEventListener('click', async () => {
+  const rawText = document.getElementById('input-amazon-asins')?.value || '';
+  const mode = document.getElementById('select-amazon-mode')?.value || 'browser';
+  const workers = Number(document.getElementById('input-amazon-workers')?.value || 2);
   const res = await fetch('/api/amazon/start', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ mode: 'browser', workers: 2 })
+    body: JSON.stringify({ rawText, mode, workers })
   });
   const data = await res.json();
   if (data.success) {
     setAmazonUiState(true);
+    refreshQueue();
   } else {
     alert(data.error);
     if (res.status === 401) checkAuth();
@@ -823,18 +1080,22 @@ btnStartAmazon?.addEventListener('click', async () => {
 btnStopAmazon?.addEventListener('click', async () => {
   await fetch('/api/amazon/stop', { method: 'POST' });
   setAmazonUiState(false);
+  refreshQueue();
 });
 
 // Myntra Scraper Controls
 btnStartMyntra?.addEventListener('click', async () => {
+  const startUrl = (document.getElementById('input-myntra-url')?.value || '').trim() || undefined;
+  const maxPages = Number(document.getElementById('input-myntra-pages')?.value || 5);
   const res = await fetch('/api/myntra/start', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ maxPages: 5, maxProducts: 200 })
+    body: JSON.stringify({ startUrl, maxPages, maxProducts: 200 })
   });
   const data = await res.json();
   if (data.success) {
     setMyntraUiState(true);
+    refreshQueue();
   } else {
     alert(data.error);
     if (res.status === 401) checkAuth();
@@ -844,18 +1105,24 @@ btnStartMyntra?.addEventListener('click', async () => {
 btnStopMyntra?.addEventListener('click', async () => {
   await fetch('/api/myntra/stop', { method: 'POST' });
   setMyntraUiState(false);
+  refreshQueue();
 });
 
 // Reviews Scraper Controls
 btnStartReviews?.addEventListener('click', async () => {
+  const marketplace = document.getElementById('select-reviews-mp')?.value || 'flipkart';
+  const lookbackDays = Number(document.getElementById('input-reviews-days')?.value || 20);
+  const rawIds = document.getElementById('input-reviews-ids')?.value || '';
+  const identifiers = rawIds.split(/[\s,;]+/).map((s) => s.trim()).filter(Boolean);
   const res = await fetch('/api/reviews/start', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ marketplace: 'flipkart', lookbackDays: 20, maxPages: 5 })
+    body: JSON.stringify({ marketplace, identifiers, lookbackDays, maxPages: 5 })
   });
   const data = await res.json();
   if (data.success) {
     setReviewsUiState(true);
+    refreshQueue();
   } else {
     alert(data.error);
     if (res.status === 401) checkAuth();
@@ -865,6 +1132,7 @@ btnStartReviews?.addEventListener('click', async () => {
 btnStopReviews?.addEventListener('click', async () => {
   await fetch('/api/reviews/stop', { method: 'POST' });
   setReviewsUiState(false);
+  refreshQueue();
 });
 
 // FBF Recall Start / Stop (Scheduler tab)
@@ -1115,9 +1383,12 @@ setupEventSource();
 refreshStatus();
 refreshStats();
 refreshStaging();
+refreshQueue();
+loadConfig();
 setInterval(refreshStatus, 8000);
 setInterval(refreshStats, 15000);
 setInterval(refreshStaging, 20000);
+setInterval(refreshQueue, 6000);
 
 // Auto-check GitHub updates after 4 seconds
 setTimeout(checkForGitHubUpdates, 4000);

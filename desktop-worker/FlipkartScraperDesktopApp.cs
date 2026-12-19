@@ -13,8 +13,25 @@ namespace FlipkartScraperDesktop
 {
     public class MainForm : Form
     {
-        private const string AppTitle = "Flipkart Scraper Desktop Worker — Enterprise Node";
+        private const string AppTitle = "Flipkart Scraper Worker — Desktop Node";
         private const int DefaultPort = 48291;
+
+        // Cohesive obsidian + restrained teal workbench palette
+        private static readonly Color BgBase = Color.FromArgb(11, 15, 20);          // #0B0F14
+        private static readonly Color BgSurface = Color.FromArgb(16, 21, 30);       // #10151E
+        private static readonly Color BgCard = Color.FromArgb(21, 28, 39);          // #151C27
+        private static readonly Color BgInput = Color.FromArgb(14, 19, 28);         // #0E131C
+        private static readonly Color BorderSubtle = Color.FromArgb(35, 45, 61);    // #232D3D
+        private static readonly Color AccentTeal = Color.FromArgb(20, 184, 166);    // #14B8A6
+        private static readonly Color AccentTealBtn = Color.FromArgb(15, 118, 110); // #0F766E
+        private static readonly Color BtnNeutral = Color.FromArgb(35, 45, 61);
+        private static readonly Color BtnDanger = Color.FromArgb(185, 28, 28);
+        private static readonly Color TextPrimary = Color.FromArgb(241, 245, 249);
+        private static readonly Color TextSecondary = Color.FromArgb(148, 163, 184);
+        private static readonly Color StatusOk = Color.FromArgb(52, 211, 153);
+        private static readonly Color StatusWarn = Color.FromArgb(251, 191, 36);
+        private static readonly Color StatusErr = Color.FromArgb(248, 113, 113);
+
         private int _port = DefaultPort;
         private string _appUrl = "http://127.0.0.1:48291";
         private string _serverUrl = "https://scraper.youthnic.shop";
@@ -23,6 +40,10 @@ namespace FlipkartScraperDesktop
         private string _authToken = "";
         private string _userEmail = "";
         private bool _uiConfigSynced = false;
+
+        // Active OTP prompt context
+        private string _otpKind = "";
+        private string _otpTarget = "";
 
         // Background Engine Process
         private Process _engineProcess = null;
@@ -42,6 +63,8 @@ namespace FlipkartScraperDesktop
 
         private TabControl _tabControl;
         private TabPage _tabDashboard;
+        private TabPage _tabQueue;
+        private TabPage _tabWorkers;
         private TabPage _tabScheduler;
         private TabPage _tabSeller;
         private TabPage _tabSettings;
@@ -63,6 +86,39 @@ namespace FlipkartScraperDesktop
         private Button _btnSellerLogin;
         private Button _btnRefreshStats;
         private Button _btnOpenWeb;
+
+        // Inline OTP Alert Banner
+        private Panel _pnlOtpBanner;
+        private Label _lblOtpBanner;
+        private TextBox _txtOtpCode;
+        private Button _btnSubmitOtp;
+
+        // Queue Tab Controls
+        private Label _lblQueueSummary;
+        private Button _btnQueuePoll;
+        private Button _btnQueueRefresh;
+        private Button _btnQueueCancel;
+        private Button _btnQueueOtp;
+        private ListView _lvQueue;
+
+        // Marketplace Workers Tab Controls
+        private Button _btnWOffers;
+        private Button _btnWPrices;
+        private Button _btnWRecalls;
+        private Button _btnWActiveListings;
+        private Button _btnWPipeline;
+        private Button _btnWStopAll;
+        private TextBox _txtAmazonAsins;
+        private ComboBox _cmbAmazonMode;
+        private NumericUpDown _numAmazonWorkers;
+        private Button _btnStartAmazon;
+        private TextBox _txtMyntraUrl;
+        private NumericUpDown _numMyntraPages;
+        private Button _btnStartMyntra;
+        private ComboBox _cmbReviewsMp;
+        private TextBox _txtReviewsIds;
+        private NumericUpDown _numReviewsDays;
+        private Button _btnStartReviews;
 
         // Progress
         private ProgressBar _progressBar;
@@ -196,59 +252,70 @@ namespace FlipkartScraperDesktop
         private void InitializeComponent()
         {
             this.Text = AppTitle;
-            this.Size = new Size(1140, 780);
+            this.Size = new Size(1160, 800);
             this.MinimumSize = new Size(950, 650);
             this.StartPosition = FormStartPosition.CenterScreen;
-            this.BackColor = Color.FromArgb(15, 23, 42); // Slate 900
-            this.ForeColor = Color.White;
+            this.BackColor = BgBase;
+            this.ForeColor = TextPrimary;
             this.Font = new Font("Segoe UI", 9F, FontStyle.Regular, GraphicsUnit.Point);
 
             // 1. Header Panel
             _headerPanel = new Panel();
+            _headerPanel.Size = new Size(1160, 60);
             _headerPanel.Dock = DockStyle.Top;
-            _headerPanel.Height = 65;
-            _headerPanel.BackColor = Color.FromArgb(30, 41, 59); // Slate 800
-            _headerPanel.Padding = new Padding(15, 10, 15, 10);
+            _headerPanel.BackColor = BgSurface;
+            _headerPanel.Padding = new Padding(16, 10, 16, 10);
+            _headerPanel.Paint += new PaintEventHandler(delegate(object s, PaintEventArgs pe)
+            {
+                using (Pen borderPen = new Pen(BorderSubtle, 1))
+                {
+                    pe.Graphics.DrawLine(borderPen, 0, _headerPanel.Height - 1, _headerPanel.Width, _headerPanel.Height - 1);
+                }
+            });
 
             _lblTitle = new Label();
-            _lblTitle.Text = "FLIPKART SCRAPER WORKER";
-            _lblTitle.Font = new Font("Segoe UI", 12F, FontStyle.Bold);
-            _lblTitle.ForeColor = Color.FromArgb(56, 189, 248); // Sky 400
+            _lblTitle.Text = "FLIPKART WORKER";
+            _lblTitle.Font = new Font("Segoe UI", 11.5F, FontStyle.Bold);
+            _lblTitle.ForeColor = AccentTeal;
             _lblTitle.AutoSize = true;
-            _lblTitle.Location = new Point(15, 18);
+            _lblTitle.Location = new Point(14, 18);
 
             _lblEngineStatus = new Label();
             _lblEngineStatus.Text = "● Engine: Initializing";
-            _lblEngineStatus.Font = new Font("Segoe UI", 9F, FontStyle.Bold);
-            _lblEngineStatus.ForeColor = Color.Orange;
+            _lblEngineStatus.Font = new Font("Segoe UI", 8.75F, FontStyle.Bold);
+            _lblEngineStatus.ForeColor = StatusWarn;
             _lblEngineStatus.AutoSize = true;
-            _lblEngineStatus.Location = new Point(330, 22);
+            _lblEngineStatus.Location = new Point(180, 21);
 
             _lblDbStatus = new Label();
-            _lblDbStatus.Text = "● PostgreSQL: Connecting...";
-            _lblDbStatus.Font = new Font("Segoe UI", 9F, FontStyle.Bold);
-            _lblDbStatus.ForeColor = Color.Orange;
+            _lblDbStatus.Text = "● DB: Connecting...";
+            _lblDbStatus.Font = new Font("Segoe UI", 8.75F, FontStyle.Bold);
+            _lblDbStatus.ForeColor = StatusWarn;
             _lblDbStatus.AutoSize = true;
-            _lblDbStatus.Location = new Point(480, 22);
+            _lblDbStatus.Location = new Point(428, 21);
 
             _lblUser = new Label();
             _lblUser.Text = "Not Signed In";
             _lblUser.Font = new Font("Segoe UI", 9F, FontStyle.Regular);
-            _lblUser.ForeColor = Color.FromArgb(203, 213, 225);
+            _lblUser.ForeColor = TextSecondary;
             _lblUser.AutoSize = false;
-            _lblUser.Size = new Size(340, 20);
+            _lblUser.Size = new Size(230, 20);
             _lblUser.TextAlign = ContentAlignment.MiddleRight;
             _lblUser.AutoEllipsis = true;
-            _lblUser.Location = new Point(665, 22);
+            _lblUser.Location = new Point(_headerPanel.Width - 340, 20);
+            _lblUser.Anchor = AnchorStyles.Top | AnchorStyles.Right;
 
             _btnSignOut = new Button();
             _btnSignOut.Text = "Sign In";
-            _btnSignOut.Size = new Size(90, 28);
-            _btnSignOut.Location = new Point(1015, 17);
+            _btnSignOut.Size = new Size(86, 28);
+            _btnSignOut.Location = new Point(_headerPanel.Width - 102, 16);
+            _btnSignOut.Anchor = AnchorStyles.Top | AnchorStyles.Right;
             _btnSignOut.FlatStyle = FlatStyle.Flat;
-            _btnSignOut.BackColor = Color.FromArgb(51, 65, 85);
-            _btnSignOut.ForeColor = Color.White;
-            _btnSignOut.FlatAppearance.BorderSize = 0;
+            _btnSignOut.BackColor = BtnNeutral;
+            _btnSignOut.ForeColor = TextPrimary;
+            _btnSignOut.FlatAppearance.BorderColor = BorderSubtle;
+            _btnSignOut.FlatAppearance.BorderSize = 1;
+            _btnSignOut.Cursor = Cursors.Hand;
             _btnSignOut.Click += new EventHandler(BtnSignOut_Click);
 
             _headerPanel.Controls.Add(_lblTitle);
@@ -260,28 +327,38 @@ namespace FlipkartScraperDesktop
             // 2. Tab Control
             _tabControl = new TabControl();
             _tabControl.Dock = DockStyle.Fill;
-            _tabControl.Padding = new Point(15, 8);
-            _tabControl.Font = new Font("Segoe UI", 9.5F, FontStyle.Regular);
+            _tabControl.Padding = new Point(14, 7);
+            _tabControl.Font = new Font("Segoe UI", 9.25F, FontStyle.Regular);
 
-            _tabDashboard = new TabPage("  Live Dashboard & Scraping  ");
-            _tabDashboard.BackColor = Color.FromArgb(15, 23, 42);
+            _tabDashboard = new TabPage("  Live Dashboard  ");
+            _tabDashboard.BackColor = BgBase;
+
+            _tabQueue = new TabPage("  Server Queue & Jobs  ");
+            _tabQueue.BackColor = BgBase;
+
+            _tabWorkers = new TabPage("  Marketplace Workers  ");
+            _tabWorkers.BackColor = BgBase;
 
             _tabScheduler = new TabPage("  Auto Scheduler  ");
-            _tabScheduler.BackColor = Color.FromArgb(15, 23, 42);
+            _tabScheduler.BackColor = BgBase;
 
-            _tabSeller = new TabPage("  Flipkart Seller Session  ");
-            _tabSeller.BackColor = Color.FromArgb(15, 23, 42);
+            _tabSeller = new TabPage("  Seller Session  ");
+            _tabSeller.BackColor = BgBase;
 
             _tabSettings = new TabPage("  Database & Settings  ");
-            _tabSettings.BackColor = Color.FromArgb(15, 23, 42);
+            _tabSettings.BackColor = BgBase;
 
             _tabControl.TabPages.Add(_tabDashboard);
+            _tabControl.TabPages.Add(_tabQueue);
+            _tabControl.TabPages.Add(_tabWorkers);
             _tabControl.TabPages.Add(_tabScheduler);
             _tabControl.TabPages.Add(_tabSeller);
             _tabControl.TabPages.Add(_tabSettings);
 
             // Build Tab Contents
             BuildDashboardTab();
+            BuildQueueTab();
+            BuildWorkersTab();
             BuildSchedulerTab();
             BuildSellerTab();
             BuildSettingsTab();
@@ -296,74 +373,121 @@ namespace FlipkartScraperDesktop
         {
             Panel pnlCards = new Panel();
             pnlCards.Dock = DockStyle.Top;
-            pnlCards.Height = 90;
-            pnlCards.Padding = new Padding(10, 10, 10, 5);
+            pnlCards.Height = 88;
+            pnlCards.Padding = new Padding(12, 10, 12, 6);
 
-            int cardW = 172;
-            int cardH = 72;
-            int gap = 10;
+            int cardW = 148;
+            int cardH = 70;
+            int gap = 8;
 
-            Panel c1 = CreateCard("POSTGRESQL DB", "Online", Color.FromArgb(16, 185, 129), out _valDbHealth);
-            c1.Location = new Point(10, 10); c1.Size = new Size(cardW, cardH);
+            Panel c1 = CreateCard("POSTGRESQL DB", "Online", StatusOk, out _valDbHealth);
+            c1.Location = new Point(12, 10); c1.Size = new Size(cardW, cardH);
 
-            Panel c2 = CreateCard("CATALOG ITEMS", "...", Color.FromArgb(56, 189, 248), out _valCatalog);
-            c2.Location = new Point(10 + (cardW + gap), 10); c2.Size = new Size(cardW, cardH);
+            Panel c2 = CreateCard("CATALOG ITEMS", "...", AccentTeal, out _valCatalog);
+            c2.Location = new Point(12 + (cardW + gap), 10); c2.Size = new Size(cardW, cardH);
 
-            Panel c3 = CreateCard("ACTIVE OFFERS", "...", Color.FromArgb(168, 85, 247), out _valOffers);
-            c3.Location = new Point(10 + (cardW + gap) * 2, 10); c3.Size = new Size(cardW, cardH);
+            Panel c3 = CreateCard("ACTIVE OFFERS", "...", TextPrimary, out _valOffers);
+            c3.Location = new Point(12 + (cardW + gap) * 2, 10); c3.Size = new Size(cardW, cardH);
 
-            Panel c4 = CreateCard("PRICES TODAY", "...", Color.FromArgb(245, 158, 11), out _valPricesToday);
-            c4.Location = new Point(10 + (cardW + gap) * 3, 10); c4.Size = new Size(cardW, cardH);
+            Panel c4 = CreateCard("PRICES TODAY", "...", StatusWarn, out _valPricesToday);
+            c4.Location = new Point(12 + (cardW + gap) * 3, 10); c4.Size = new Size(cardW, cardH);
 
-            Panel c5 = CreateCard("FBF RECALLS", "...", Color.FromArgb(249, 115, 22), out _valRecalls);
-            c5.Location = new Point(10 + (cardW + gap) * 4, 10); c5.Size = new Size(cardW, cardH);
+            Panel c5 = CreateCard("FBF RECALLS", "...", TextPrimary, out _valRecalls);
+            c5.Location = new Point(12 + (cardW + gap) * 4, 10); c5.Size = new Size(cardW, cardH);
 
-            Panel c6 = CreateCard("STAGING QUEUE", "Clean (0)", Color.FromArgb(52, 211, 153), out _valStaging);
-            c6.Location = new Point(10 + (cardW + gap) * 5, 10); c6.Size = new Size(cardW, cardH);
+            Panel c6 = CreateCard("STAGING QUEUE", "0 files", StatusOk, out _valStaging);
+            c6.Location = new Point(12 + (cardW + gap) * 5, 10); c6.Size = new Size(cardW, cardH);
 
             pnlCards.Controls.AddRange(new Control[] { c1, c2, c3, c4, c5, c6 });
 
-            // Actions Panel
-            Panel pnlActions = new Panel();
+            // Flow-wrapped Action Strip (zero horizontal clipping at MinimumSize 950px)
+            FlowLayoutPanel pnlActions = new FlowLayoutPanel();
             pnlActions.Dock = DockStyle.Top;
-            pnlActions.Height = 55;
-            pnlActions.Padding = new Padding(10, 5, 10, 5);
+            pnlActions.AutoSize = true;
+            pnlActions.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+            pnlActions.WrapContents = true;
+            pnlActions.FlowDirection = FlowDirection.LeftToRight;
+            pnlActions.Padding = new Padding(12, 4, 12, 6);
 
-            _btnStartPrice = CreateButton("▶ Price Scrape", Color.FromArgb(16, 185, 129), 135);
-            _btnStartPrice.Location = new Point(10, 8);
+            _btnStartPrice = CreateButton("Price Scrape", BtnNeutral, 112);
+            _btnStartPrice.Margin = new Padding(0, 2, 8, 4);
             _btnStartPrice.Click += new EventHandler(delegate(object s, EventArgs e) { TriggerApi("prices/start"); });
 
-            _btnStartOffer = CreateButton("🎁 Offer Scrape", Color.FromArgb(14, 165, 233), 135);
-            _btnStartOffer.Location = new Point(155, 8);
+            _btnStartOffer = CreateButton("Offer Scrape", BtnNeutral, 112);
+            _btnStartOffer.Margin = new Padding(0, 2, 8, 4);
             _btnStartOffer.Click += new EventHandler(delegate(object s, EventArgs e) { TriggerApi("offers/start"); });
 
-            _btnStartRecall = CreateButton("📦 FBF Recall", Color.FromArgb(234, 88, 12), 135);
-            _btnStartRecall.Location = new Point(300, 8);
+            _btnStartRecall = CreateButton("FBF Recall", BtnNeutral, 104);
+            _btnStartRecall.Margin = new Padding(0, 2, 8, 4);
             _btnStartRecall.Click += new EventHandler(delegate(object s, EventArgs e) { TriggerApi("recalls/start"); });
 
-            _btnRunPipeline = CreateButton("⚡ Full Pipeline", Color.FromArgb(139, 92, 246), 140);
-            _btnRunPipeline.Location = new Point(445, 8);
+            _btnRunPipeline = CreateButton("Full Pipeline", AccentTealBtn, 116);
+            _btnRunPipeline.Margin = new Padding(0, 2, 8, 4);
             _btnRunPipeline.Click += new EventHandler(delegate(object s, EventArgs e) { TriggerApi("pipeline/start"); });
 
-            _btnStopScraper = CreateButton("⏹ Stop", Color.FromArgb(239, 68, 68), 90);
-            _btnStopScraper.Location = new Point(595, 8);
+            _btnStopScraper = CreateButton("Stop All", BtnDanger, 92);
+            _btnStopScraper.Margin = new Padding(0, 2, 8, 4);
             _btnStopScraper.Click += new EventHandler(delegate(object s, EventArgs e) { StopActiveWorkers(); });
 
-            _btnSellerLogin = CreateButton("🔑 Seller Login", Color.FromArgb(245, 158, 11), 125);
-            _btnSellerLogin.Location = new Point(695, 8);
+            _btnSellerLogin = CreateButton("Seller Login", BtnNeutral, 110);
+            _btnSellerLogin.Margin = new Padding(0, 2, 8, 4);
             _btnSellerLogin.Click += new EventHandler(delegate(object s, EventArgs e) { TriggerApi("login/open"); });
 
-            _btnRefreshStats = CreateButton("🔄 Refresh", Color.FromArgb(71, 85, 105), 100);
-            _btnRefreshStats.Location = new Point(830, 8);
+            _btnRefreshStats = CreateButton("Refresh", BtnNeutral, 88);
+            _btnRefreshStats.Margin = new Padding(0, 2, 8, 4);
             _btnRefreshStats.Click += new EventHandler(delegate(object s, EventArgs e) { RefreshStatus(); });
 
-            _btnOpenWeb = CreateButton("🌐 Web View", Color.FromArgb(51, 65, 85), 105);
-            _btnOpenWeb.Location = new Point(940, 8);
+            _btnOpenWeb = CreateButton("Web Console", BtnNeutral, 112);
+            _btnOpenWeb.Margin = new Padding(0, 2, 0, 4);
             _btnOpenWeb.Click += new EventHandler(delegate(object s, EventArgs e) { Process.Start(_appUrl); });
 
             pnlActions.Controls.AddRange(new Control[] {
                 _btnStartPrice, _btnStartOffer, _btnStartRecall, _btnRunPipeline, _btnStopScraper, _btnSellerLogin, _btnRefreshStats, _btnOpenWeb
             });
+
+            // Inline OTP Alert Banner (shown whenever a queue job or login waits for an OTP)
+            _pnlOtpBanner = new Panel();
+            _pnlOtpBanner.Size = new Size(1120, 46);
+            _pnlOtpBanner.Dock = DockStyle.Top;
+            _pnlOtpBanner.Visible = false;
+            _pnlOtpBanner.BackColor = Color.FromArgb(46, 32, 12);
+            _pnlOtpBanner.Padding = new Padding(14, 7, 14, 7);
+            _pnlOtpBanner.Paint += new PaintEventHandler(delegate(object s, PaintEventArgs pe)
+            {
+                using (Pen pen = new Pen(Color.FromArgb(180, 120, 20), 1))
+                {
+                    pe.Graphics.DrawLine(pen, 0, _pnlOtpBanner.Height - 1, _pnlOtpBanner.Width, _pnlOtpBanner.Height - 1);
+                }
+            });
+
+            _lblOtpBanner = new Label();
+            _lblOtpBanner.Text = "OTP Verification Waiting: Enter code";
+            _lblOtpBanner.Font = new Font("Segoe UI", 9.25F, FontStyle.Bold);
+            _lblOtpBanner.ForeColor = StatusWarn;
+            _lblOtpBanner.AutoSize = false;
+            _lblOtpBanner.Location = new Point(14, 12);
+            _lblOtpBanner.Size = new Size(760, 22);
+            _lblOtpBanner.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+
+            _txtOtpCode = new TextBox();
+            _txtOtpCode.Size = new Size(116, 26);
+            _txtOtpCode.Location = new Point(_pnlOtpBanner.Width - 242, 10);
+            _txtOtpCode.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            _txtOtpCode.BackColor = BgInput;
+            _txtOtpCode.ForeColor = TextPrimary;
+            _txtOtpCode.Font = new Font("Consolas", 10.5F, FontStyle.Bold);
+            _txtOtpCode.BorderStyle = BorderStyle.FixedSingle;
+            _txtOtpCode.MaxLength = 10;
+
+            _btnSubmitOtp = CreateButton("Submit OTP", AccentTealBtn, 110);
+            _btnSubmitOtp.Height = 28;
+            _btnSubmitOtp.Location = new Point(_pnlOtpBanner.Width - 118, 9);
+            _btnSubmitOtp.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            _btnSubmitOtp.Click += new EventHandler(BtnSubmitOtp_Click);
+
+            _pnlOtpBanner.Controls.Add(_lblOtpBanner);
+            _pnlOtpBanner.Controls.Add(_txtOtpCode);
+            _pnlOtpBanner.Controls.Add(_btnSubmitOtp);
 
             // Progress Section
             Panel pnlProgress = new Panel();
@@ -373,13 +497,13 @@ namespace FlipkartScraperDesktop
 
             _progressBar = new ProgressBar();
             _progressBar.Dock = DockStyle.Top;
-            _progressBar.Height = 12;
+            _progressBar.Height = 10;
             _progressBar.Value = 0;
 
             _lblProgress = new Label();
-            _lblProgress.Text = "Worker Ready. Waiting for manual trigger or scheduled run.";
+            _lblProgress.Text = "Worker Ready. Waiting for server queue requests or manual triggers.";
             _lblProgress.Font = new Font("Segoe UI", 9F, FontStyle.Regular);
-            _lblProgress.ForeColor = Color.FromArgb(148, 163, 184);
+            _lblProgress.ForeColor = TextSecondary;
             _lblProgress.Dock = DockStyle.Bottom;
             _lblProgress.Height = 22;
 
@@ -392,31 +516,35 @@ namespace FlipkartScraperDesktop
             pnlConsole.Padding = new Padding(12, 4, 12, 10);
 
             Panel pnlConsoleHeader = new Panel();
+            pnlConsoleHeader.Size = new Size(1100, 32);
             pnlConsoleHeader.Dock = DockStyle.Top;
-            pnlConsoleHeader.Height = 32;
 
             Label lblLogTitle = new Label();
-            lblLogTitle.Text = "REAL-TIME SCRAPING & DATABASE LOGS";
-            lblLogTitle.Font = new Font("Segoe UI", 9F, FontStyle.Bold);
-            lblLogTitle.ForeColor = Color.FromArgb(148, 163, 184);
+            lblLogTitle.Text = "REAL-TIME WORKER & QUEUE LOGS";
+            lblLogTitle.Font = new Font("Segoe UI", 8.75F, FontStyle.Bold);
+            lblLogTitle.ForeColor = TextSecondary;
             lblLogTitle.AutoSize = true;
             lblLogTitle.Location = new Point(0, 7);
 
             _chkAutoScroll = new CheckBox();
             _chkAutoScroll.Text = "Auto-scroll";
             _chkAutoScroll.Checked = true;
-            _chkAutoScroll.ForeColor = Color.FromArgb(203, 213, 225);
+            _chkAutoScroll.ForeColor = TextSecondary;
             _chkAutoScroll.AutoSize = true;
-            _chkAutoScroll.Location = new Point(880, 5);
+            _chkAutoScroll.Location = new Point(pnlConsoleHeader.Width - 205, 5);
+            _chkAutoScroll.Anchor = AnchorStyles.Top | AnchorStyles.Right;
 
             _btnClearLog = new Button();
-            _btnClearLog.Text = "Clear Console";
-            _btnClearLog.Size = new Size(100, 24);
-            _btnClearLog.Location = new Point(980, 3);
+            _btnClearLog.Text = "Clear Logs";
+            _btnClearLog.Size = new Size(92, 24);
+            _btnClearLog.Location = new Point(pnlConsoleHeader.Width - 96, 3);
+            _btnClearLog.Anchor = AnchorStyles.Top | AnchorStyles.Right;
             _btnClearLog.FlatStyle = FlatStyle.Flat;
-            _btnClearLog.BackColor = Color.FromArgb(51, 65, 85);
-            _btnClearLog.ForeColor = Color.White;
-            _btnClearLog.FlatAppearance.BorderSize = 0;
+            _btnClearLog.BackColor = BtnNeutral;
+            _btnClearLog.ForeColor = TextPrimary;
+            _btnClearLog.FlatAppearance.BorderColor = BorderSubtle;
+            _btnClearLog.FlatAppearance.BorderSize = 1;
+            _btnClearLog.Cursor = Cursors.Hand;
             _btnClearLog.Click += new EventHandler(delegate(object s, EventArgs e) { _rtbLog.Clear(); });
 
             pnlConsoleHeader.Controls.Add(lblLogTitle);
@@ -425,10 +553,10 @@ namespace FlipkartScraperDesktop
 
             _rtbLog = new RichTextBox();
             _rtbLog.Dock = DockStyle.Fill;
-            _rtbLog.BackColor = Color.FromArgb(10, 15, 29);
-            _rtbLog.ForeColor = Color.FromArgb(226, 232, 240);
+            _rtbLog.BackColor = Color.FromArgb(8, 11, 16);
+            _rtbLog.ForeColor = TextPrimary;
             _rtbLog.Font = new Font("Consolas", 9.25F, FontStyle.Regular);
-            _rtbLog.BorderStyle = BorderStyle.None;
+            _rtbLog.BorderStyle = BorderStyle.FixedSingle;
             _rtbLog.ReadOnly = true;
 
             pnlConsole.Controls.Add(_rtbLog);
@@ -436,8 +564,228 @@ namespace FlipkartScraperDesktop
 
             _tabDashboard.Controls.Add(pnlConsole);
             _tabDashboard.Controls.Add(pnlProgress);
+            _tabDashboard.Controls.Add(_pnlOtpBanner);
             _tabDashboard.Controls.Add(pnlActions);
             _tabDashboard.Controls.Add(pnlCards);
+        }
+
+        private void BuildQueueTab()
+        {
+            Panel pnlTop = new Panel();
+            pnlTop.Size = new Size(1120, 82);
+            pnlTop.Dock = DockStyle.Top;
+            pnlTop.Padding = new Padding(16, 12, 16, 8);
+            pnlTop.BackColor = BgBase;
+
+            Label title = new Label();
+            title.Text = "Server Request Queue & Recent Jobs";
+            title.Font = new Font("Segoe UI", 12.5F, FontStyle.Bold);
+            title.ForeColor = TextPrimary;
+            title.AutoSize = true;
+            title.Location = new Point(16, 12);
+
+            _lblQueueSummary = new Label();
+            _lblQueueSummary.Text = "Connecting to shared PostgreSQL job queue...";
+            _lblQueueSummary.Font = new Font("Segoe UI", 9F, FontStyle.Regular);
+            _lblQueueSummary.ForeColor = TextSecondary;
+            _lblQueueSummary.AutoSize = true;
+            _lblQueueSummary.Location = new Point(16, 40);
+
+            _btnQueuePoll = CreateButton("Check Queue Now", AccentTealBtn, 140);
+            _btnQueuePoll.Height = 30;
+            _btnQueuePoll.Location = new Point(pnlTop.Width - 516, 22);
+            _btnQueuePoll.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            _btnQueuePoll.Click += new EventHandler(BtnQueuePoll_Click);
+
+            _btnQueueRefresh = CreateButton("Refresh", BtnNeutral, 86);
+            _btnQueueRefresh.Height = 30;
+            _btnQueueRefresh.Location = new Point(pnlTop.Width - 368, 22);
+            _btnQueueRefresh.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            _btnQueueRefresh.Click += new EventHandler(delegate(object s, EventArgs e) { RefreshStatus(); });
+
+            _btnQueueOtp = CreateButton("Submit OTP", BtnNeutral, 108);
+            _btnQueueOtp.Height = 30;
+            _btnQueueOtp.Location = new Point(pnlTop.Width - 274, 22);
+            _btnQueueOtp.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            _btnQueueOtp.Click += new EventHandler(BtnQueueSubmitOtp_Click);
+
+            _btnQueueCancel = CreateButton("Cancel Selected", BtnDanger, 132);
+            _btnQueueCancel.Height = 30;
+            _btnQueueCancel.Location = new Point(pnlTop.Width - 158, 22);
+            _btnQueueCancel.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            _btnQueueCancel.Click += new EventHandler(BtnQueueCancel_Click);
+
+            pnlTop.Controls.AddRange(new Control[] {
+                title, _lblQueueSummary, _btnQueuePoll, _btnQueueRefresh, _btnQueueOtp, _btnQueueCancel
+            });
+
+            Panel pnlListWrap = new Panel();
+            pnlListWrap.Dock = DockStyle.Fill;
+            pnlListWrap.Padding = new Padding(16, 0, 16, 16);
+
+            _lvQueue = new ListView();
+            _lvQueue.Dock = DockStyle.Fill;
+            _lvQueue.View = View.Details;
+            _lvQueue.FullRowSelect = true;
+            _lvQueue.MultiSelect = false;
+            _lvQueue.HideSelection = false;
+            _lvQueue.GridLines = false;
+            _lvQueue.BackColor = BgInput;
+            _lvQueue.ForeColor = TextPrimary;
+            _lvQueue.BorderStyle = BorderStyle.FixedSingle;
+            _lvQueue.Font = new Font("Segoe UI", 9F, FontStyle.Regular);
+
+            _lvQueue.Columns.Add("ID", 68);
+            _lvQueue.Columns.Add("Scraper", 140);
+            _lvQueue.Columns.Add("Status", 108);
+            _lvQueue.Columns.Add("Progress", 120);
+            _lvQueue.Columns.Add("Source", 160);
+            _lvQueue.Columns.Add("Executor", 110);
+            _lvQueue.Columns.Add("Updated", 90);
+            _lvQueue.Columns.Add("Detail / Error", 280);
+
+            pnlListWrap.Controls.Add(_lvQueue);
+            _tabQueue.Controls.Add(pnlListWrap);
+            _tabQueue.Controls.Add(pnlTop);
+        }
+
+        private void BuildWorkersTab()
+        {
+            Panel root = new Panel();
+            root.Dock = DockStyle.Fill;
+            root.AutoScroll = true;
+            root.Padding = new Padding(20);
+            root.BackColor = BgBase;
+
+            Label hdr = new Label();
+            hdr.Text = "Marketplace Workers";
+            hdr.Font = new Font("Segoe UI", 13F, FontStyle.Bold);
+            hdr.ForeColor = TextPrimary;
+            hdr.AutoSize = true;
+            hdr.Location = new Point(20, 16);
+
+            Label sub = new Label();
+            sub.Text = "Launch or stop any of the 7 desktop scrapers directly. Queued web console jobs also dispatch automatically.";
+            sub.ForeColor = TextSecondary;
+            sub.AutoSize = true;
+            sub.Location = new Point(20, 42);
+
+            // Card 1: Flipkart Seller Hub Quick Actions
+            Panel cardFk = CreateSectionPanel(20, 74, 880, 108, "Flipkart Seller Hub Workers");
+
+            _btnWOffers = CreateButton("Start Offers", BtnNeutral, 126);
+            _btnWOffers.Location = new Point(16, 44);
+            _btnWOffers.Click += new EventHandler(delegate(object s, EventArgs e) { TriggerApi("offers/start"); });
+
+            _btnWPrices = CreateButton("Start Prices", BtnNeutral, 126);
+            _btnWPrices.Location = new Point(150, 44);
+            _btnWPrices.Click += new EventHandler(delegate(object s, EventArgs e) { TriggerApi("prices/start"); });
+
+            _btnWRecalls = CreateButton("Start FBF Recall", BtnNeutral, 136);
+            _btnWRecalls.Location = new Point(284, 44);
+            _btnWRecalls.Click += new EventHandler(delegate(object s, EventArgs e) { TriggerApi("recalls/start"); });
+
+            _btnWActiveListings = CreateButton("Start Active Listings", BtnNeutral, 162);
+            _btnWActiveListings.Location = new Point(428, 44);
+            _btnWActiveListings.Click += new EventHandler(delegate(object s, EventArgs e) { TriggerApi("active-listings/start"); });
+
+            _btnWPipeline = CreateButton("Full Pipeline", AccentTealBtn, 128);
+            _btnWPipeline.Location = new Point(598, 44);
+            _btnWPipeline.Click += new EventHandler(delegate(object s, EventArgs e) { TriggerApi("pipeline/start"); });
+
+            _btnWStopAll = CreateButton("Stop All", BtnDanger, 108);
+            _btnWStopAll.Location = new Point(734, 44);
+            _btnWStopAll.Click += new EventHandler(delegate(object s, EventArgs e) { StopActiveWorkers(); });
+
+            cardFk.Controls.AddRange(new Control[] {
+                _btnWOffers, _btnWPrices, _btnWRecalls, _btnWActiveListings, _btnWPipeline, _btnWStopAll
+            });
+
+            // Card 2: Amazon ASIN Scraper
+            Panel cardAmz = CreateSectionPanel(20, 196, 880, 118, "Amazon ASIN Scraper");
+
+            Label lblAsin = new Label() { Text = "ASINs (10-char IDs, comma or space separated):", ForeColor = TextSecondary, AutoSize = true, Location = new Point(16, 38) };
+            _txtAmazonAsins = CreateInputBox("", 380, new Point(16, 60));
+
+            Label lblAmzMode = new Label() { Text = "Mode:", ForeColor = TextSecondary, AutoSize = true, Location = new Point(410, 38) };
+            _cmbAmazonMode = new ComboBox();
+            _cmbAmazonMode.DropDownStyle = ComboBoxStyle.DropDownList;
+            _cmbAmazonMode.Items.AddRange(new object[] { "fast", "browser" });
+            _cmbAmazonMode.SelectedIndex = 0;
+            _cmbAmazonMode.BackColor = BgInput;
+            _cmbAmazonMode.ForeColor = TextPrimary;
+            _cmbAmazonMode.Location = new Point(410, 60);
+            _cmbAmazonMode.Width = 105;
+
+            Label lblAmzW = new Label() { Text = "Workers:", ForeColor = TextSecondary, AutoSize = true, Location = new Point(528, 38) };
+            _numAmazonWorkers = new NumericUpDown();
+            _numAmazonWorkers.Minimum = 1; _numAmazonWorkers.Maximum = 8; _numAmazonWorkers.Value = 3;
+            _numAmazonWorkers.BackColor = BgInput; _numAmazonWorkers.ForeColor = TextPrimary;
+            _numAmazonWorkers.Location = new Point(528, 60);
+            _numAmazonWorkers.Width = 68;
+
+            _btnStartAmazon = CreateButton("Start Amazon ASINs", AccentTealBtn, 170);
+            _btnStartAmazon.Location = new Point(620, 54);
+            _btnStartAmazon.Click += new EventHandler(BtnStartAmazon_Click);
+
+            cardAmz.Controls.AddRange(new Control[] {
+                lblAsin, _txtAmazonAsins, lblAmzMode, _cmbAmazonMode, lblAmzW, _numAmazonWorkers, _btnStartAmazon
+            });
+
+            // Card 3: Myntra Catalog Scraper
+            Panel cardMyn = CreateSectionPanel(20, 328, 880, 114, "Myntra Catalog Scraper");
+
+            Label lblMynUrl = new Label() { Text = "Category or search URL (optional — leave blank for saved targets):", ForeColor = TextSecondary, AutoSize = true, Location = new Point(16, 36) };
+            _txtMyntraUrl = CreateInputBox("", 495, new Point(16, 58));
+
+            Label lblMynPages = new Label() { Text = "Max Pages:", ForeColor = TextSecondary, AutoSize = true, Location = new Point(528, 36) };
+            _numMyntraPages = new NumericUpDown();
+            _numMyntraPages.Minimum = 1; _numMyntraPages.Maximum = 50; _numMyntraPages.Value = 5;
+            _numMyntraPages.BackColor = BgInput; _numMyntraPages.ForeColor = TextPrimary;
+            _numMyntraPages.Location = new Point(528, 58);
+            _numMyntraPages.Width = 68;
+
+            _btnStartMyntra = CreateButton("Start Myntra Scrape", AccentTealBtn, 170);
+            _btnStartMyntra.Location = new Point(620, 52);
+            _btnStartMyntra.Click += new EventHandler(BtnStartMyntra_Click);
+
+            cardMyn.Controls.AddRange(new Control[] {
+                lblMynUrl, _txtMyntraUrl, lblMynPages, _numMyntraPages, _btnStartMyntra
+            });
+
+            // Card 4: Product Reviews Scraper
+            Panel cardRev = CreateSectionPanel(20, 456, 880, 118, "Product Reviews Scraper");
+
+            Label lblRevMp = new Label() { Text = "Marketplace:", ForeColor = TextSecondary, AutoSize = true, Location = new Point(16, 36) };
+            _cmbReviewsMp = new ComboBox();
+            _cmbReviewsMp.DropDownStyle = ComboBoxStyle.DropDownList;
+            _cmbReviewsMp.Items.AddRange(new object[] { "flipkart", "amazon" });
+            _cmbReviewsMp.SelectedIndex = 0;
+            _cmbReviewsMp.BackColor = BgInput;
+            _cmbReviewsMp.ForeColor = TextPrimary;
+            _cmbReviewsMp.Location = new Point(16, 58);
+            _cmbReviewsMp.Width = 105;
+
+            Label lblRevIds = new Label() { Text = "FSNs / ASINs / URLs (comma separated):", ForeColor = TextSecondary, AutoSize = true, Location = new Point(136, 36) };
+            _txtReviewsIds = CreateInputBox("", 375, new Point(136, 58));
+
+            Label lblRevDays = new Label() { Text = "Lookback Days:", ForeColor = TextSecondary, AutoSize = true, Location = new Point(528, 36) };
+            _numReviewsDays = new NumericUpDown();
+            _numReviewsDays.Minimum = 1; _numReviewsDays.Maximum = 3650; _numReviewsDays.Value = 90;
+            _numReviewsDays.BackColor = BgInput; _numReviewsDays.ForeColor = TextPrimary;
+            _numReviewsDays.Location = new Point(528, 58);
+            _numReviewsDays.Width = 72;
+
+            _btnStartReviews = CreateButton("Start Reviews Scrape", AccentTealBtn, 170);
+            _btnStartReviews.Location = new Point(620, 52);
+            _btnStartReviews.Click += new EventHandler(BtnStartReviews_Click);
+
+            cardRev.Controls.AddRange(new Control[] {
+                lblRevMp, _cmbReviewsMp, lblRevIds, _txtReviewsIds, lblRevDays, _numReviewsDays, _btnStartReviews
+            });
+
+            root.Controls.AddRange(new Control[] { hdr, sub, cardFk, cardAmz, cardMyn, cardRev });
+            _tabWorkers.Controls.Add(root);
         }
 
         private void BuildSchedulerTab()
@@ -448,58 +796,48 @@ namespace FlipkartScraperDesktop
 
             Label title = new Label();
             title.Text = "Automated Background Scheduler";
-            title.Font = new Font("Segoe UI", 14F, FontStyle.Bold);
-            title.ForeColor = Color.FromArgb(56, 189, 248);
+            title.Font = new Font("Segoe UI", 13.5F, FontStyle.Bold);
+            title.ForeColor = TextPrimary;
             title.AutoSize = true;
             title.Location = new Point(30, 20);
 
             Label desc = new Label();
-            desc.Text = "Configure daily times when the worker will automatically run Flipkart Offer and Price scraping.\nAll data is pushed in real time into Hostinger VPS PostgreSQL.";
-            desc.ForeColor = Color.FromArgb(148, 163, 184);
+            desc.Text = "Configure daily times when the worker will automatically run Flipkart Offer and Price scraping.\nAll data is pushed in real time into the shared PostgreSQL database.";
+            desc.ForeColor = TextSecondary;
             desc.AutoSize = true;
-            desc.Location = new Point(30, 55);
+            desc.Location = new Point(30, 52);
 
             _chkSchedulerEnabled = new CheckBox();
             _chkSchedulerEnabled.Text = "Enable Automated Daily Scheduling";
             _chkSchedulerEnabled.Checked = true;
             _chkSchedulerEnabled.Font = new Font("Segoe UI", 10F, FontStyle.Bold);
-            _chkSchedulerEnabled.ForeColor = Color.FromArgb(16, 185, 129);
+            _chkSchedulerEnabled.ForeColor = AccentTeal;
             _chkSchedulerEnabled.AutoSize = true;
-            _chkSchedulerEnabled.Location = new Point(30, 110);
+            _chkSchedulerEnabled.Location = new Point(30, 108);
 
             Label lblOffer = new Label();
             lblOffer.Text = "Daily Offer Scrape Time (IST):";
-            lblOffer.ForeColor = Color.White;
+            lblOffer.ForeColor = TextPrimary;
             lblOffer.Location = new Point(30, 155);
             lblOffer.AutoSize = true;
 
-            _txtOfferTime = new TextBox();
-            _txtOfferTime.Text = "09:00";
-            _txtOfferTime.Size = new Size(100, 25);
-            _txtOfferTime.Location = new Point(240, 152);
-            _txtOfferTime.BackColor = Color.FromArgb(30, 41, 59);
-            _txtOfferTime.ForeColor = Color.White;
+            _txtOfferTime = CreateInputBox("09:00", 100, new Point(240, 152));
 
             Label lblPrice = new Label();
             lblPrice.Text = "Daily Price Scrape Time (IST):";
-            lblPrice.ForeColor = Color.White;
+            lblPrice.ForeColor = TextPrimary;
             lblPrice.Location = new Point(30, 195);
             lblPrice.AutoSize = true;
 
-            _txtPriceTime = new TextBox();
-            _txtPriceTime.Text = "11:00";
-            _txtPriceTime.Size = new Size(100, 25);
-            _txtPriceTime.Location = new Point(240, 192);
-            _txtPriceTime.BackColor = Color.FromArgb(30, 41, 59);
-            _txtPriceTime.ForeColor = Color.White;
+            _txtPriceTime = CreateInputBox("11:00", 100, new Point(240, 192));
 
             _lblNextSchedule = new Label();
-            _lblNextSchedule.Text = "Next Scheduled Event: Offers @ 09:00 AM IST | Prices @ 11:00 AM IST";
-            _lblNextSchedule.ForeColor = Color.FromArgb(56, 189, 248);
+            _lblNextSchedule.Text = "Configured Schedule: Offers @ 09:00 AM IST | Prices @ 11:00 AM IST";
+            _lblNextSchedule.ForeColor = AccentTeal;
             _lblNextSchedule.AutoSize = true;
             _lblNextSchedule.Location = new Point(30, 240);
 
-            _btnSaveSchedule = CreateButton("Save Scheduler Configuration", Color.FromArgb(16, 185, 129), 230);
+            _btnSaveSchedule = CreateButton("Save Scheduler Configuration", AccentTealBtn, 230);
             _btnSaveSchedule.Location = new Point(30, 280);
             _btnSaveSchedule.Click += new EventHandler(BtnSaveSchedule_Click);
 
@@ -517,36 +855,36 @@ namespace FlipkartScraperDesktop
 
             Label title = new Label();
             title.Text = "Flipkart Seller Hub Session";
-            title.Font = new Font("Segoe UI", 14F, FontStyle.Bold);
-            title.ForeColor = Color.FromArgb(245, 158, 11);
+            title.Font = new Font("Segoe UI", 13.5F, FontStyle.Bold);
+            title.ForeColor = TextPrimary;
             title.AutoSize = true;
             title.Location = new Point(30, 20);
 
             Label desc = new Label();
-            desc.Text = "Offer scraping requires an active seller session to download promotions files.\nClick the button below to launch a dedicated browser window to complete your Flipkart Seller login.\nOnce logged in, cookies sync automatically to the Hostinger VPS database.";
-            desc.ForeColor = Color.FromArgb(148, 163, 184);
+            desc.Text = "Offer scraping requires an active seller session to download promotion files.\nLaunch a local Chrome window to sign in, or sync encrypted cookies with the shared web console.";
+            desc.ForeColor = TextSecondary;
             desc.AutoSize = true;
-            desc.Location = new Point(30, 55);
+            desc.Location = new Point(30, 52);
 
             _lblSellerStatus = new Label();
             _lblSellerStatus.Text = "Session Status: Validated Active";
             _lblSellerStatus.Font = new Font("Segoe UI", 11F, FontStyle.Bold);
-            _lblSellerStatus.ForeColor = Color.FromArgb(16, 185, 129);
+            _lblSellerStatus.ForeColor = StatusOk;
             _lblSellerStatus.AutoSize = true;
-            _lblSellerStatus.Location = new Point(30, 130);
+            _lblSellerStatus.Location = new Point(30, 124);
 
             _lblSellerLastLogin = new Label();
             _lblSellerLastLogin.Text = "Last Validated: Today";
-            _lblSellerLastLogin.ForeColor = Color.FromArgb(203, 213, 225);
+            _lblSellerLastLogin.ForeColor = TextSecondary;
             _lblSellerLastLogin.AutoSize = true;
-            _lblSellerLastLogin.Location = new Point(30, 160);
+            _lblSellerLastLogin.Location = new Point(30, 152);
 
-            _btnLaunchSellerHub = CreateButton("🔑 Open Flipkart Seller Hub in Chrome", Color.FromArgb(245, 158, 11), 300);
-            _btnLaunchSellerHub.Location = new Point(30, 200);
+            _btnLaunchSellerHub = CreateButton("Open Flipkart Seller Hub in Chrome", AccentTealBtn, 290);
+            _btnLaunchSellerHub.Location = new Point(30, 196);
             _btnLaunchSellerHub.Click += new EventHandler(delegate(object s, EventArgs e) { TriggerApi("sessions/flipkart/login", "{\"mode\":\"manual\"}"); });
 
-            _btnSyncSellerCookies = CreateButton("🔄 Sync Agent & Config Now", Color.FromArgb(51, 65, 85), 240);
-            _btnSyncSellerCookies.Location = new Point(340, 200);
+            _btnSyncSellerCookies = CreateButton("Sync Agent & Config Now", BtnNeutral, 220);
+            _btnSyncSellerCookies.Location = new Point(334, 196);
             _btnSyncSellerCookies.Click += new EventHandler(delegate(object s, EventArgs e) { TriggerApi("agent/sync", "{}"); });
 
             pnl.Controls.AddRange(new Control[] {
@@ -563,98 +901,83 @@ namespace FlipkartScraperDesktop
 
             Label title = new Label();
             title.Text = "Worker Configuration & PostgreSQL Settings";
-            title.Font = new Font("Segoe UI", 14F, FontStyle.Bold);
-            title.ForeColor = Color.FromArgb(139, 92, 246);
+            title.Font = new Font("Segoe UI", 13.5F, FontStyle.Bold);
+            title.ForeColor = TextPrimary;
             title.AutoSize = true;
             title.Location = new Point(30, 20);
 
             Label lblSrv = new Label();
             lblSrv.Text = "Web Server URL (shared control plane):";
-            lblSrv.ForeColor = Color.White;
-            lblSrv.Location = new Point(30, 52);
+            lblSrv.ForeColor = TextSecondary;
+            lblSrv.Location = new Point(30, 54);
             lblSrv.AutoSize = true;
 
-            _txtServerUrl = new TextBox();
-            _txtServerUrl.Text = _serverUrl;
-            _txtServerUrl.Size = new Size(650, 25);
-            _txtServerUrl.Location = new Point(30, 74);
-            _txtServerUrl.BackColor = Color.FromArgb(30, 41, 59);
-            _txtServerUrl.ForeColor = Color.White;
+            _txtServerUrl = CreateInputBox(_serverUrl, 640, new Point(30, 76));
 
             Label lblDb = new Label();
             lblDb.Text = "PostgreSQL Connection String (leave blank if granted by server):";
-            lblDb.ForeColor = Color.White;
-            lblDb.Location = new Point(30, 110);
+            lblDb.ForeColor = TextSecondary;
+            lblDb.Location = new Point(30, 114);
             lblDb.AutoSize = true;
 
-            _txtDbUrl = new TextBox();
-            _txtDbUrl.Text = "";
-            _txtDbUrl.Size = new Size(650, 25);
-            _txtDbUrl.Location = new Point(30, 132);
-            _txtDbUrl.BackColor = Color.FromArgb(30, 41, 59);
-            _txtDbUrl.ForeColor = Color.White;
+            _txtDbUrl = CreateInputBox("", 640, new Point(30, 136));
 
-            _btnTestDb = CreateButton("Test DB Connection", Color.FromArgb(51, 65, 85), 180);
-            _btnTestDb.Location = new Point(690, 130);
+            _btnTestDb = CreateButton("Test DB Connection", BtnNeutral, 180);
+            _btnTestDb.Location = new Point(684, 132);
             _btnTestDb.Click += new EventHandler(BtnTestDb_Click);
 
             Label lblW = new Label();
             lblW.Text = "Price Scraper Workers (Concurrency):";
-            lblW.ForeColor = Color.White;
-            lblW.Location = new Point(30, 174);
+            lblW.ForeColor = TextPrimary;
+            lblW.Location = new Point(30, 178);
             lblW.AutoSize = true;
 
             _numWorkers = new NumericUpDown();
             _numWorkers.Minimum = 1; _numWorkers.Maximum = 8; _numWorkers.Value = 3;
-            _numWorkers.Location = new Point(270, 172);
-            _numWorkers.BackColor = Color.FromArgb(30, 41, 59);
-            _numWorkers.ForeColor = Color.White;
+            _numWorkers.Location = new Point(270, 176);
+            _numWorkers.BackColor = BgInput;
+            _numWorkers.ForeColor = TextPrimary;
 
             Label lblB = new Label();
             lblB.Text = "Price Batch Size:";
-            lblB.ForeColor = Color.White;
-            lblB.Location = new Point(30, 210);
+            lblB.ForeColor = TextPrimary;
+            lblB.Location = new Point(30, 214);
             lblB.AutoSize = true;
 
             _numBatchSize = new NumericUpDown();
             _numBatchSize.Minimum = 10; _numBatchSize.Maximum = 200; _numBatchSize.Value = 60;
-            _numBatchSize.Location = new Point(270, 208);
-            _numBatchSize.BackColor = Color.FromArgb(30, 41, 59);
-            _numBatchSize.ForeColor = Color.White;
+            _numBatchSize.Location = new Point(270, 212);
+            _numBatchSize.BackColor = BgInput;
+            _numBatchSize.ForeColor = TextPrimary;
 
             Label lblStg = new Label();
             lblStg.Text = "Local Staging Directory (Auto-Cleaned after DB push):";
-            lblStg.ForeColor = Color.White;
-            lblStg.Location = new Point(30, 246);
+            lblStg.ForeColor = TextSecondary;
+            lblStg.Location = new Point(30, 250);
             lblStg.AutoSize = true;
 
-            _txtStagingPath = new TextBox();
-            _txtStagingPath.Text = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "data", "staging");
-            _txtStagingPath.Size = new Size(500, 25);
-            _txtStagingPath.Location = new Point(30, 268);
+            _txtStagingPath = CreateInputBox(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "data", "staging"), 500, new Point(30, 272));
             _txtStagingPath.ReadOnly = true;
-            _txtStagingPath.BackColor = Color.FromArgb(30, 41, 59);
-            _txtStagingPath.ForeColor = Color.White;
 
-            _btnOpenStagingDir = CreateButton("Open Staging Folder", Color.FromArgb(51, 65, 85), 160);
-            _btnOpenStagingDir.Location = new Point(540, 266);
+            _btnOpenStagingDir = CreateButton("Open Staging Folder", BtnNeutral, 160);
+            _btnOpenStagingDir.Location = new Point(544, 268);
             _btnOpenStagingDir.Click += new EventHandler(delegate(object s, EventArgs e) {
                 if (!Directory.Exists(_txtStagingPath.Text)) Directory.CreateDirectory(_txtStagingPath.Text);
                 Process.Start("explorer.exe", _txtStagingPath.Text);
             });
 
-            _btnSaveSettings = CreateButton("Save Settings", Color.FromArgb(16, 185, 129), 160);
-            _btnSaveSettings.Location = new Point(30, 316);
+            _btnSaveSettings = CreateButton("Save Settings", AccentTealBtn, 160);
+            _btnSaveSettings.Location = new Point(30, 320);
             _btnSaveSettings.Click += new EventHandler(BtnSaveSettings_Click);
 
-            _btnCheckUpdates = CreateButton("🚀 Check for Updates", Color.FromArgb(14, 165, 233), 180);
-            _btnCheckUpdates.Location = new Point(205, 316);
+            _btnCheckUpdates = CreateButton("Check for Updates", BtnNeutral, 180);
+            _btnCheckUpdates.Location = new Point(204, 320);
             _btnCheckUpdates.Click += new EventHandler(BtnCheckUpdates_Click);
 
             _lblUpdateStatus = new Label();
             _lblUpdateStatus.Text = "Server: " + _serverUrl + " | Checking worker version...";
-            _lblUpdateStatus.ForeColor = Color.FromArgb(148, 163, 184);
-            _lblUpdateStatus.Location = new Point(30, 362);
+            _lblUpdateStatus.ForeColor = TextSecondary;
+            _lblUpdateStatus.Location = new Point(30, 366);
             _lblUpdateStatus.AutoSize = true;
 
             pnl.Controls.AddRange(new Control[] {
@@ -667,22 +990,29 @@ namespace FlipkartScraperDesktop
         private Panel CreateCard(string title, string initialVal, Color valColor, out Label valLabel)
         {
             Panel p = new Panel();
-            p.BackColor = Color.FromArgb(30, 41, 59);
+            p.BackColor = BgCard;
             p.Padding = new Padding(10, 8, 10, 8);
+            p.Paint += new PaintEventHandler(delegate(object s, PaintEventArgs pe)
+            {
+                using (Pen borderPen = new Pen(BorderSubtle, 1))
+                {
+                    pe.Graphics.DrawRectangle(borderPen, 0, 0, p.Width - 1, p.Height - 1);
+                }
+            });
 
             Label lblT = new Label();
             lblT.Text = title;
-            lblT.Font = new Font("Segoe UI", 7.5F, FontStyle.Bold);
-            lblT.ForeColor = Color.FromArgb(148, 163, 184);
+            lblT.Font = new Font("Segoe UI", 7.25F, FontStyle.Bold);
+            lblT.ForeColor = TextSecondary;
             lblT.Dock = DockStyle.Top;
             lblT.Height = 16;
 
             Label lblV = new Label();
             lblV.Text = initialVal;
-            lblV.Font = new Font("Segoe UI", 15F, FontStyle.Bold);
+            lblV.Font = new Font("Segoe UI", 14.5F, FontStyle.Bold);
             lblV.ForeColor = valColor;
             lblV.Dock = DockStyle.Bottom;
-            lblV.Height = 36;
+            lblV.Height = 34;
 
             p.Controls.Add(lblV);
             p.Controls.Add(lblT);
@@ -690,16 +1020,54 @@ namespace FlipkartScraperDesktop
             return p;
         }
 
+        private Panel CreateSectionPanel(int x, int y, int w, int h, string heading)
+        {
+            Panel p = new Panel();
+            p.Location = new Point(x, y);
+            p.Size = new Size(w, h);
+            p.BackColor = BgCard;
+            p.Paint += new PaintEventHandler(delegate(object s, PaintEventArgs pe)
+            {
+                using (Pen borderPen = new Pen(BorderSubtle, 1))
+                {
+                    pe.Graphics.DrawRectangle(borderPen, 0, 0, p.Width - 1, p.Height - 1);
+                }
+            });
+
+            Label lbl = new Label();
+            lbl.Text = heading;
+            lbl.Font = new Font("Segoe UI", 10F, FontStyle.Bold);
+            lbl.ForeColor = TextPrimary;
+            lbl.AutoSize = true;
+            lbl.Location = new Point(16, 12);
+            p.Controls.Add(lbl);
+            return p;
+        }
+
+        private TextBox CreateInputBox(string initialText, int width, Point loc)
+        {
+            TextBox tb = new TextBox();
+            tb.Text = initialText;
+            tb.Size = new Size(width, 25);
+            tb.Location = loc;
+            tb.BackColor = BgInput;
+            tb.ForeColor = TextPrimary;
+            tb.BorderStyle = BorderStyle.FixedSingle;
+            tb.Font = new Font("Segoe UI", 9.25F, FontStyle.Regular);
+            return tb;
+        }
+
         private Button CreateButton(string text, Color bg, int width)
         {
             Button b = new Button();
             b.Text = text;
-            b.Size = new Size(width, 36);
+            b.Size = new Size(width, 34);
             b.FlatStyle = FlatStyle.Flat;
             b.BackColor = bg;
-            b.ForeColor = Color.White;
-            b.Font = new Font("Segoe UI", 9F, FontStyle.Bold);
-            b.FlatAppearance.BorderSize = 0;
+            b.ForeColor = TextPrimary;
+            b.Font = new Font("Segoe UI", 8.75F, FontStyle.Bold);
+            b.FlatAppearance.BorderColor = BorderSubtle;
+            b.FlatAppearance.BorderSize = 1;
             b.Cursor = Cursors.Hand;
             return b;
         }
@@ -880,6 +1248,20 @@ namespace FlipkartScraperDesktop
             try { return Convert.ToBoolean(parent[key]); } catch { return fallback; }
         }
 
+        private static List<Dictionary<string, object>> SafeDictList(Dictionary<string, object> parent, string key)
+        {
+            List<Dictionary<string, object>> list = new List<Dictionary<string, object>>();
+            if (parent == null || !parent.ContainsKey(key) || parent[key] == null) return list;
+            System.Collections.IEnumerable items = parent[key] as System.Collections.IEnumerable;
+            if (items == null) return list;
+            foreach (object item in items)
+            {
+                Dictionary<string, object> d = item as Dictionary<string, object>;
+                if (d != null) list.Add(d);
+            }
+            return list;
+        }
+
         private static string ExtractJsonError(string rawBody, string fallback)
         {
             Dictionary<string, object> parsed = SafeParseJson(rawBody);
@@ -905,15 +1287,18 @@ namespace FlipkartScraperDesktop
                     Dictionary<string, object> statsDict = new Dictionary<string, object>();
                     Dictionary<string, object> agentDict = new Dictionary<string, object>();
                     Dictionary<string, object> configDict = new Dictionary<string, object>();
+                    Dictionary<string, object> queueDict = new Dictionary<string, object>();
                     try { statsDict = SafeParseJson(HttpGet(_appUrl + "/api/stats")); } catch { }
                     try { agentDict = SafeParseJson(HttpGet(_appUrl + "/api/agent/status")); } catch { }
                     try { configDict = SafeParseJson(HttpGet(_appUrl + "/api/config")); } catch { }
+                    try { queueDict = SafeParseJson(HttpGet(_appUrl + "/api/queue/jobs")); } catch { }
 
                     Dictionary<string, object> bundle = new Dictionary<string, object>();
                     bundle.Add("status", statusDict);
                     bundle.Add("stats", statsDict);
                     bundle.Add("agentRoot", agentDict);
                     bundle.Add("config", configDict);
+                    bundle.Add("queue", queueDict);
 
                     this.BeginInvoke(new Action<Dictionary<string, object>>(UpdateDashboardUi), bundle);
                 }
@@ -921,8 +1306,8 @@ namespace FlipkartScraperDesktop
                 {
                     this.BeginInvoke(new Action(delegate()
                     {
-                        _lblDbStatus.Text = "● PostgreSQL: Offline";
-                        _lblDbStatus.ForeColor = Color.Red;
+                        _lblDbStatus.Text = "● DB: Offline";
+                        _lblDbStatus.ForeColor = StatusErr;
                     }));
                 }
             });
@@ -936,6 +1321,18 @@ namespace FlipkartScraperDesktop
                 Dictionary<string, object> statsData = SafeDict(bundle, "stats");
                 Dictionary<string, object> agentRoot = SafeDict(bundle, "agentRoot");
                 Dictionary<string, object> configData = SafeDict(bundle, "config");
+                Dictionary<string, object> queueData = SafeDict(bundle, "queue");
+
+                // 0. Engine, Queue Listener, and Browser health indicator
+                bool listenerOk = SafeBool(statusData, "queueListenerConnected", false);
+                bool browserOk = SafeBool(statusData, "browserDetected", true);
+                if (_lblEngineStatus != null)
+                {
+                    string qText = listenerOk ? "LISTEN" : "Polling";
+                    string bText = browserOk ? "Browser OK" : "No Browser";
+                    _lblEngineStatus.Text = string.Format("● Port {0} | {1} | {2}", _port, qText, bText);
+                    _lblEngineStatus.ForeColor = browserOk ? StatusOk : StatusWarn;
+                }
 
                 // 1. DB Status
                 Dictionary<string, object> db = SafeDict(statusData, "db");
@@ -943,10 +1340,10 @@ namespace FlipkartScraperDesktop
                 {
                     bool ok = SafeBool(db, "ok", false);
                     int lat = SafeInt(db, "latencyMs", 0);
-                    _lblDbStatus.Text = ok ? string.Format("● PostgreSQL: Online ({0}ms)", lat) : "● PostgreSQL: Error";
-                    _lblDbStatus.ForeColor = ok ? Color.FromArgb(16, 185, 129) : Color.Red;
+                    _lblDbStatus.Text = ok ? string.Format("● DB: Online ({0}ms)", lat) : "● DB: Error";
+                    _lblDbStatus.ForeColor = ok ? StatusOk : StatusErr;
                     _valDbHealth.Text = ok ? string.Format("{0}ms", lat) : "Offline";
-                    _valDbHealth.ForeColor = ok ? Color.FromArgb(16, 185, 129) : Color.Red;
+                    _valDbHealth.ForeColor = ok ? StatusOk : StatusErr;
                 }
 
                 // 2. KPI Counts from /api/stats
@@ -1021,14 +1418,14 @@ namespace FlipkartScraperDesktop
                     if (signedInNow)
                     {
                         _userEmail = !string.IsNullOrEmpty(email) ? email : "Signed In";
-                        _lblUser.Text = "👤 " + _userEmail + " [" + stateStr + "]";
-                        _lblUser.ForeColor = stateStr == "connected" ? Color.FromArgb(52, 211, 153) : Color.FromArgb(251, 191, 36);
+                        _lblUser.Text = _userEmail + " [" + stateStr + "]";
+                        _lblUser.ForeColor = stateStr == "connected" ? StatusOk : StatusWarn;
                         _btnSignOut.Text = "Sign Out";
                     }
                     else
                     {
-                        _lblUser.Text = "🔒 Not Signed In";
-                        _lblUser.ForeColor = Color.FromArgb(248, 113, 113);
+                        _lblUser.Text = "Not Signed In";
+                        _lblUser.ForeColor = StatusErr;
                         _btnSignOut.Text = "Sign In";
                     }
 
@@ -1043,9 +1440,13 @@ namespace FlipkartScraperDesktop
                 {
                     _isSignedIn = true;
                     _userEmail = SafeStr(statusUser, "email", "Signed In");
-                    _lblUser.Text = "👤 " + _userEmail;
+                    _lblUser.Text = _userEmail;
+                    _lblUser.ForeColor = StatusOk;
                     _btnSignOut.Text = "Sign Out";
                 }
+
+                // 6b. Server Request Queue & Inline OTP Detection
+                UpdateQueueUi(queueData, agentRoot, listenerOk);
 
                 // 7. Initial sync of Scheduler & Settings inputs when not actively focused
                 Dictionary<string, object> sched = SafeDict(agentRoot, "scheduler");
@@ -1084,6 +1485,309 @@ namespace FlipkartScraperDesktop
                 }
             }
             catch { }
+        }
+
+        private void UpdateQueueUi(Dictionary<string, object> queueData, Dictionary<string, object> agentRoot, bool listenerOk)
+        {
+            List<Dictionary<string, object>> jobs = SafeDictList(queueData, "jobs");
+            Dictionary<string, object> summary = SafeDict(queueData, "summary");
+
+            if (_lblQueueSummary != null)
+            {
+                if (summary != null)
+                {
+                    int qRun = SafeInt(summary, "running", 0);
+                    int qWait = SafeInt(summary, "queued", 0);
+                    int qOtp = SafeInt(summary, "awaitingOtp", 0);
+                    int qDone = SafeInt(summary, "completedToday", 0);
+                    int qFail = SafeInt(summary, "failedToday", 0);
+                    bool qListen = SafeBool(summary, "listenerConnected", listenerOk);
+                    string mode = qListen ? "LISTEN active" : "Polling";
+                    _lblQueueSummary.Text = string.Format(
+                        "{0} | {1} running · {2} queued · {3} awaiting OTP · {4} done · {5} failed",
+                        mode, qRun, qWait, qOtp, qDone, qFail);
+                }
+                else
+                {
+                    _lblQueueSummary.Text = "Waiting for PostgreSQL job queue snapshot...";
+                }
+            }
+
+            Dictionary<string, object> firstOtpJob = null;
+            if (_lvQueue != null)
+            {
+                string prevTagKey = _lvQueue.SelectedItems.Count > 0 ? Convert.ToString(_lvQueue.SelectedItems[0].Tag) : "";
+                string prevPrefix = "";
+                if (!string.IsNullOrEmpty(prevTagKey))
+                {
+                    string[] pParts = prevTagKey.Split('|');
+                    if (pParts.Length >= 2) prevPrefix = pParts[0] + "|" + pParts[1] + "|";
+                }
+
+                _lvQueue.BeginUpdate();
+                _lvQueue.Items.Clear();
+
+                foreach (Dictionary<string, object> job in jobs)
+                {
+                    string key = SafeStr(job, "key", "");
+                    int idVal = SafeInt(job, "id", 0);
+                    string label = SafeStr(job, "label", key);
+                    string status = SafeStr(job, "status", "unknown");
+                    int proc = SafeInt(job, "processed", 0);
+                    int tot = SafeInt(job, "total", 0);
+                    string trig = SafeStr(job, "triggeredBy", "server");
+                    bool thisDev = SafeBool(job, "thisDevice", false);
+                    string devId = SafeStr(job, "claimedByDevice", "");
+                    string err = SafeStr(job, "errorMessage", "");
+                    bool waitOtp = SafeBool(job, "waitingOtp", false) || status == "awaiting_otp";
+
+                    if (waitOtp && firstOtpJob == null) firstOtpJob = job;
+
+                    string progressTxt = tot > 0
+                        ? string.Format("{0}/{1} ({2}%)", proc, tot, Math.Min(100, (int)Math.Round(proc * 100.0 / tot)))
+                        : (proc > 0 ? string.Format("{0} done", proc) : "--");
+                    string execTxt = thisDev ? "This PC" : (string.IsNullOrEmpty(devId) ? "Unclaimed" : devId);
+                    string tsRaw = SafeStr(job, "finishedAt", SafeStr(job, "claimedAt", SafeStr(job, "startedAt", "")));
+                    string tsShort = "--";
+                    DateTime parsedDt;
+                    if (!string.IsNullOrEmpty(tsRaw) && DateTime.TryParse(tsRaw, out parsedDt))
+                    {
+                        tsShort = parsedDt.ToLocalTime().ToString("HH:mm:ss");
+                    }
+
+                    ListViewItem lvi = new ListViewItem("#" + idVal);
+                    lvi.SubItems.Add(label);
+                    lvi.SubItems.Add(status);
+                    lvi.SubItems.Add(progressTxt);
+                    lvi.SubItems.Add(trig);
+                    lvi.SubItems.Add(execTxt);
+                    lvi.SubItems.Add(tsShort);
+                    lvi.SubItems.Add(string.IsNullOrEmpty(err) ? (waitOtp ? "Waiting for Seller OTP" : "") : err);
+                    lvi.Tag = string.Format("{0}|{1}|{2}|{3}", key, idVal, waitOtp ? "1" : "0", label);
+
+                    if (waitOtp) lvi.ForeColor = StatusWarn;
+                    else if (status == "running" || status == "pending" || status == "queued") lvi.ForeColor = AccentTeal;
+                    else if (status == "failed" || status == "error") lvi.ForeColor = StatusErr;
+                    else if (status == "success") lvi.ForeColor = StatusOk;
+                    else lvi.ForeColor = TextSecondary;
+
+                    string itemPrefix = key + "|" + idVal + "|";
+                    if (!string.IsNullOrEmpty(prevPrefix) && itemPrefix == prevPrefix)
+                    {
+                        lvi.Selected = true;
+                    }
+                    _lvQueue.Items.Add(lvi);
+                }
+                _lvQueue.EndUpdate();
+            }
+
+            if (_pnlOtpBanner != null && _lblOtpBanner != null)
+            {
+                if (firstOtpJob != null)
+                {
+                    string otpJobKey = SafeStr(firstOtpJob, "key", "");
+                    int otpJobId = SafeInt(firstOtpJob, "id", 0);
+                    string otpLabel = SafeStr(firstOtpJob, "label", otpJobKey);
+                    _otpKind = otpJobKey;
+                    _otpTarget = otpJobId.ToString();
+                    _lblOtpBanner.Text = string.Format("OTP Verification Waiting: {0} #{1} needs a Seller Hub OTP code.", otpLabel, otpJobId);
+                    if (!_pnlOtpBanner.Visible)
+                    {
+                        _pnlOtpBanner.Visible = true;
+                        if (_tabControl != null && _tabControl.SelectedTab == _tabDashboard && _txtOtpCode != null && !_txtOtpCode.Focused)
+                        {
+                            _txtOtpCode.Focus();
+                        }
+                    }
+                }
+                else
+                {
+                    List<Dictionary<string, object>> pendingMp = SafeDictList(agentRoot, "otpPending");
+                    if (pendingMp.Count > 0)
+                    {
+                        string mp = SafeStr(pendingMp[0], "marketplace", "flipkart");
+                        _otpKind = "session";
+                        _otpTarget = mp;
+                        _lblOtpBanner.Text = string.Format("OTP Verification Waiting: {0} marketplace sign-in needs an OTP code.", mp);
+                        _pnlOtpBanner.Visible = true;
+                    }
+                    else
+                    {
+                        _otpKind = "";
+                        _otpTarget = "";
+                        _pnlOtpBanner.Visible = false;
+                    }
+                }
+            }
+        }
+
+        private void SubmitOtpForTarget(string kind, string target, string code)
+        {
+            string cleanCode = code != null ? code.Trim() : "";
+            if (string.IsNullOrEmpty(cleanCode) || cleanCode.Length < 4)
+            {
+                MessageBox.Show("Please enter the 4-8 digit OTP code.", "Invalid OTP", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            string endpoint;
+            string payloadJson;
+            JavaScriptSerializer js = new JavaScriptSerializer();
+            Dictionary<string, object> p = new Dictionary<string, object>();
+
+            if (kind == "session")
+            {
+                endpoint = "sessions/" + (string.IsNullOrEmpty(target) ? "flipkart" : target) + "/otp";
+                p.Add("code", cleanCode);
+            }
+            else if (kind == "activeListings")
+            {
+                int aid = 0;
+                int.TryParse(target, out aid);
+                endpoint = "active-listings/otp";
+                p.Add("jobId", aid);
+                p.Add("code", cleanCode);
+            }
+            else
+            {
+                int rid = 0;
+                int.TryParse(target, out rid);
+                endpoint = "recalls/otp";
+                p.Add("jobId", rid);
+                p.Add("code", cleanCode);
+            }
+            payloadJson = js.Serialize(p);
+            if (_txtOtpCode != null) _txtOtpCode.Text = "";
+            TriggerApi(endpoint, payloadJson);
+        }
+
+        private void BtnSubmitOtp_Click(object sender, EventArgs e)
+        {
+            if (string.IsNullOrEmpty(_otpKind))
+            {
+                MessageBox.Show("No worker job or login is currently awaiting an OTP.", "No Pending OTP", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            SubmitOtpForTarget(_otpKind, _otpTarget, _txtOtpCode != null ? _txtOtpCode.Text : "");
+        }
+
+        private void BtnQueuePoll_Click(object sender, EventArgs e)
+        {
+            TriggerApi("queue/poll", "{}");
+        }
+
+        private void BtnQueueSubmitOtp_Click(object sender, EventArgs e)
+        {
+            string kind = _otpKind;
+            string target = _otpTarget;
+            string label = "Pending Job";
+
+            if (_lvQueue != null && _lvQueue.SelectedItems.Count > 0)
+            {
+                string rawTag = Convert.ToString(_lvQueue.SelectedItems[0].Tag);
+                string[] parts = rawTag.Split('|');
+                if (parts.Length >= 4 && parts[2] == "1")
+                {
+                    kind = parts[0];
+                    target = parts[1];
+                    label = parts[3] + " #" + parts[1];
+                }
+            }
+
+            if (string.IsNullOrEmpty(kind))
+            {
+                MessageBox.Show("No active queue job or login is awaiting an OTP.", "No Pending OTP", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+
+            Form dlg = new Form();
+            dlg.Text = "Submit Seller OTP — " + label;
+            dlg.Size = new Size(360, 175);
+            dlg.StartPosition = FormStartPosition.CenterParent;
+            dlg.FormBorderStyle = FormBorderStyle.FixedDialog;
+            dlg.MaximizeBox = false;
+            dlg.MinimizeBox = false;
+            dlg.BackColor = BgBase;
+            dlg.ForeColor = TextPrimary;
+
+            Label lbl = new Label() { Text = "Enter Seller Hub OTP code:", Location = new Point(20, 16), AutoSize = true, ForeColor = TextSecondary };
+            TextBox tb = CreateInputBox("", 300, new Point(20, 42));
+            tb.MaxLength = 10;
+            tb.Font = new Font("Consolas", 12F, FontStyle.Bold);
+
+            Button okBtn = CreateButton("Submit OTP", AccentTealBtn, 300);
+            okBtn.Location = new Point(20, 84);
+            dlg.AcceptButton = okBtn;
+            okBtn.Click += new EventHandler(delegate(object s, EventArgs ev)
+            {
+                string code = tb.Text.Trim();
+                if (string.IsNullOrEmpty(code) || code.Length < 4)
+                {
+                    MessageBox.Show("Enter the 4-8 digit OTP code.", "Invalid OTP", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+                dlg.Close();
+                SubmitOtpForTarget(kind, target, code);
+            });
+
+            dlg.Controls.AddRange(new Control[] { lbl, tb, okBtn });
+            dlg.ShowDialog(this);
+        }
+
+        private void BtnQueueCancel_Click(object sender, EventArgs e)
+        {
+            if (_lvQueue == null || _lvQueue.SelectedItems.Count == 0)
+            {
+                MessageBox.Show("Select a queued or running job in the table first.", "No Job Selected", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            string rawTag = Convert.ToString(_lvQueue.SelectedItems[0].Tag);
+            string[] parts = rawTag.Split('|');
+            if (parts.Length < 2) return;
+            TriggerApi("queue/jobs/" + parts[0] + "/" + parts[1] + "/cancel", "{}");
+        }
+
+        private void BtnStartAmazon_Click(object sender, EventArgs e)
+        {
+            string raw = _txtAmazonAsins != null ? _txtAmazonAsins.Text.Trim() : "";
+            if (string.IsNullOrEmpty(raw))
+            {
+                MessageBox.Show("Enter at least one 10-character Amazon ASIN (e.g. B08N5WRWNW).", "ASINs Required", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            Dictionary<string, object> payload = new Dictionary<string, object>();
+            payload.Add("rawText", raw);
+            payload.Add("mode", _cmbAmazonMode != null && _cmbAmazonMode.SelectedItem != null ? Convert.ToString(_cmbAmazonMode.SelectedItem) : "fast");
+            payload.Add("workers", _numAmazonWorkers != null ? (int)_numAmazonWorkers.Value : 3);
+            JavaScriptSerializer js = new JavaScriptSerializer();
+            TriggerApi("amazon/start", js.Serialize(payload));
+        }
+
+        private void BtnStartMyntra_Click(object sender, EventArgs e)
+        {
+            Dictionary<string, object> payload = new Dictionary<string, object>();
+            string u = _txtMyntraUrl != null ? _txtMyntraUrl.Text.Trim() : "";
+            if (!string.IsNullOrEmpty(u)) payload.Add("startUrl", u);
+            payload.Add("maxPages", _numMyntraPages != null ? (int)_numMyntraPages.Value : 5);
+            JavaScriptSerializer js = new JavaScriptSerializer();
+            TriggerApi("myntra/start", js.Serialize(payload));
+        }
+
+        private void BtnStartReviews_Click(object sender, EventArgs e)
+        {
+            string raw = _txtReviewsIds != null ? _txtReviewsIds.Text.Trim() : "";
+            if (string.IsNullOrEmpty(raw))
+            {
+                MessageBox.Show("Enter one or more FSNs, ASINs, or product URLs.", "Product IDs Required", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            string[] tokens = raw.Split(new char[] { ',', '\r', '\n', ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+            Dictionary<string, object> payload = new Dictionary<string, object>();
+            payload.Add("marketplace", _cmbReviewsMp != null && _cmbReviewsMp.SelectedItem != null ? Convert.ToString(_cmbReviewsMp.SelectedItem) : "flipkart");
+            payload.Add("identifiers", tokens);
+            payload.Add("lookbackDays", _numReviewsDays != null ? (int)_numReviewsDays.Value : 90);
+            JavaScriptSerializer js = new JavaScriptSerializer();
+            TriggerApi("reviews/start", js.Serialize(payload));
         }
 
         private void TriggerApi(string endpoint)
@@ -1249,7 +1953,7 @@ namespace FlipkartScraperDesktop
                         _authToken = token;
                         _isSignedIn = true;
                         _userEmail = !string.IsNullOrEmpty(email) ? email : "Signed In";
-                        _lblUser.Text = "👤 " + _userEmail;
+                        _lblUser.Text = _userEmail;
                         _btnSignOut.Text = "Sign Out";
                     }
                 }
@@ -1271,10 +1975,10 @@ namespace FlipkartScraperDesktop
                         _isSignedIn = false;
                         string tokenPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "data", "auth-token.json");
                         try { if (File.Exists(tokenPath)) File.Delete(tokenPath); } catch { }
-                        _lblUser.Text = "🔒 Not Signed In";
-                        _lblUser.ForeColor = Color.FromArgb(248, 113, 113);
+                        _lblUser.Text = "Not Signed In";
+                        _lblUser.ForeColor = StatusErr;
                         _btnSignOut.Text = "Sign In";
-                        AppendLog("AUTH", "Signed out successfully.", Color.Yellow);
+                        AppendLog("AUTH", "Signed out successfully.", StatusWarn);
                         RefreshStatus();
                     }));
                 });
@@ -1294,18 +1998,21 @@ namespace FlipkartScraperDesktop
             dlg.FormBorderStyle = FormBorderStyle.FixedDialog;
             dlg.MaximizeBox = false;
             dlg.MinimizeBox = false;
-            dlg.BackColor = Color.FromArgb(15, 23, 42);
-            dlg.ForeColor = Color.White;
+            dlg.BackColor = BgBase;
+            dlg.ForeColor = TextPrimary;
 
-            Label lblSrvInfo = new Label() { Text = "Server: " + _serverUrl, Location = new Point(25, 14), AutoSize = true, ForeColor = Color.FromArgb(56, 189, 248) };
+            Label lblSrvInfo = new Label() { Text = "Server: " + _serverUrl, Location = new Point(25, 14), AutoSize = true, ForeColor = AccentTeal };
 
-            Label lblE = new Label() { Text = "Dashboard Email:", Location = new Point(25, 42), AutoSize = true, ForeColor = Color.White };
-            TextBox txtE = new TextBox() { Location = new Point(25, 64), Width = 370, BackColor = Color.FromArgb(30, 41, 59), ForeColor = Color.White, Text = _userEmail };
+            Label lblE = new Label() { Text = "Dashboard Email:", Location = new Point(25, 42), AutoSize = true, ForeColor = TextSecondary };
+            TextBox txtE = CreateInputBox(_userEmail, 370, new Point(25, 64));
 
-            Label lblP = new Label() { Text = "Password:", Location = new Point(25, 102), AutoSize = true, ForeColor = Color.White };
-            TextBox txtP = new TextBox() { Location = new Point(25, 124), Width = 370, PasswordChar = '●', BackColor = Color.FromArgb(30, 41, 59), ForeColor = Color.White, Text = "" };
+            Label lblP = new Label() { Text = "Password:", Location = new Point(25, 102), AutoSize = true, ForeColor = TextSecondary };
+            TextBox txtP = CreateInputBox("", 370, new Point(25, 124));
+            txtP.PasswordChar = '*';
 
-            Button btnSubmit = new Button() { Text = "Sign In", Location = new Point(25, 174), Width = 370, Height = 38, FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(16, 185, 129), ForeColor = Color.White };
+            Button btnSubmit = CreateButton("Sign In", AccentTealBtn, 370);
+            btnSubmit.Location = new Point(25, 174);
+            btnSubmit.Height = 38;
             dlg.AcceptButton = btnSubmit;
 
             btnSubmit.Click += new EventHandler(delegate(object s, EventArgs e)
@@ -1342,10 +2049,10 @@ namespace FlipkartScraperDesktop
                                 _authToken = token;
                                 _userEmail = signedEmail;
                                 _isSignedIn = true;
-                                _lblUser.Text = "👤 " + _userEmail;
-                                _lblUser.ForeColor = Color.FromArgb(52, 211, 153);
+                                _lblUser.Text = _userEmail;
+                                _lblUser.ForeColor = StatusOk;
                                 _btnSignOut.Text = "Sign Out";
-                                AppendLog("AUTH", "Successfully signed in as " + _userEmail + " via " + _serverUrl, Color.FromArgb(16, 185, 129));
+                                AppendLog("AUTH", "Successfully signed in as " + _userEmail + " via " + _serverUrl, StatusOk);
                                 RefreshStatus();
                                 dlg.Close();
                             }));
@@ -1562,7 +2269,7 @@ namespace FlipkartScraperDesktop
                             {
                                 AppendLog("UPDATER", "New update available: " + relName + " (" + relTag + ")", Color.LimeGreen);
                                 if (_lblUpdateStatus != null)
-                                    _lblUpdateStatus.Text = "⚡ Update available: " + relName + "! Click 'Check for Updates' to install.";
+                                    _lblUpdateStatus.Text = "Update available: " + relName + "! Click 'Check for Updates' to install.";
 
                                 DialogResult dr = MessageBox.Show(
                                     "A new version of Flipkart Scraper Desktop Worker is available!\n\n" +

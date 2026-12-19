@@ -274,6 +274,43 @@ async function run() {
     const amazonCall = claimedCalls.find((c) => c.worker === 'amazon');
     assert.deepStrictEqual(amazonCall.args.asins, ['B08N5WRWNW']);
 
+    // Verify cross-process Active Listings OTP DB relay (Web App -> Desktop Active Listings Worker)
+    await dbClient.query(`UPDATE active_listing_jobs SET status = 'awaiting_otp' WHERE id = $1`, [activeReq.json.jobId]);
+    const webOtpRes = await request(base, 'POST', '/api/listings-active/otp', {
+      cookie: adminCookie,
+      body: { jobId: activeReq.json.jobId, code: '739104' },
+    });
+    assert.strictEqual(webOtpRes.status, 200, `listings-active/otp failed: ${webOtpRes.text}`);
+    const relayRows = await dbClient.query(
+      'SELECT id, job_id, code, consumed_at FROM active_listings_otp_relay WHERE job_id = $1 ORDER BY id DESC LIMIT 1',
+      [activeReq.json.jobId]
+    );
+    assert.strictEqual(relayRows.rows.length, 1, 'active_listings_otp_relay row should exist');
+    assert.strictEqual(relayRows.rows[0].code, '739104');
+
+    const activeListingsWorker = require('../../desktop-worker/src/scraper/active-listings-worker');
+    const otpBus = require('../../src/utils/otp-bus');
+    let deliveredCode = null;
+    const otpPromise = otpBus.waitForOtp(`active_listings:${activeReq.json.jobId}`, 5000).then((c) => {
+      deliveredCode = c;
+      return c;
+    });
+    activeListingsWorker.isRunning = true;
+    activeListingsWorker.currentJobId = activeReq.json.jobId;
+    try {
+      const handledCount = await activeListingsWorker.claimRelayedOtp();
+      assert.strictEqual(handledCount, 1);
+      assert.strictEqual(await otpPromise, '739104');
+      assert.strictEqual(deliveredCode, '739104');
+      const consumedCheck = await dbClient.query('SELECT consumed_at FROM active_listings_otp_relay WHERE id = $1', [relayRows.rows[0].id]);
+      assert.ok(consumedCheck.rows[0].consumed_at, 'active_listings_otp_relay row should be marked consumed');
+      const statusCheck = await dbClient.query('SELECT status FROM active_listing_jobs WHERE id = $1', [activeReq.json.jobId]);
+      assert.strictEqual(statusCheck.rows[0].status, 'running');
+    } finally {
+      activeListingsWorker.isRunning = false;
+      activeListingsWorker.currentJobId = null;
+    }
+
     // Verify web stop endpoints cancel claimed jobs cleanly
     const stopChecks = [
       [`/api/jobs/${offerReq.json.jobId}/stop`, {}, 'scrape_jobs', offerReq.json.jobId],
@@ -304,11 +341,22 @@ async function run() {
     const csSource = fs.readFileSync(csPath, 'utf8');
     assert.ok(!csSource.includes('$"'), 'FlipkartScraperDesktopApp.cs must stay C# 5 compatible (no $"" interpolation)');
     assert.ok(!csSource.includes('?.'), 'FlipkartScraperDesktopApp.cs must stay C# 5 compatible (no ?. null-conditional)');
+    assert.ok(!/\bout\s+var\b/.test(csSource), 'FlipkartScraperDesktopApp.cs must stay C# 5 compatible (no out var)');
+    assert.ok(!/\bnameof\s*\(/.test(csSource), 'FlipkartScraperDesktopApp.cs must stay C# 5 compatible (no nameof)');
+    assert.ok(!csSource.includes('=>'), 'FlipkartScraperDesktopApp.cs must stay C# 5 compatible (no => expressions)');
     assert.ok(!csSource.includes('FLIPKART_EMAIL'), 'WinForms app must not overwrite credentials with fake seller@local env');
     assert.ok(!csSource.includes('seller/login-window'), 'WinForms app must not call removed seller/login-window route');
     assert.ok(csSource.includes('sessions/flipkart/login'), 'WinForms app must call /api/sessions/flipkart/login');
     assert.ok(csSource.includes('/api/stats'), 'WinForms app must fetch KPI stats from /api/stats');
     assert.ok(csSource.includes('/api/agent/status'), 'WinForms app must sync auth and server state from /api/agent/status');
+    assert.ok(csSource.includes('/api/queue/jobs'), 'WinForms app must fetch live queue from /api/queue/jobs');
+    assert.ok(csSource.includes('queue/poll'), 'WinForms app must trigger /api/queue/poll');
+    assert.ok(csSource.includes('queue/jobs/'), 'WinForms app must support /api/queue/jobs/{key}/{id}/cancel');
+    assert.ok(csSource.includes('active-listings/start'), 'WinForms app must expose Active Listings worker');
+    assert.ok(csSource.includes('active-listings/otp'), 'WinForms app must submit Active Listings OTP');
+    assert.ok(csSource.includes('amazon/start'), 'WinForms app must expose Amazon ASIN worker');
+    assert.ok(csSource.includes('myntra/start'), 'WinForms app must expose Myntra worker');
+    assert.ok(csSource.includes('reviews/start'), 'WinForms app must expose Reviews worker');
     assert.ok(csSource.includes('/api/scheduler'), 'WinForms app must persist schedules via /api/scheduler');
     assert.ok(csSource.includes('/api/config'), 'WinForms app must persist settings via /api/config');
     assert.ok(csSource.includes('/api/db/test'), 'WinForms app must test database via /api/db/test');
@@ -344,6 +392,7 @@ async function run() {
         WORKER_CONFIG_PATH: cfgPath,
         WORKER_DATA_DIR: engineDataDir,
         DESKTOP_NO_SUPERVISOR: '1',
+        DESKTOP_NO_AUTOSTART: '0',
         DESKTOP_AUTO_UPDATE: '0',
         AUTO_RESUME_ON_BOOT: 'false',
         AUTO_RESUME_INCOMPLETE: 'false',
@@ -355,14 +404,24 @@ async function run() {
     while (Date.now() < waitDeadline) {
       try {
         const probe = await request(engineBase, 'GET', '/api/status');
-        if (probe.status === 200) break;
+        if (probe.status === 200 && probe.json && probe.json.db && probe.json.db.ok && probe.json.queueListenerConnected) {
+          break;
+        }
       } catch (_) {}
-      await new Promise((r) => setTimeout(r, 200));
+      await new Promise((r) => setTimeout(r, 150));
     }
 
     const stRes = await request(engineBase, 'GET', '/api/status');
     assert.strictEqual(stRes.status, 200);
     assert.strictEqual(stRes.json.db.ok, true);
+    assert.strictEqual(typeof stRes.json.browserDetected, 'boolean');
+    assert.strictEqual(stRes.json.queueListenerConnected, true, 'queueListenerConnected should be true against live PostgreSQL');
+
+    const queueRes = await request(engineBase, 'GET', '/api/queue/jobs');
+    assert.strictEqual(queueRes.status, 200, `queue/jobs failed: ${queueRes.text}`);
+    assert.strictEqual(queueRes.json.success, true);
+    assert.ok(Array.isArray(queueRes.json.jobs) && queueRes.json.jobs.length >= 7, 'queue/jobs should list recent jobs from shared Postgres');
+    assert.ok(queueRes.json.summary && queueRes.json.summary.listenerConnected === true);
 
     const statsRes = await request(engineBase, 'GET', '/api/stats');
     assert.strictEqual(statsRes.status, 200);
@@ -401,6 +460,51 @@ async function run() {
     });
     assert.strictEqual(cfgSaveRes.status, 200, `config save failed: ${cfgSaveRes.text}`);
     assert.strictEqual(cfgSaveRes.json.config.priceWorkers, 4);
+
+    // Queue poll & cancel via desktop engine API (claimed_by_device prevents background Chrome launch while testing cancel SQL)
+    const cancelTargetRow = await dbClient.query(
+      `INSERT INTO price_scrape_jobs (status, claimed_by_device, total_listings, processed, triggered_by)
+       VALUES ('queued', 'other-device', 5, 0, 'queue-cancel-test') RETURNING id`
+    ).catch(async () => dbClient.query(
+      `INSERT INTO price_scrape_jobs (status, claimed_by_device, processed, triggered_by)
+       VALUES ('queued', 'other-device', 0, 'queue-cancel-test') RETURNING id`
+    ));
+    const queuedPriceId = cancelTargetRow.rows[0].id;
+    const cancelQueueRes = await request(engineBase, 'POST', `/api/queue/jobs/prices/${queuedPriceId}/cancel`, {
+      token: desktopLoginRes.json.token,
+      body: {},
+    });
+    assert.strictEqual(cancelQueueRes.status, 200, `queue cancel failed: ${cancelQueueRes.text}`);
+    assert.strictEqual(cancelQueueRes.json.status, 'cancelled');
+    const postCancelRow = await dbClient.query('SELECT status FROM price_scrape_jobs WHERE id = $1', [queuedPriceId]);
+    assert.strictEqual(postCancelRow.rows[0].status, 'cancelled');
+
+    const pollQueueRes = await request(engineBase, 'POST', '/api/queue/poll', {
+      token: desktopLoginRes.json.token,
+      body: {},
+    });
+    assert.strictEqual(pollQueueRes.status, 200, `queue poll failed: ${pollQueueRes.text}`);
+    assert.strictEqual(pollQueueRes.json.success, true);
+
+    // Validate Amazon empty-ASIN rejection and Active Listings OTP endpoint
+    const emptyAmzRes = await request(engineBase, 'POST', '/api/amazon/start', {
+      token: desktopLoginRes.json.token,
+      body: { rawText: '' },
+    });
+    assert.strictEqual(emptyAmzRes.status, 400);
+
+    const activeOtpErrRes = await request(engineBase, 'POST', '/api/active-listings/otp', {
+      token: desktopLoginRes.json.token,
+      body: { jobId: 999, code: '' },
+    });
+    assert.strictEqual(activeOtpErrRes.status, 400);
+
+    const activeOtpOkRes = await request(engineBase, 'POST', '/api/active-listings/otp', {
+      token: desktopLoginRes.json.token,
+      body: { jobId: 999, code: '123456' },
+    });
+    assert.strictEqual(activeOtpOkRes.status, 200);
+    assert.strictEqual(activeOtpOkRes.json.success, true);
 
     const logoutRes = await request(engineBase, 'POST', '/api/auth/logout', { body: {} });
     assert.strictEqual(logoutRes.status, 200);

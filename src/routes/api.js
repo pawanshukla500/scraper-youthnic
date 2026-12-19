@@ -1062,7 +1062,18 @@ router.post('/listings-active/otp', requireAuth, requireScrapeAdmin, async (req,
   try {
     const { jobId, code } = req.body || {};
     if (!jobId || !code) return res.status(400).json({ error: 'jobId and code required' });
-    activeListingsJobManager.submitOtp(Number(jobId), String(code).trim());
+    const cleanOtp = String(code).trim();
+    try {
+      activeListingsJobManager.submitOtp(Number(jobId), cleanOtp);
+    } catch (_) {}
+    try {
+      await offerDb.query(
+        'INSERT INTO active_listings_otp_relay (job_id, code) VALUES ($1, $2)',
+        [Number(jobId), cleanOtp]
+      );
+    } catch (relayErr) {
+      logger.warn({ err: relayErr.message }, 'active listings OTP relay insert failed');
+    }
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ ok: false, error: err.message });

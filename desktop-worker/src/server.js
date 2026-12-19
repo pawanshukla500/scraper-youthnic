@@ -72,6 +72,10 @@ const express = require('express');
 const db = require('./db/db-client');
 const bootDatabaseUrl = db.getDatabaseUrl();
 const browserService = require('./scraper/browser-service');
+if (!process.env.PUPPETEER_EXECUTABLE_PATH) {
+  const detectedBrowser = browserService.resolveBrowserPath();
+  if (detectedBrowser) process.env.PUPPETEER_EXECUTABLE_PATH = detectedBrowser;
+}
 const offerWorker = require('./scraper/offer-worker');
 const priceWorker = require('./scraper/price-worker');
 const recallWorker = require('./scraper/recall-worker');
@@ -627,6 +631,8 @@ app.get('/api/status', async (req, res) => {
     user: currentUser,
     staging: stagingStats,
     browserPath: browserService.resolveBrowserPath(),
+    browserDetected: Boolean(browserService.resolveBrowserPath()),
+    queueListenerConnected: db.isQueueListenerConnected(),
     offerRunning: offerWorker.isRunning,
     priceRunning: priceWorker.isRunning,
     recallRunning: recallWorker.isRunning,
@@ -644,6 +650,67 @@ app.get('/api/status', async (req, res) => {
       procMemMb
     }
   });
+});
+
+// 1b. Shared Server Request Queue & Worker Job History
+app.get('/api/queue/jobs', async (req, res) => {
+  const snapshot = await db.getQueueJobsSnapshot({
+    currentDeviceId: agentClient.deviceId,
+  });
+  res.json({
+    success: true,
+    deviceId: agentClient.deviceId,
+    serverUrl: agentClient.serverUrl,
+    ...snapshot,
+  });
+});
+
+app.post('/api/queue/poll', requireAuth, async (req, res) => {
+  await checkRemotePendingJobs();
+  const snapshot = await db.getQueueJobsSnapshot({
+    currentDeviceId: agentClient.deviceId,
+  });
+  addLog('Queue', 'info', `Manual queue sync checked (${snapshot.summary.queued} queued, ${snapshot.summary.running} running).`);
+  res.json({
+    success: true,
+    deviceId: agentClient.deviceId,
+    ...snapshot,
+  });
+});
+
+app.post('/api/queue/jobs/:key/:id/cancel', requireAuth, async (req, res) => {
+  const key = String(req.params.key || '');
+  const id = Number(req.params.id);
+  const workerMap = {
+    offers: offerWorker,
+    prices: priceWorker,
+    recall: recallWorker,
+    activeListings: activeListingsWorker,
+    amazon: amazonWorker,
+    myntra: myntraWorker,
+    reviews: reviewsWorker,
+  };
+  const spec = (db.QUEUE_SPECS || []).find((s) => s.key === key);
+  if (!spec || !Number.isInteger(id) || id < 1) {
+    return res.status(400).json({ error: 'Invalid queue job reference.' });
+  }
+  const targetWorker = workerMap[key];
+  if (targetWorker && targetWorker.isRunning && Number(targetWorker.currentJobId) === id) {
+    await targetWorker.stop();
+  } else {
+    await db.query(
+      `UPDATE ${spec.table}
+       SET status = 'cancelled', error_message = COALESCE(error_message, 'Cancelled from Desktop App'), finished_at = now()
+       WHERE id = $1 AND status IN ('queued','pending','running','awaiting_otp')`,
+      [id]
+    );
+    await db.query('SELECT pg_notify($1, $2)', [
+      'job_queue_events',
+      JSON.stringify({ table: spec.table, id, status: 'cancelled' }),
+    ]).catch(() => {});
+  }
+  addLog('Queue', 'warn', `Cancelled ${spec.label} Job #${id}.`);
+  res.json({ success: true, key, id, status: 'cancelled' });
 });
 
 // 2. Database Stats
@@ -756,12 +823,30 @@ app.post('/api/active-listings/stop', requireAuth, async (req, res) => {
   res.json({ success: true, message: 'Active listings scraper stopped.' });
 });
 
+app.post('/api/active-listings/otp', requireAuth, (req, res) => {
+  const { jobId, code } = req.body || {};
+  try {
+    const outcome = activeListingsWorker.submitOtp(jobId, code);
+    addLog('Active Listings', 'success', `OTP submitted for Active Listings Job #${outcome.jobId}.`);
+    res.json({ success: true, ...outcome });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
 // 7d. Amazon Scraper Controls
 app.post('/api/amazon/start', requireAuth, async (req, res) => {
   if (amazonWorker.isRunning) return res.status(400).json({ error: 'Amazon scraper is already running.' });
-  const { asins = [], mode = 'browser', workers = 2 } = req.body || {};
-  amazonWorker.run({ asins, options: { mode, workers }, triggeredBy: req.user?.email || 'desktop-manual' }).catch(() => {});
-  res.json({ success: true, message: 'Amazon scraper started.' });
+  const { asins = [], rawText = '', mode = 'browser', workers = 2 } = req.body || {};
+  const list = Array.isArray(asins) && asins.length
+    ? asins
+    : String(rawText || '').toUpperCase().match(/\b[A-Z0-9]{10}\b/g) || [];
+  const cleanAsins = [...new Set(list.map((s) => String(s || '').trim().toUpperCase()).filter((s) => /^[A-Z0-9]{10}$/.test(s)))];
+  if (!cleanAsins.length) {
+    return res.status(400).json({ error: 'Enter at least one 10-character Amazon ASIN (e.g. B08N5WRWNW).' });
+  }
+  amazonWorker.run({ asins: cleanAsins, options: { mode, workers: Number(workers) || 2 }, triggeredBy: req.user?.email || 'desktop-manual' }).catch(() => {});
+  res.json({ success: true, count: cleanAsins.length, message: `Amazon scraper started (${cleanAsins.length} ASINs).` });
 });
 
 app.post('/api/amazon/stop', requireAuth, async (req, res) => {
