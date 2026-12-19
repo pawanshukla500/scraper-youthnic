@@ -93,6 +93,10 @@ jobs:
         shell: pwsh
         run: ./build-desktop-worker.ps1 -Version "${{ needs.verify-version.outputs.version }}" -RequireInstaller
 
+      - name: Smoke-test the packaged app (real shell, bundled node.exe, DPAPI)
+        shell: pwsh
+        run: ./scripts/windows-smoke.ps1 -ZipPath "Flipkart-Scraper-Worker-Windows-v${{ needs.verify-version.outputs.version }}.zip" -ExpectedVersion "${{ needs.verify-version.outputs.version }}"
+
       - name: Checksums
         shell: pwsh
         run: |
