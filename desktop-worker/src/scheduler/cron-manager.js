@@ -24,6 +24,7 @@ const activeListingsWorker = require('../scraper/active-listings-worker');
 const amazonWorker = require('../scraper/amazon-worker');
 const myntraWorker = require('../scraper/myntra-worker');
 const reviewsWorker = require('../scraper/reviews-worker');
+const cronExpr = require('./cron-expr');
 
 const configPath = path.resolve(__dirname, '..', '..', 'worker-config.json');
 
@@ -44,6 +45,7 @@ function defaultTaskState(name, enabled) {
     enabled,
     time: DEFAULT_TIMES[name],
     days: [0, 1, 2, 3, 4, 5, 6],
+    cron: null,
     lastRunDate: null,
     lastResult: null,
     lastDurationMs: null,
@@ -77,6 +79,7 @@ function normalizeConfig(raw) {
             : false,
       time: typeof t.time === 'string' && /^\d{2}:\d{2}$/.test(t.time) ? t.time : legacyTime || DEFAULT_TIMES[name],
       days: Array.isArray(t.days) && t.days.length ? t.days.filter((d) => d >= 0 && d <= 6) : [0, 1, 2, 3, 4, 5, 6],
+      cron: typeof t.cron === 'string' && cronExpr.isValidCron(t.cron) ? t.cron.trim() : null,
       lastRunDate: typeof t.lastRunDate === 'string' ? t.lastRunDate : null,
       lastResult: typeof t.lastResult === 'string' ? t.lastResult : null,
       lastDurationMs: typeof t.lastDurationMs === 'number' ? t.lastDurationMs : null,
@@ -140,9 +143,15 @@ function computeDueTasks(config, now = new Date()) {
   return TASK_NAMES.filter((name) => {
     const t = config.tasks[name];
     if (!t || !t.enabled) return false;
+    if (t.lastRunDate === dateStr) return false;
+    // An explicit cron expression wins over time+days (Protocol §5);
+    // invalid expressions never fire.
+    if (t.cron) {
+      if (!cronExpr.isValidCron(t.cron)) return false;
+      return cronExpr.matches(t.cron, now, config.timezone);
+    }
     if (!t.days.includes(weekday)) return false;
     if (t.time !== timeStr) return false;
-    if (t.lastRunDate === dateStr) return false;
     return true;
   });
 }
@@ -266,11 +275,25 @@ class CronManager extends EventEmitter {
       if (t.time < timeStr) {
         this.log('info', `Missed schedule detected for ${name} (${t.time} ${this.config.timezone}) - queueing catch-up run.`);
         t.lastRunDate = dateStr;
-        this.launchTask(name, 'scheduler-catchup').catch(() => {});
+        this.persist();
+        this.claimRunToday(name)
+          .then(async (claim) => {
+            if (!claim.claimed) {
+              this.config.tasks[name].lastResult = 'skipped: claimed by another desktop';
+              this.persist();
+              return;
+            }
+            try {
+              await this.launchTask(name, 'scheduler-catchup');
+              await this.finishClaimedRun(name, claim.dateStr, 'success', null);
+            } catch (err) {
+              await this.finishClaimedRun(name, claim.dateStr, 'failed', err.message);
+            }
+          })
+          .catch(() => {});
         break; // one at a time; the tick picks up the rest
       }
     }
-    this.persist();
   }
 
   updateConfig(newSchedulerConfig) {
@@ -293,11 +316,107 @@ class CronManager extends EventEmitter {
           cur.time = t.time;
         }
         if (Array.isArray(t.days) && t.days.length) cur.days = t.days.filter((d) => d >= 0 && d <= 6);
+        if ('cron' in t) {
+          if (t.cron == null) cur.cron = null;
+          else if (typeof t.cron === 'string' && cronExpr.isValidCron(t.cron)) cur.cron = t.cron.trim();
+          else this.log('warn', `Ignoring invalid cron for ${name}: ${t.cron}`);
+        }
       }
     }
     this.persist();
     this.log('info', `Scheduler config updated. Enabled tasks: ${this.enabledTaskNames().join(', ') || 'none'}.`);
     this.emit('config_updated', this.getStatus());
+    // UI edits are pushed to the server when an agent connection is wired.
+    this.pushScheduleToServer().catch(() => {});
+  }
+
+  /** Serializable schedule in the server's §5 shape (no local run state). */
+  publicSchedule() {
+    const tasks = {};
+    for (const name of TASK_NAMES) {
+      const t = this.config.tasks[name];
+      tasks[name] = { enabled: t.enabled, time: t.time, days: [...t.days], cron: t.cron || null };
+    }
+    return { enabled: this.config.enabled, timezone: this.config.timezone, tasks };
+  }
+
+  setRemoteSchedulePusher(fn) {
+    this._remotePusher = typeof fn === 'function' ? fn : null;
+  }
+
+  async pushScheduleToServer() {
+    if (!this._remotePusher) return false;
+    try {
+      const res = await this._remotePusher({
+        baseVersion: this.remoteScheduleVersion ?? null,
+        schedule: this.publicSchedule(),
+      });
+      if (res && typeof res.version === 'number') this.remoteScheduleVersion = res.version;
+      return true;
+    } catch (err) {
+      this.log('warn', `Schedule push to server failed: ${err.message}`);
+      return false;
+    }
+  }
+
+  /** Apply the server-pulled schedule (grant/heartbeat). Invalid crons are ignored with a warning. */
+  applyRemoteSchedule(remote) {
+    if (!remote || typeof remote !== 'object') return { applied: false, version: null };
+    const version = Number(remote.version) || 0;
+    if (typeof remote.enabled === 'boolean') this.config.enabled = remote.enabled;
+    if (typeof remote.timezone === 'string' && remote.timezone) this.config.timezone = remote.timezone;
+    const tasks = remote.tasks && typeof remote.tasks === 'object' ? remote.tasks : {};
+    for (const name of TASK_NAMES) {
+      const t = tasks[name];
+      if (!t || typeof t !== 'object') continue;
+      const cur = this.config.tasks[name];
+      if (typeof t.enabled === 'boolean') cur.enabled = t.enabled;
+      if (typeof t.time === 'string' && /^\d{2}:\d{2}$/.test(t.time)) {
+        if (t.time !== cur.time) cur.lastRunDate = null;
+        cur.time = t.time;
+      }
+      if (Array.isArray(t.days) && t.days.length) cur.days = t.days.filter((d) => d >= 0 && d <= 6);
+      if (t.cron == null) cur.cron = null;
+      else if (typeof t.cron === 'string' && cronExpr.isValidCron(t.cron)) cur.cron = t.cron.trim();
+      else this.log('warn', `Ignoring invalid remote cron for ${name}: ${t.cron}`);
+    }
+    this.remoteScheduleVersion = version;
+    this.persist();
+    this.log('info', `Remote schedule applied (version ${version}). Enabled tasks: ${this.enabledTaskNames().join(', ') || 'none'}.`);
+    this.emit('config_updated', this.getStatus());
+    return { applied: true, version };
+  }
+
+  /**
+   * Distributed run-once claim hooks (Protocol §5). The claimer is wired by
+   * server.js to desktop_schedule_runs; manual runs bypass it.
+   */
+  setScheduleRunClaimer(claimer, deviceId) {
+    this._runClaimer = claimer || null;
+    if (deviceId) this._claimDeviceId = deviceId;
+  }
+
+  async claimRunToday(name) {
+    const { dateStr } = tzParts(new Date(), this.config.timezone);
+    if (!this._runClaimer || typeof this._runClaimer.claim !== 'function') {
+      return { claimed: true, dateStr };
+    }
+    try {
+      const claimed = await this._runClaimer.claim(name, dateStr, this._claimDeviceId || 'desktop');
+      return { claimed: Boolean(claimed), dateStr };
+    } catch (err) {
+      this.log('warn', `Schedule run claim check failed for ${name}: ${err.message} — running locally.`);
+      return { claimed: true, dateStr };
+    }
+  }
+
+  async finishClaimedRun(name, dateStr, status, error) {
+    if (!this._runClaimer || typeof this._runClaimer.finish !== 'function') return;
+    try {
+      await this._runClaimer.finish(name, dateStr, status, error || null);
+    } catch (err) {
+      this.log('warn', `Schedule run finish report failed for ${name}: ${err.message}`);
+    }
   }
 
   enabledTaskNames() {
@@ -353,6 +472,7 @@ class CronManager extends EventEmitter {
       lastPriceRunDate: this.config.tasks.prices.lastRunDate,
       isPipelineRunning: this.isPipelineRunning,
       anyWorkerRunning: anyWorkerRunning(),
+      remoteScheduleVersion: this.remoteScheduleVersion ?? null,
     };
   }
 
@@ -406,12 +526,22 @@ class CronManager extends EventEmitter {
       // Claim the slot before launching so a slow worker start cannot double-fire.
       const { dateStr } = tzParts(now, this.config.timezone);
       if (this.config.tasks[name].lastRunDate === dateStr) continue;
-      this.config.tasks[name].lastRunDate = dateStr;
+      // Distributed run-once: only the device that inserts today's
+      // desktop_schedule_runs row runs the task (manual runs bypass this).
+      const claim = await this.claimRunToday(name);
+      this.config.tasks[name].lastRunDate = claim.dateStr;
+      if (!claim.claimed) {
+        this.config.tasks[name].lastResult = 'skipped: claimed by another desktop';
+        this.log('info', `Scheduled ${name} already claimed today by another desktop — skipping.`);
+        this.persist();
+        continue;
+      }
       this.persist();
       try {
         await this.launchTask(name);
-      } catch (_) {
-        /* already logged */
+        await this.finishClaimedRun(name, claim.dateStr, 'success', null);
+      } catch (err) {
+        await this.finishClaimedRun(name, claim.dateStr, 'failed', err.message);
       }
       break; // one launch per tick; remaining due tasks follow on later ticks
     }

@@ -5,6 +5,7 @@ const fs = require('fs');
 const path = require('path');
 const db = require('../db/db-client');
 const browserService = require('./browser-service');
+const marketplaceAuth = require('../auth/marketplace-auth');
 const stagingManager = require('../staging/staging-manager');
 
 // Import existing robust scraper modules
@@ -160,46 +161,21 @@ class OfferWorker extends EventEmitter {
       const pages = await this.activeBrowser.pages();
       const page = pages[0] || (await this.activeBrowser.newPage());
 
-      // Restore persistent cookies and localStorage from application storage before navigating
-      this.log('info', 'Restoring persistent Flipkart session cookies from application storage...');
-      await browserService.restoreSessionCookies(page, (m) => this.log('info', m));
-
-      this.log('info', 'Navigating to Flipkart Seller Hub to verify login...');
-      await page.goto('https://seller.flipkart.com', { waitUntil: 'domcontentloaded', timeout: 60000 });
-      await sleep(3000);
-
-      const loggedIn = await browserService.checkIsLoggedIn(page);
-      if (loggedIn) {
-        this.log('info', 'Flipkart Seller session validated and active! Syncing fresh cookies...');
-        await browserService.syncSessionCookies(page, (m) => this.log('info', m));
-      } else {
-        this.log('info', 'Seller session not active. Please complete manual login in the opened Chrome window (session cookies will be saved for long-term automation)...');
-        this.emit('need_login');
-        try {
-          await browserService.performHumanLogin(page, (msg) => this.log('info', msg));
-        } catch (err) {
-          this.log('info', `Login note: ${err.message}`);
-        }
-        const loginWaitStart = Date.now();
-        let authed = false;
-        while (Date.now() - loginWaitStart < 600000) {
-          if (this.shouldAbort) throw new Error('Aborted by user.');
-          if (!this.activeBrowser || !this.activeBrowser.isConnected()) {
-            throw new Error('Browser was closed by user.');
-          }
-          authed = await browserService.checkIsLoggedIn(page);
-          if (authed) break;
-          await sleep(3000);
-        }
-        if (!authed) {
-          throw new Error('Login timed out. Please complete login on Flipkart Seller Hub.');
-        }
-        this.log('info', 'Flipkart Seller Hub Login Confirmed! Persisting fresh session cookies...');
-        await browserService.syncSessionCookies(page, (msg) => this.log('info', msg));
+      // Marketplace session (Protocol §9): restore saved cookies → bounded
+      // auto login → manual fallback; persists cookies locally + in DB.
+      this.log('info', 'Ensuring Flipkart Seller session (restore → auto → manual)...');
+      const session = await marketplaceAuth.ensureSession({
+        marketplace: 'flipkart',
+        browser: this.activeBrowser,
+        page,
+        headless: false,
+        notify: (m) => this.log('info', m),
+        onManual: () => this.emit('need_login'),
+      });
+      if (!session.ok) {
+        throw new Error(`Flipkart Seller login failed (state: ${session.state}). Complete sign-in in the opened Chrome window, then retry.`);
       }
-
-      this.log('info', 'Seller session active! Syncing session cookies to VPS...');
-      await browserService.syncSessionCookies(page, (m) => this.log('info', m));
+      this.log('info', `Seller session active (method: ${session.method}, cookies: ${session.cookieCount}).`);
 
       // 4. Navigate to Promotions on active tab
       this.log('info', `Navigating to Opted-In Ongoing Promotions: ${PROMO_URL}`);

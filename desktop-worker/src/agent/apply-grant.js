@@ -1,0 +1,88 @@
+'use strict';
+
+/**
+ * Applies a server grant locally (Protocol §8): allowlisted env values,
+ * database URL, marketplace credentials, Google service account, and the
+ * remote schedule. Never writes secrets to worker-config.json.
+ */
+
+// Mirror of the server-side allowlist (src/utils/desktopGrant.js). Kept as a
+// local copy so the packaged desktop worker stays self-contained; the server
+// already filters, this is defence in depth.
+const ENV_ALLOWLIST = [
+  'PRICE_DATABASE_URL',
+  'OFFER_DATABASE_URL',
+  'AMAZON_DATABASE_URL',
+  'FLIPKART_RECALL_SHEET_ID',
+  'FLIPKART_RECALL_SHEET_NAME',
+  'RESEND_API_KEY',
+  'RESEND_FROM',
+  'EMAIL_PROVIDER',
+  'ALERT_EMAIL_TO',
+  'CAPSOLVER_API_KEY',
+  'GEMINI_API_KEY',
+  'AMAZON_OWN_BRANDS',
+  'SCRAPER_NO_PROXY',
+  'TZ_DISPLAY',
+];
+
+/**
+ * @param {object} grant parsed /api/desktop/grant payload
+ * @param {object} deps  { db, cronManager, env, log, saveMarketplaceCredentials }
+ * @returns {{appliedEnv: string[], dbUpdated: boolean, scheduleVersion: number|null, credentials: string[]}}
+ */
+function applyGrant(grant, deps = {}) {
+  const env = deps.env || process.env;
+  const log = typeof deps.log === 'function' ? deps.log : () => {};
+  const summary = { appliedEnv: [], dbUpdated: false, scheduleVersion: null, credentials: [] };
+  if (!grant || typeof grant !== 'object') return summary;
+
+  for (const key of ENV_ALLOWLIST) {
+    if (grant.env && grant.env[key] != null && grant.env[key] !== '') {
+      env[key] = String(grant.env[key]);
+      summary.appliedEnv.push(key);
+    }
+  }
+
+  if (grant.database?.url && deps.db && typeof deps.db.updateDatabaseUrl === 'function') {
+    deps.db.updateDatabaseUrl(String(grant.database.url));
+    summary.dbUpdated = true;
+  }
+
+  const marketplaces = grant.marketplaces || {};
+  for (const name of ['flipkart', 'amazon', 'myntra']) {
+    const creds = marketplaces[name];
+    if (!creds) continue;
+    if (typeof deps.saveMarketplaceCredentials === 'function') {
+      try {
+        deps.saveMarketplaceCredentials(name, creds);
+        summary.credentials.push(name);
+      } catch (err) {
+        log('warn', `Could not store ${name} credentials from grant: ${err.message}`);
+      }
+    }
+    if (name === 'flipkart') {
+      // Legacy root-app modules read these env vars directly.
+      if (creds.email) env.FLIPKART_EMAIL = String(creds.email);
+      if (creds.password) env.FLIPKART_PASSWORD = String(creds.password);
+      if (creds.pricePhone) env.FLIPKART_PRICE_PHONE = String(creds.pricePhone);
+    }
+  }
+
+  if (grant.google?.serviceAccountJson) {
+    env.GOOGLE_SERVICE_ACCOUNT_JSON = String(grant.google.serviceAccountJson);
+    summary.appliedEnv.push('GOOGLE_SERVICE_ACCOUNT_JSON');
+  }
+  if (grant.google?.recallSheetId) env.FLIPKART_RECALL_SHEET_ID = String(grant.google.recallSheetId);
+  if (grant.google?.recallSheetName) env.FLIPKART_RECALL_SHEET_NAME = String(grant.google.recallSheetName);
+
+  if (grant.schedule && deps.cronManager && typeof deps.cronManager.applyRemoteSchedule === 'function') {
+    const applied = deps.cronManager.applyRemoteSchedule(grant.schedule);
+    summary.scheduleVersion = applied?.version ?? grant.schedule.version ?? null;
+  }
+
+  log('success', `Desktop grant applied (dbUpdated=${summary.dbUpdated}, env=${summary.appliedEnv.length}, scheduleVersion=${summary.scheduleVersion}).`);
+  return summary;
+}
+
+module.exports = { applyGrant, ENV_ALLOWLIST };
