@@ -691,6 +691,20 @@
       body.sidebar-collapsed .nav-children { display: none; }
       body.sidebar-collapsed .nav-group.open > .nav-children { display: block !important; }
       body.sidebar-collapsed .nav-chevron { display: inline !important; }
+      /* Topbar must fit small screens: shrink/hide secondary items instead of overflowing */
+      .topbar { gap: 0.4rem; padding: 0 0.6rem; }
+      .topbar-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      #btn-topbar-quick-scrape { min-width: 0; max-width: 150px; flex: none; }
+      #btn-topbar-quick-scrape span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .main { padding: 1rem 0.7rem 3rem; }
+    }
+    @media (max-width: 640px) {
+      .sys-pulse-badge { display: none; }
+      .topbar-user-chip .topbar-user-meta { display: none; }
+      .topbar .topbar-settings-btn { display: none; }
+      #btn-topbar-quick-scrape { max-width: none; padding: 0.35rem 0.55rem !important; }
+      #btn-topbar-quick-scrape span { display: none; }
+      .tab-item { padding: 0.48rem 0.7rem; }
     }
 
     .btn {
@@ -1826,7 +1840,7 @@
       </span>
     </div>
     <% if (_role === 'admin') { %>
-      <a href="/settings" class="btn ghost" style="padding:0.35rem 0.65rem;font-size:0.85rem;text-decoration:none;margin-right:0.25rem;" title="Settings">Settings</a>
+      <a href="/settings" class="btn ghost topbar-settings-btn" style="padding:0.35rem 0.65rem;font-size:0.85rem;text-decoration:none;margin-right:0.25rem;" title="Settings">Settings</a>
     <% } %>
     <% } %>
     <form method="post" action="/logout" style="margin:0">
@@ -1836,7 +1850,7 @@
 <% } %>
 
   <!-- Modal: Desktop Worker & Local PC Scraper Launcher -->
-  <div id="quick-scrape-modal" style="display:none;position:fixed;top:0;left:0;right:0;bottom:0;background:rgba(15,23,42,0.65);backdrop-filter:blur(4px);z-index:99999;align-items:center;justify-content:center;padding:1rem;">
+  <div id="quick-scrape-modal" role="dialog" aria-modal="true" aria-labelledby="quick-scrape-title" style="display:none;position:fixed;top:0;left:0;right:0;bottom:0;background:rgba(15,23,42,0.65);backdrop-filter:blur(4px);z-index:99999;align-items:center;justify-content:center;padding:1rem;">
     <div style="background:var(--panel, #fff);border:1px solid var(--border, #e2e8f0);border-radius:16px;max-width:760px;width:100%;max-height:90vh;overflow-y:auto;box-shadow:0 20px 40px rgba(0,0,0,0.2);padding:1.5rem;position:relative;">
       
       <!-- Modal Header -->
@@ -1844,7 +1858,7 @@
         <div style="display:flex;align-items:center;gap:0.75rem;">
           <div style="background:#0F766E;color:#fff;width:40px;height:40px;border-radius:10px;display:flex;align-items:center;justify-content:center;font-size:1.3rem;">💻</div>
           <div>
-            <h3 style="margin:0;font-size:1.2rem;font-weight:700;color:var(--text, #0f172a);">Run Scraper via Desktop Worker</h3>
+            <h3 id="quick-scrape-title" style="margin:0;font-size:1.2rem;font-weight:700;color:var(--text, #0f172a);">Run Scraper via Desktop Worker</h3>
             <p class="muted" style="margin:0.2rem 0 0;font-size:0.83rem;color:var(--muted, #64748b);">
               Executes locally on your PC (port 48291) using local Chrome/Edge compute &amp; IP.
             </p>
@@ -2026,42 +2040,64 @@
     var feedbackText = document.getElementById('modal-feedback-text');
     var feedbackLink = document.getElementById('modal-feedback-link');
 
+    var lastFocusedBeforeModal = null;
+    function openScrapeModal() {
+      if (!modal) return;
+      lastFocusedBeforeModal = document.activeElement;
+      modal.style.display = 'flex';
+      document.body.style.overflow = 'hidden';
+      checkWorkerStatus();
+      if (closeBtn) closeBtn.focus();
+    }
+    function closeScrapeModal() {
+      if (!modal) return;
+      modal.style.display = 'none';
+      document.body.style.overflow = '';
+      if (lastFocusedBeforeModal && typeof lastFocusedBeforeModal.focus === 'function') {
+        lastFocusedBeforeModal.focus();
+      }
+    }
+
     if (openBtn && modal) {
-      openBtn.addEventListener('click', function() {
-        modal.style.display = 'flex';
-        checkWorkerStatus();
-      });
+      openBtn.addEventListener('click', openScrapeModal);
     }
 
     if (closeBtn && modal) {
-      closeBtn.addEventListener('click', function() {
-        modal.style.display = 'none';
-      });
+      closeBtn.addEventListener('click', closeScrapeModal);
     }
 
     if (modal) {
       modal.addEventListener('click', function(e) {
-        if (e.target === modal) modal.style.display = 'none';
+        if (e.target === modal) closeScrapeModal();
+      });
+      document.addEventListener('keydown', function(e) {
+        if (e.key === 'Escape' && modal.style.display !== 'none') closeScrapeModal();
       });
     }
 
     async function checkWorkerStatus() {
       if (!statusText) return;
-      try {
-        var localRes = await fetch('http://127.0.0.1:48291/api/status', { signal: AbortSignal.timeout(1200) });
-        if (localRes.ok) {
-          statusText.innerHTML = '<span style="color:#059669;font-weight:700;">🟢 Desktop App Online (Port 48291)</span> — ready for local Chrome compute!';
-          return;
-        }
-      } catch (_) {}
-
+      var serverData = null;
       try {
         var serverRes = await fetch('/api/desktop-worker/status');
-        var data = await serverRes.json();
-        if (data.ok) {
-          statusText.innerHTML = '<span style="color:#0d9488;font-weight:600;">⚡ Cloud Queue Active</span> — Local Desktop Worker will claim instantly via <code>run.bat</code>.';
-        }
-      } catch (err) {
+        serverData = await serverRes.json();
+      } catch (err) {}
+
+      // Direct same-PC probe only when a desktop agent has been seen
+      // recently (or a job runs): avoids guaranteed-refused console errors.
+      if (serverData && (serverData.agentSeenRecently || serverData.anyRunning)) {
+        try {
+          var localRes = await fetch('http://127.0.0.1:48291/api/status', { signal: AbortSignal.timeout(1200) });
+          if (localRes.ok) {
+            statusText.innerHTML = '<span style="color:#059669;font-weight:700;">🟢 Desktop App Online (Port 48291)</span> — ready for local Chrome compute!';
+            return;
+          }
+        } catch (_) {}
+      }
+
+      if (serverData && serverData.ok) {
+        statusText.innerHTML = '<span style="color:#0d9488;font-weight:600;">⚡ Cloud Queue Active</span> — Local Desktop Worker will claim instantly via <code>run.bat</code>.';
+      } else {
         statusText.textContent = 'PostgreSQL event queue ready.';
       }
     }
