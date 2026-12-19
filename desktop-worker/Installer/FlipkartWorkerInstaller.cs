@@ -313,7 +313,7 @@ namespace FlipkartWorkerInstaller
 
         private void PerformInstallation(string targetDir)
         {
-            // Terminate existing worker if running so files are not locked
+            // Terminate existing worker + bundled node engine processes so files are not locked
             try
             {
                 ProcessStartInfo psiKill = new ProcessStartInfo();
@@ -323,10 +323,25 @@ namespace FlipkartWorkerInstaller
                 psiKill.UseShellExecute = false;
                 using (Process p = Process.Start(psiKill))
                 {
-                    p.WaitForExit(1500);
+                    p.WaitForExit(2000);
                 }
             }
             catch { }
+            try
+            {
+                ProcessStartInfo psiNodeKill = new ProcessStartInfo();
+                psiNodeKill.FileName = "powershell.exe";
+                psiNodeKill.Arguments = "-NoProfile -NonInteractive -Command \"$t=$env:FDW_TARGET_DIR; if($t){ Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq 'node.exe' -and $_.CommandLine -and $_.CommandLine.IndexOf($t,[System.StringComparison]::OrdinalIgnoreCase) -ge 0 } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue } }\"";
+                psiNodeKill.EnvironmentVariables["FDW_TARGET_DIR"] = targetDir;
+                psiNodeKill.CreateNoWindow = true;
+                psiNodeKill.UseShellExecute = false;
+                using (Process p2 = Process.Start(psiNodeKill))
+                {
+                    p2.WaitForExit(3000);
+                }
+            }
+            catch { }
+            Thread.Sleep(400);
 
             if (!Directory.Exists(targetDir))
             {

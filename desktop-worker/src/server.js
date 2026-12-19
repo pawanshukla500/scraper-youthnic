@@ -40,9 +40,10 @@ function findConfig() {
   return { path: candidates[0], data: { version: '1.0.0', port: 48291 } };
 }
 
-const DATA_DIR = process.env.WORKER_DATA_DIR
-  ? path.resolve(process.env.WORKER_DATA_DIR)
-  : path.resolve(__dirname, '..', '..', 'data');
+const { resolveDataDir, migrateLegacyEngineData } = require('./utils/data-dir');
+
+const DATA_DIR = resolveDataDir();
+migrateLegacyEngineData(DATA_DIR);
 if (!process.env.WORKER_DATA_DIR) process.env.WORKER_DATA_DIR = DATA_DIR;
 const resolvedConfig = findConfig();
 const initialConfig = resolvedConfig.data;
@@ -625,6 +626,54 @@ app.get('/api/sessions', requireAuth, async (_req, res) => {
     sessions[mp] = { ...status, credentialsConfigured: Boolean(creds.email && creds.password) };
   }
   res.json({ success: true, sessions, otpPending: marketplaceAuth.otpGate.pending() });
+});
+
+app.post('/api/sessions/:marketplace/credentials', requireAuth, async (req, res) => {
+  const marketplace = String(req.params.marketplace || '').toLowerCase();
+  if (!['flipkart', 'amazon', 'myntra'].includes(marketplace)) {
+    return res.status(400).json({ error: `Unknown marketplace: ${marketplace}` });
+  }
+  const body = req.body || {};
+  const email = body.email === null ? null : String(body.email || '').trim();
+  const password = body.password === null ? null : String(body.password || '');
+  const pricePhone = body.pricePhone === null ? null : String(body.pricePhone || '').trim();
+
+  if (email !== null && password !== null) {
+    if (!email || !password) {
+      return res.status(400).json({ error: `${marketplace} login email/username and password are required.` });
+    }
+    if (/^seller@local$/i.test(email) || password === 'local') {
+      return res.status(400).json({ error: 'Enter your real marketplace login credentials (placeholder values rejected).' });
+    }
+  }
+
+  marketplaceAuth.saveCredentials(marketplace, {
+    ...(email !== undefined ? { email } : {}),
+    ...(password !== undefined ? { password } : {}),
+    ...(pricePhone !== undefined ? { pricePhone } : {}),
+  });
+  await marketplaceAuth.clearCooldown(marketplace).catch(() => {});
+
+  const stored = marketplaceAuth.getConfiguredCredentials(marketplace);
+  if (marketplace === 'flipkart') {
+    if (stored.email) process.env.FLIPKART_EMAIL = stored.email;
+    if (stored.password) process.env.FLIPKART_PASSWORD = stored.password;
+    if (stored.pricePhone) process.env.FLIPKART_PRICE_PHONE = stored.pricePhone;
+  } else if (marketplace === 'amazon') {
+    if (stored.email) process.env.AMAZON_EMAIL = stored.email;
+    if (stored.password) process.env.AMAZON_PASSWORD = stored.password;
+  } else if (marketplace === 'myntra') {
+    if (stored.email) process.env.MYNTRA_EMAIL = stored.email;
+    if (stored.password) process.env.MYNTRA_PASSWORD = stored.password;
+  }
+
+  addLog('Session', 'success', `Saved encrypted ${marketplace} login credentials locally (DPAPI protected).`);
+  return res.json({
+    success: true,
+    marketplace,
+    credentialsConfigured: Boolean(stored.email && stored.password),
+    email: stored.email || '',
+  });
 });
 
 app.post('/api/sessions/:marketplace/login', requireAuth, async (req, res) => {

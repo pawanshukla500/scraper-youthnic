@@ -3,7 +3,10 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { execFileSync, spawnSync } = require('child_process');
 const db = require('../db/db-client');
+const { createSecureStore } = require('../agent/secure-store');
+const { resolveDataDir, resolvePersistentBackupDir, isIsolatedDataDirOverride } = require('../utils/data-dir');
 
 let puppeteerExtra = null;
 try {
@@ -51,8 +54,13 @@ function resolveBrowserPath() {
   return null;
 }
 
-function getProfileDir() {
-  const dir = path.resolve(__dirname, '..', '..', 'data', 'chrome-seller-profile');
+function normalizeProfileKey(dir) {
+  const resolved = path.resolve(String(dir || ''));
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+function getProfileDir(profileName = 'chrome-seller-profile') {
+  const dir = path.join(resolveDataDir(), profileName);
   fs.mkdirSync(dir, { recursive: true });
   clearProfileLocks(dir);
   return dir;
@@ -60,7 +68,7 @@ function getProfileDir() {
 
 function clearProfileLocks(dir) {
   if (!dir || !fs.existsSync(dir)) return;
-  const locks = ['SingletonLock', 'SingletonCookie', 'SingletonSocket', 'lockfile'];
+  const locks = ['SingletonLock', 'SingletonCookie', 'SingletonSocket', 'lockfile', 'DevToolsActivePort'];
   for (const f of locks) {
     try {
       const p = path.join(dir, f);
@@ -69,37 +77,130 @@ function clearProfileLocks(dir) {
   }
 }
 
+function isBrowserLockError(err) {
+  const msg = String((err && err.message) || err || '');
+  return /already running for|ProcessSingleton|SingletonLock|user data directory is already in use|profile.*in use/i.test(msg);
+}
+
+/**
+ * Terminate ONLY Chrome/Edge processes whose command line uses the exact target
+ * userDataDir. Never touches the user's personal browser windows.
+ */
+function killOrphanChromeForProfile(profileDir) {
+  if (!profileDir) return 0;
+  const resolved = path.resolve(profileDir);
+  if (process.platform === 'win32') {
+    try {
+      const psScript = [
+        "$target = $env:FDW_TARGET_PROFILE",
+        "if (-not $target) { exit 0 }",
+        "$procs = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { ($_.Name -eq 'chrome.exe' -or $_.Name -eq 'msedge.exe') -and $_.CommandLine -and $_.CommandLine.IndexOf($target, [System.StringComparison]::OrdinalIgnoreCase) -ge 0 }",
+        "$count = 0",
+        "foreach ($p in $procs) { try { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue; $count++ } catch {} }",
+        "Write-Output $count"
+      ].join('\n');
+      const res = spawnSync(
+        'powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-Command', psScript],
+        {
+          env: { ...process.env, FDW_TARGET_PROFILE: resolved },
+          encoding: 'utf8',
+          timeout: 8000,
+          windowsHide: true,
+        }
+      );
+      return Number(String(res.stdout || '').trim()) || 0;
+    } catch (_) {
+      return 0;
+    }
+  }
+  if (process.platform === 'linux') {
+    try {
+      const res = spawnSync('ps', ['-eo', 'pid=,args='], { encoding: 'utf8', timeout: 4000 });
+      const lines = String(res.stdout || '').split('\n');
+      let killed = 0;
+      for (const line of lines) {
+        const m = line.trim().match(/^(\d+)\s+(.*)$/);
+        if (!m) continue;
+        const pid = Number(m[1]);
+        const args = m[2];
+        if (!/chrome|chromium|msedge/i.test(args)) continue;
+        if (!args.includes(resolved)) continue;
+        try {
+          process.kill(pid, 'SIGKILL');
+          killed += 1;
+        } catch (_) {}
+      }
+      return killed;
+    } catch (_) {
+      return 0;
+    }
+  }
+  return 0;
+}
+
 function getStorageDirs() {
   const dirs = [];
+  const dataDir = resolveDataDir();
+  dirs.push(dataDir);
+  dirs.push(path.join(dataDir, 'sessions'));
 
-  // 1. Windows LocalAppData (User level, standard writable location even from Program Files)
-  if (process.env.LOCALAPPDATA) {
-    dirs.push(path.join(process.env.LOCALAPPDATA, 'FlipkartScraperWorker'));
+  // When tests set an isolated WORKER_DATA_DIR, stay isolated inside it.
+  if (!isIsolatedDataDirOverride()) {
+    const backupDir = resolvePersistentBackupDir();
+    if (backupDir) dirs.push(backupDir);
+    if (process.env.APPDATA) {
+      dirs.push(path.join(process.env.APPDATA, 'FlipkartScraperWorker'));
+    }
+    const programData = process.env.ProgramData || (process.platform === 'win32' ? 'C:\\ProgramData' : null);
+    if (programData) {
+      dirs.push(path.join(programData, 'FlipkartScraperWorker'));
+    }
   }
 
-  // 2. Windows Roaming AppData
-  if (process.env.APPDATA) {
-    dirs.push(path.join(process.env.APPDATA, 'FlipkartScraperWorker'));
-  }
-
-  // 3. Windows ProgramData / All Users application data
-  const programData = process.env.ProgramData || (process.platform === 'win32' ? 'C:\\ProgramData' : null);
-  if (programData) {
-    dirs.push(path.join(programData, 'FlipkartScraperWorker'));
-  }
-
-  // 4. Desktop Worker local data directory
-  dirs.push(path.resolve(__dirname, '..', '..', 'data'));
-
-  // 5. Root repository data directory
-  dirs.push(path.resolve(__dirname, '..', '..', '..', 'data'));
-
-  // 6. Chrome seller profile directory
   try {
     dirs.push(getProfileDir());
   } catch (_) {}
 
-  return dirs;
+  return [...new Set(dirs.filter(Boolean).map((d) => path.resolve(d)))];
+}
+
+function isPlaceholderCredential(email, password) {
+  return /^seller@local$/i.test(String(email || '').trim()) || String(password || '').trim() === 'local';
+}
+
+function getFlipkartLoginCredentials() {
+  const dirsToCheck = [resolveDataDir()];
+  const backupDir = resolvePersistentBackupDir();
+  if (backupDir) dirsToCheck.push(backupDir);
+
+  for (const dir of dirsToCheck) {
+    try {
+      const store = createSecureStore({ dataDir: dir });
+      const all = store.load('marketplace-credentials');
+      const fk = all && all.flipkart;
+      if (fk && fk.email && fk.password && !isPlaceholderCredential(fk.email, fk.password)) {
+        return {
+          email: String(fk.email).trim(),
+          password: String(fk.password),
+          pricePhone: String(fk.pricePhone || '').trim(),
+          source: dir,
+        };
+      }
+    } catch (_) {}
+  }
+
+  const envEmail = String(process.env.FLIPKART_EMAIL || '').trim();
+  const envPass = String(process.env.FLIPKART_PASSWORD || '');
+  if (envEmail && envPass && !isPlaceholderCredential(envEmail, envPass)) {
+    return {
+      email: envEmail,
+      password: envPass,
+      pricePhone: String(process.env.FLIPKART_PRICE_PHONE || '').trim(),
+      source: 'env',
+    };
+  }
+  return { email: '', password: '', pricePhone: String(process.env.FLIPKART_PRICE_PHONE || '').trim(), source: null };
 }
 
 function saveSessionToFile(sessionData) {
@@ -110,6 +211,21 @@ function saveSessionToFile(sessionData) {
     try {
       if (!fs.existsSync(dir)) {
         fs.mkdirSync(dir, { recursive: true });
+      }
+
+      if (path.basename(dir).toLowerCase() === 'sessions') {
+        const mpFile = path.join(dir, 'flipkart.json');
+        fs.writeFileSync(mpFile, JSON.stringify({
+          marketplace: 'flipkart',
+          accountKey: 'default',
+          sellerEmail: sessionData.sellerEmail || null,
+          savedAt: sessionData.savedAt,
+          cookies: sessionData.cookies || [],
+          localStorage: sessionData.localStorage || {},
+          userAgent: sessionData.userAgent || null,
+        }, null, 2), 'utf8');
+        savedLocations.push(mpFile);
+        continue;
       }
 
       // Save complete session payload
@@ -131,7 +247,7 @@ function saveSessionToFile(sessionData) {
 
 function loadSavedSessionFile() {
   const dirs = getStorageDirs();
-  const fileNames = ['flipkart-session.json', 'flipkart-session-cookies.json'];
+  const fileNames = ['flipkart.json', 'flipkart-session.json', 'flipkart-session-cookies.json'];
 
   for (const dir of dirs) {
     for (const file of fileNames) {
@@ -155,12 +271,13 @@ function loadSavedSessionFile() {
 
           // Format 2: Full session object
           if (parsed && Array.isArray(parsed.cookies) && parsed.cookies.length > 0) {
+            const rawEmail = parsed.sellerEmail && !isPlaceholderCredential(parsed.sellerEmail, '') ? parsed.sellerEmail : null;
             return {
               cookies: parsed.cookies,
               localStorage: parsed.localStorage || {},
               source: fullPath,
               savedAt: parsed.savedAt || null,
-              sellerEmail: parsed.sellerEmail || null
+              sellerEmail: rawEmail
             };
           }
         } catch (_) {}
@@ -203,107 +320,294 @@ async function checkIsLoggedIn(page) {
 }
 
 let activeLoginBrowser = null;
+let activeLoginLaunchPromise = null;
+const activeProfileBrowsers = new Map();
 
-async function launchLoginWindow({ onStatus } = {}) {
-  const notify = (msg) => { if (typeof onStatus === 'function') onStatus(msg); };
+async function closeResilientBrowser(browser) {
+  if (!browser) return;
+  const profileKey = browser._fkProfileKey || null;
+  const tempDir = browser._fkTempProfileDir || null;
+  try {
+    if (typeof browser.isConnected === 'function' ? browser.isConnected() : true) {
+      await Promise.race([browser.close().catch(() => {}), sleep(3500)]);
+    }
+  } catch (_) {}
+  try {
+    const proc = typeof browser.process === 'function' ? browser.process() : null;
+    if (proc && !proc.killed) {
+      try { proc.kill('SIGKILL'); } catch (_) {}
+    }
+  } catch (_) {}
+  if (profileKey && activeProfileBrowsers.get(profileKey) === browser) {
+    activeProfileBrowsers.delete(profileKey);
+  }
+  if (activeLoginBrowser === browser) {
+    activeLoginBrowser = null;
+  }
+  if (tempDir) {
+    setTimeout(() => {
+      try { fs.rmSync(tempDir, { recursive: true, force: true }); } catch (_) {}
+    }, 500);
+  }
+}
 
-  const browserPath = resolveBrowserPath();
+async function closeActiveLoginBrowser({ harvestFirst = true, notify } = {}) {
+  const browser = activeLoginBrowser;
+  if (!browser) return false;
+  if (harvestFirst) {
+    try {
+      const pages = typeof browser.pages === 'function' ? await browser.pages().catch(() => []) : [];
+      for (const page of pages) {
+        if (page && !page.isClosed() && await checkIsLoggedIn(page)) {
+          await syncSessionCookies(page, notify).catch(() => {});
+          break;
+        }
+      }
+    } catch (_) {}
+  }
+  await closeResilientBrowser(browser);
+  await sleep(450);
+  return true;
+}
+
+/**
+ * Launch Chrome/Edge cleanly on a persistent profileDir without crashing on
+ * `"The browser is already running for ..."` errors:
+ * 1. Gracefully releases our own open login/tracked browser on the same profile.
+ * 2. Removes stale Singleton* lockfiles left behind by crashes.
+ * 3. On a lock collision, kills ONLY orphan Chrome processes holding that
+ *    exact profileDir (never user personal Chrome) and retries once.
+ * 4. If the profile directory is still locked by an external browser window,
+ *    falls back seamlessly to an isolated temp userDataDir (cookies are then
+ *    restored via restoreSessionCookies / marketplaceAuth).
+ */
+async function launchResilientBrowser({
+  profileDir,
+  headless = false,
+  browserPath = resolveBrowserPath(),
+  defaultViewport = null,
+  timeout = 90000,
+  args = [],
+  notify,
+} = {}) {
   if (!browserPath) {
     throw new Error('Google Chrome or Microsoft Edge was not found on this computer.');
   }
 
-  const profileDir = getProfileDir();
-  notify(`Launching browser for Flipkart Seller Hub login...`);
+  const resolvedProfile = profileDir ? path.resolve(profileDir) : getProfileDir();
+  const profileKey = normalizeProfileKey(resolvedProfile);
 
-  if (activeLoginBrowser) {
-    try { await activeLoginBrowser.close(); } catch (_) {}
-    activeLoginBrowser = null;
+  if (activeLoginBrowser && normalizeProfileKey(activeLoginBrowser._fkProfileDir || resolvedProfile) === profileKey) {
+    if (notify) notify('Closing active login Chrome window before starting scraper cleanly...');
+    await closeActiveLoginBrowser({ harvestFirst: true, notify });
   }
 
-  const browser = await puppeteerExtra.launch({
-    headless: false,
+  const tracked = activeProfileBrowsers.get(profileKey);
+  if (tracked && tracked !== activeLoginBrowser) {
+    await closeResilientBrowser(tracked);
+    await sleep(400);
+  }
+
+  fs.mkdirSync(resolvedProfile, { recursive: true });
+  clearProfileLocks(resolvedProfile);
+
+  const launchOpts = {
+    headless: headless ? 'new' : false,
     executablePath: browserPath,
-    userDataDir: profileDir,
-    defaultViewport: null,
-    args: [
-      '--start-maximized',
-      '--no-sandbox',
-      '--disable-setuid-sandbox',
-      '--disable-notifications',
-      '--disable-blink-features=AutomationControlled',
-    ],
-  });
+    userDataDir: resolvedProfile,
+    defaultViewport,
+    timeout,
+    args,
+  };
 
-  activeLoginBrowser = browser;
-
-  const pages = await browser.pages();
-  const page = pages[0] || (await browser.newPage());
-
-  notify('Opening https://seller.flipkart.com ...');
-  // Inject persistent cookies and localStorage from application storage before navigating
-  await restoreSessionCookies(page, notify);
-
-  await page.goto('https://seller.flipkart.com', { waitUntil: 'domcontentloaded', timeout: 60000 });
-  await sleep(2500);
-
-  let loggedIn = await checkIsLoggedIn(page);
-  if (loggedIn) {
-    notify('Already logged in from persistent session! Refreshing saved cookies...');
-    await syncSessionCookies(page, notify);
-    return { loggedIn: true, message: 'Existing session active.' };
-  }
-
-  // Automatically attempt human-like login with credentials
-  notify('Attempting automatic human-like login with saved credentials...');
-  try {
-    await performHumanLogin(page, notify);
-  } catch (err) {
-    notify(`Auto-login attempt warning: ${err.message}. Proceeding to monitor for login...`);
-  }
-
-  notify('Waiting for Flipkart login completion (complete OTP / CAPTCHA on the opened browser if requested)...');
-
-  // Monitor in background
-  const startTime = Date.now();
-  const maxWaitMs = 15 * 60 * 1000; // 15 mins
-
-  return new Promise((resolve, reject) => {
-    const timer = setInterval(async () => {
-      try {
-        if (!browser.isConnected()) {
-          clearInterval(timer);
-          activeLoginBrowser = null;
-          notify('Login window was closed by user.');
-          resolve({ loggedIn: false, message: 'Browser closed by user.' });
-          return;
-        }
-
-        const isAuth = await checkIsLoggedIn(page);
-        if (isAuth) {
-          clearInterval(timer);
-          notify('Flipkart Seller Hub Login Detected! Syncing cookies to database...');
-          await syncSessionCookies(page, notify);
-          resolve({ loggedIn: true, message: 'Login successful and cookies synced.' });
-          return;
-        }
-
-        if (Date.now() - startTime > maxWaitMs) {
-          clearInterval(timer);
-          notify('Login session timed out (15 min).');
-          resolve({ loggedIn: false, message: 'Login timeout.' });
-        }
-      } catch (err) {
-        clearInterval(timer);
-        reject(err);
+  const trackBrowser = (inst, pDir, tempDir = null) => {
+    const key = normalizeProfileKey(pDir);
+    inst._fkProfileDir = pDir;
+    inst._fkProfileKey = key;
+    inst._fkTempProfileDir = tempDir;
+    activeProfileBrowsers.set(key, inst);
+    inst.on('disconnected', () => {
+      if (activeProfileBrowsers.get(key) === inst) {
+        activeProfileBrowsers.delete(key);
       }
-    }, 2500);
+      if (activeLoginBrowser === inst) {
+        activeLoginBrowser = null;
+      }
+      if (tempDir) {
+        setTimeout(() => {
+          try { fs.rmSync(tempDir, { recursive: true, force: true }); } catch (_) {}
+        }, 500);
+      }
+    });
+    return inst;
+  };
+
+  try {
+    const browser = await puppeteerExtra.launch(launchOpts);
+    return trackBrowser(browser, resolvedProfile, null);
+  } catch (err) {
+    if (!isBrowserLockError(err)) throw err;
+
+    if (notify) notify(`Chrome profile lock detected for ${path.basename(resolvedProfile)} — clearing orphan lock and retrying...`);
+    killOrphanChromeForProfile(resolvedProfile);
+    await sleep(650);
+    clearProfileLocks(resolvedProfile);
+
+    try {
+      const retried = await puppeteerExtra.launch(launchOpts);
+      return trackBrowser(retried, resolvedProfile, null);
+    } catch (err2) {
+      if (!isBrowserLockError(err2)) throw err2;
+
+      const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fk-chrome-worker-'));
+      if (notify) notify('Profile still locked by an external browser — using isolated Chrome profile with restored cookies.');
+      const fallback = await puppeteerExtra.launch({ ...launchOpts, userDataDir: tempDir });
+      return trackBrowser(fallback, tempDir, tempDir);
+    }
+  }
+}
+
+async function launchLoginWindow({ onStatus } = {}) {
+  if (activeLoginLaunchPromise) {
+    return activeLoginLaunchPromise;
+  }
+
+  const run = async () => {
+    const notify = (msg) => { if (typeof onStatus === 'function') onStatus(msg); };
+
+    const browserPath = resolveBrowserPath();
+    if (!browserPath) {
+      throw new Error('Google Chrome or Microsoft Edge was not found on this computer.');
+    }
+
+    const profileDir = getProfileDir();
+    notify('Launching browser for Flipkart Seller Hub login...');
+
+    if (activeLoginBrowser) {
+      await closeActiveLoginBrowser({ harvestFirst: false, notify });
+    }
+
+    const browser = await launchResilientBrowser({
+      profileDir,
+      headless: false,
+      browserPath,
+      defaultViewport: null,
+      args: [
+        '--start-maximized',
+        '--no-sandbox',
+        '--disable-setuid-sandbox',
+        '--disable-notifications',
+        '--disable-blink-features=AutomationControlled',
+      ],
+      notify,
+    });
+
+    activeLoginBrowser = browser;
+
+    const pages = await browser.pages();
+    const page = pages[0] || (await browser.newPage());
+
+    notify('Opening https://seller.flipkart.com ...');
+    await restoreSessionCookies(page, notify);
+
+    await page.goto('https://seller.flipkart.com', { waitUntil: 'domcontentloaded', timeout: 60000 }).catch(() => {});
+    await sleep(2500);
+
+    const scheduleAutoClose = () => {
+      setTimeout(() => {
+        if (activeLoginBrowser === browser) {
+          notify('Flipkart session saved — closing login Chrome window cleanly so scrapers can run.');
+          closeResilientBrowser(browser).catch(() => {});
+        }
+      }, 1500);
+    };
+
+    const loggedIn = await checkIsLoggedIn(page);
+    if (loggedIn) {
+      notify('Already logged in from persistent session! Refreshing saved cookies...');
+      await syncSessionCookies(page, notify);
+      scheduleAutoClose();
+      return { loggedIn: true, message: 'Existing session active.' };
+    }
+
+    notify('Attempting automatic human-like login with saved credentials...');
+    try {
+      await performHumanLogin(page, notify);
+    } catch (err) {
+      notify(`Auto-login attempt warning: ${err.message}. Proceeding to monitor for login...`);
+    }
+
+    notify('Waiting for Flipkart login completion (complete OTP / CAPTCHA on the opened browser if requested)...');
+
+    const startTime = Date.now();
+    const maxWaitMs = 15 * 60 * 1000;
+
+    return new Promise((resolve, reject) => {
+      const timer = setInterval(async () => {
+        try {
+          if (!browser.isConnected()) {
+            clearInterval(timer);
+            if (activeLoginBrowser === browser) activeLoginBrowser = null;
+            notify('Login window was closed by user.');
+            resolve({ loggedIn: false, message: 'Browser closed by user.' });
+            return;
+          }
+
+          const isAuth = await checkIsLoggedIn(page);
+          if (isAuth) {
+            clearInterval(timer);
+            notify('Flipkart Seller Hub Login Detected! Syncing all domain cookies...');
+            await syncSessionCookies(page, notify);
+            scheduleAutoClose();
+            resolve({ loggedIn: true, message: 'Login successful and cookies synced.' });
+            return;
+          }
+
+          if (Date.now() - startTime > maxWaitMs) {
+            clearInterval(timer);
+            notify('Login session timed out (15 min).');
+            resolve({ loggedIn: false, message: 'Login timeout.' });
+          }
+        } catch (err) {
+          clearInterval(timer);
+          reject(err);
+        }
+      }, 2500);
+    });
+  };
+
+  activeLoginLaunchPromise = run().finally(() => {
+    activeLoginLaunchPromise = null;
   });
+  return activeLoginLaunchPromise;
+}
+
+async function captureFlipkartCookies(page) {
+  let cookies = [];
+  let cdp = null;
+  try {
+    const target = typeof page.target === 'function' ? page.target() : null;
+    if (target && typeof target.createCDPSession === 'function') {
+      cdp = await target.createCDPSession();
+      const res = await cdp.send('Network.getAllCookies');
+      const all = Array.isArray(res && res.cookies) ? res.cookies : [];
+      const fkCookies = all.filter((c) => c && c.domain && /flipkart\.com/i.test(c.domain));
+      if (fkCookies.length > 0) cookies = fkCookies;
+    }
+  } catch (_) {} finally {
+    if (cdp) { try { await cdp.detach(); } catch (_) {} }
+  }
+  if (!cookies.length) {
+    try { cookies = await page.cookies(); } catch (_) {}
+  }
+  return cookies || [];
 }
 
 async function syncSessionCookies(page, notify) {
   try {
-    const cookies = await page.cookies();
+    const cookies = await captureFlipkartCookies(page);
     let localStorageData = {};
+    let userAgent = null;
     try {
       localStorageData = await page.evaluate(() => {
         const out = {};
@@ -314,8 +618,10 @@ async function syncSessionCookies(page, notify) {
         return out;
       });
     } catch (_) {}
+    try {
+      userAgent = await page.evaluate(() => navigator.userAgent);
+    } catch (_) {}
 
-    // Dynamically detect logged in seller email or display name from page
     let detectedEmail = null;
     try {
       detectedEmail = await page.evaluate(() => {
@@ -333,24 +639,27 @@ async function syncSessionCookies(page, notify) {
       });
     } catch (_) {}
 
-    const sellerEmail = detectedEmail || (process.env.FLIPKART_EMAIL || '').trim() || 'flipkart-seller';
+    const creds = getFlipkartLoginCredentials();
+    const rawDetected = detectedEmail && !isPlaceholderCredential(detectedEmail, '') ? detectedEmail : null;
+    const sellerEmail = rawDetected || creds.email || 'flipkart-seller';
     const sessionPayload = {
       sellerEmail,
       savedAt: new Date().toISOString(),
       cookieCount: cookies.length,
       cookies,
-      localStorage: localStorageData
+      localStorage: localStorageData,
+      userAgent,
     };
 
-    // 1. Save to all available application files (LocalAppData, ProgramData, data/)
+    // 1. Save to all available application files (unified data/, LocalAppData, etc.)
     const savedFiles = saveSessionToFile(sessionPayload);
 
-    // 2. Persist to Hostinger VPS PostgreSQL
+    // 2. Persist to PostgreSQL (both legacy seller_sessions & marketplace_sessions)
     const cookiesJson = JSON.stringify(cookies);
     const storageJson = JSON.stringify(localStorageData);
 
     const accounts = ['desktop-manual-session'];
-    if (sellerEmail && sellerEmail !== 'desktop-manual-session') {
+    if (sellerEmail && sellerEmail !== 'desktop-manual-session' && !isPlaceholderCredential(sellerEmail, '')) {
       accounts.push(sellerEmail);
     }
 
@@ -366,8 +675,27 @@ async function syncSessionCookies(page, notify) {
            last_validated_at = now(),
            updated_at = now()`,
         [em, cookiesJson, storageJson]
-      );
+      ).catch(() => {});
     }
+
+    await db.query(
+      `INSERT INTO marketplace_sessions
+         (marketplace, account_key, cookies_json, local_storage, user_agent, state, login_method, fail_count, next_attempt_at, last_error, last_login_at, last_validated_at, updated_at)
+       VALUES ('flipkart', 'default', $1::jsonb, $2::jsonb, $3, 'valid', 'manual', 0, NULL, NULL, now(), now(), now())
+       ON CONFLICT (marketplace, account_key) DO UPDATE SET
+         cookies_json = EXCLUDED.cookies_json,
+         local_storage = CASE WHEN EXCLUDED.local_storage = '{}'::jsonb THEN marketplace_sessions.local_storage ELSE EXCLUDED.local_storage END,
+         user_agent = COALESCE(EXCLUDED.user_agent, marketplace_sessions.user_agent),
+         state = 'valid',
+         login_method = COALESCE(marketplace_sessions.login_method, 'manual'),
+         fail_count = 0,
+         next_attempt_at = NULL,
+         last_error = NULL,
+         last_login_at = now(),
+         last_validated_at = now(),
+         updated_at = now()`,
+      [cookiesJson, storageJson, userAgent || null]
+    ).catch(() => {});
 
     if (notify) {
       notify(`Successfully persisted ${cookies.length} session cookies to application storage (${savedFiles.length} file locations) & PostgreSQL!`);
@@ -385,7 +713,6 @@ async function restoreSessionCookies(page, notify) {
     let localStorageData = {};
     let sourceLabel = 'none';
 
-    // 1. First, check local application file storage
     const fileSession = loadSavedSessionFile();
     if (fileSession && Array.isArray(fileSession.cookies) && fileSession.cookies.length > 0) {
       cookies = fileSession.cookies;
@@ -393,7 +720,6 @@ async function restoreSessionCookies(page, notify) {
       sourceLabel = `local application file (${path.basename(fileSession.source)})`;
     }
 
-    // 2. If no local cookies found, check PostgreSQL database
     if (!cookies.length) {
       try {
         const res = await db.query(
@@ -408,9 +734,7 @@ async function restoreSessionCookies(page, notify) {
           localStorageData = typeof row.local_storage === 'string' ? JSON.parse(row.local_storage) : (row.local_storage || {});
           sourceLabel = `PostgreSQL database (${row.seller_email})`;
         }
-      } catch (dbErr) {
-        // DB not available or offline
-      }
+      } catch (_) {}
     }
 
     if (!cookies.length) {
@@ -418,10 +742,9 @@ async function restoreSessionCookies(page, notify) {
       return { restored: false, count: 0 };
     }
 
-    // 3. Sanitize cookies (filter expired, fix sameSite, remove negative expires)
     const now = Date.now() / 1000;
     const sanitized = cookies
-      .filter((c) => !c.expires || c.expires <= 0 || c.expires > now)
+      .filter((c) => c && c.name && (!c.expires || c.expires <= 0 || c.expires > now))
       .map((c) => {
         const copy = { ...c };
         if (copy.expires && copy.expires < 0) delete copy.expires;
@@ -435,7 +758,6 @@ async function restoreSessionCookies(page, notify) {
       await page.setCookie(...sanitized);
     }
 
-    // 4. Pre-inject localStorage before navigation so Flipkart Single Page App initializes authenticated
     if (localStorageData && typeof localStorageData === 'object' && Object.keys(localStorageData).length > 0) {
       await page.evaluateOnNewDocument((data) => {
         for (const [k, v] of Object.entries(data)) {
@@ -450,7 +772,7 @@ async function restoreSessionCookies(page, notify) {
       notify(`Restored ${sanitized.length} persistent session cookies from ${sourceLabel}.`);
     }
 
-    return { restored: true, count: sanitized.length, source: sourceLabel };
+    return { restored: sanitized.length > 0, count: sanitized.length, source: sourceLabel };
   } catch (err) {
     if (notify) notify(`Warning restoring cookies: ${err.message}`);
     return { restored: false, count: 0, error: err.message };
@@ -458,36 +780,84 @@ async function restoreSessionCookies(page, notify) {
 }
 
 async function checkSavedLoginState() {
-  // Check local file storage first
+  const creds = getFlipkartLoginCredentials();
+  const credentialsConfigured = Boolean(creds.email && creds.password);
+
   const fileSession = loadSavedSessionFile();
   if (fileSession && fileSession.cookies && fileSession.cookies.length > 0) {
+    const expiries = fileSession.cookies.map((c) => c.expires).filter((e) => typeof e === 'number' && e > 0);
+    const expiresAt = expiries.length ? new Date(Math.max(...expiries) * 1000).toISOString() : null;
+    const email = (fileSession.sellerEmail && !isPlaceholderCredential(fileSession.sellerEmail, ''))
+      ? fileSession.sellerEmail
+      : (creds.email || null);
     return {
       isLoggedIn: true,
+      loggedIn: true,
       lastLogin: fileSession.savedAt || new Date().toISOString(),
-      email: fileSession.sellerEmail || (process.env.FLIPKART_EMAIL || 'Vbexports@outlook.com').trim(),
+      email,
       source: fileSession.source,
-      cookieCount: fileSession.cookies.length
+      cookieCount: fileSession.cookies.length,
+      expiresAt,
+      credentialsConfigured,
+      reason: 'cookies_saved',
     };
   }
 
-  // Check PostgreSQL
   try {
-    const res = await db.query(
-      `SELECT seller_email, is_logged_in, last_login_at, updated_at 
-       FROM seller_sessions 
-       WHERE is_logged_in = true 
+    const mpRes = await db.query(
+      `SELECT state, last_login_at, last_validated_at, updated_at, COALESCE(jsonb_array_length(cookies_json), 0) AS cookie_count
+       FROM marketplace_sessions
+       WHERE marketplace = 'flipkart' AND state = 'valid'
        ORDER BY updated_at DESC LIMIT 1`
     );
-    if (res.rows.length && res.rows[0].is_logged_in) {
+    if (mpRes.rows.length && Number(mpRes.rows[0].cookie_count || 0) > 0) {
       return {
         isLoggedIn: true,
-        lastLogin: res.rows[0].last_login_at || res.rows[0].updated_at,
-        email: res.rows[0].seller_email,
-        source: 'PostgreSQL database'
+        loggedIn: true,
+        lastLogin: mpRes.rows[0].last_validated_at || mpRes.rows[0].last_login_at || mpRes.rows[0].updated_at,
+        email: creds.email || null,
+        source: 'PostgreSQL marketplace_sessions',
+        cookieCount: Number(mpRes.rows[0].cookie_count || 0),
+        expiresAt: null,
+        credentialsConfigured,
+        reason: 'db_session',
       };
     }
   } catch (_) {}
-  return { isLoggedIn: false, lastLogin: null, email: null };
+
+  try {
+    const res = await db.query(
+      `SELECT seller_email, is_logged_in, last_login_at, updated_at, COALESCE(jsonb_array_length(cookies_json), 0) AS cookie_count
+       FROM seller_sessions
+       WHERE is_logged_in = true
+       ORDER BY updated_at DESC LIMIT 1`
+    );
+    if (res.rows.length && res.rows[0].is_logged_in) {
+      const dbEmail = isPlaceholderCredential(res.rows[0].seller_email, '') ? (creds.email || null) : res.rows[0].seller_email;
+      return {
+        isLoggedIn: true,
+        loggedIn: true,
+        lastLogin: res.rows[0].last_login_at || res.rows[0].updated_at,
+        email: dbEmail,
+        source: 'PostgreSQL seller_sessions',
+        cookieCount: Number(res.rows[0].cookie_count || 0),
+        expiresAt: null,
+        credentialsConfigured,
+        reason: 'db_session',
+      };
+    }
+  } catch (_) {}
+
+  return {
+    isLoggedIn: false,
+    loggedIn: false,
+    lastLogin: null,
+    email: creds.email || null,
+    cookieCount: 0,
+    expiresAt: null,
+    credentialsConfigured,
+    reason: credentialsConfigured ? 'credentials_saved_no_cookies' : 'not_signed_in',
+  };
 }
 
 async function createHeadlessBrowser({ headless = true, userDataDir = null } = {}) {
@@ -512,21 +882,31 @@ async function createHeadlessBrowser({ headless = true, userDataDir = null } = {
     '--js-flags=--max-old-space-size=256',
   ];
 
+  if (userDataDir) {
+    return launchResilientBrowser({
+      profileDir: userDataDir,
+      headless,
+      browserPath,
+      defaultViewport: { width: 1280, height: 800 },
+      args,
+    });
+  }
+
   return puppeteerExtra.launch({
     headless: headless ? 'new' : false,
     executablePath: browserPath,
-    userDataDir: userDataDir || undefined,
     args,
   });
 }
 
 async function performHumanLogin(page, notify) {
-  const email = (process.env.FLIPKART_EMAIL || '').trim();
-  const password = (process.env.FLIPKART_PASSWORD || '').trim();
+  const creds = getFlipkartLoginCredentials();
+  const email = creds.email;
+  const password = creds.password;
 
   if (!email || !password) {
     if (notify) {
-      notify('Flipkart credentials not configured (Manual Login Mode Active). Please sign in via the opened browser window. All session cookies & storage will be automatically saved for long-term automated runs.');
+      notify('Flipkart credentials not configured yet (Manual Login Mode). Sign in via the opened Chrome window, or save your Flipkart email & password in the Seller Session tab for hands-free login.');
     }
     return;
   }
@@ -534,7 +914,6 @@ async function performHumanLogin(page, notify) {
   if (notify) notify(`Attempting login assistance for: ${email}...`);
   await sleep(1500);
 
-  // 1. If there is a Login CTA button, click it
   try {
     await page.evaluate(() => {
       const btns = Array.from(document.querySelectorAll('button, a, [role="button"], span'));
@@ -548,7 +927,6 @@ async function performHumanLogin(page, notify) {
 
   await sleep(2000);
 
-  // 2. Locate username/email input field
   const userInputSelectors = [
     "input[name='username']",
     "input[name='email']",
@@ -582,7 +960,6 @@ async function performHumanLogin(page, notify) {
     } catch (_) {}
   }
 
-  // 3. Click Next / Continue button if separate step
   try {
     await page.evaluate(() => {
       const btns = Array.from(document.querySelectorAll('button, input[type="submit"], [role="button"]'));
@@ -593,7 +970,6 @@ async function performHumanLogin(page, notify) {
 
   await sleep(2000);
 
-  // 4. Locate password input field
   const passInputSelectors = [
     "input[name='password']",
     "input[type='password']",
@@ -623,7 +999,6 @@ async function performHumanLogin(page, notify) {
     } catch (_) {}
   }
 
-  // 5. Detect and auto-click reCAPTCHA checkbox if present
   try {
     const frames = page.frames();
     const recaptchaFrame = frames.find((f) => f.url().includes('recaptcha') && f.url().includes('anchor'));
@@ -637,7 +1012,6 @@ async function performHumanLogin(page, notify) {
     }
   } catch (_) {}
 
-  // 6. Click Login / Submit button
   try {
     if (notify) notify('Submitting login credentials...');
     await page.evaluate(() => {
@@ -657,9 +1031,17 @@ module.exports = {
   saveSessionToFile,
   loadSavedSessionFile,
   launchLoginWindow,
+  launchResilientBrowser,
+  closeResilientBrowser,
+  closeActiveLoginBrowser,
+  clearProfileLocks,
+  killOrphanChromeForProfile,
+  isBrowserLockError,
+  getFlipkartLoginCredentials,
   checkSavedLoginState,
   createHeadlessBrowser,
   checkIsLoggedIn,
+  captureFlipkartCookies,
   syncSessionCookies,
   restoreSessionCookies,
   performHumanLogin

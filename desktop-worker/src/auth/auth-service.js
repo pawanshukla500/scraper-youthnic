@@ -16,23 +16,13 @@ const crypto = require('crypto');
 const bcrypt = require('bcryptjs');
 const db = require('../db/db-client');
 const bootGrant = require('../agent/boot-grant');
+const { resolveDataDir } = require('../utils/data-dir');
 
-function resolveDataDir() {
-  if (process.env.WORKER_DATA_DIR) {
-    return path.resolve(process.env.WORKER_DATA_DIR);
-  }
-  const candidates = [
-    path.resolve(__dirname, '..', '..', 'data'),
-    path.resolve(__dirname, '..', '..', '..', 'data'),
-    path.resolve(process.cwd(), 'data'),
-  ];
-  for (const c of candidates) {
-    if (fs.existsSync(c)) return c;
-  }
-  return candidates[0];
+function resolveDataDirLocal() {
+  return resolveDataDir();
 }
 
-const baseDataDir = resolveDataDir();
+const baseDataDir = resolveDataDirLocal();
 const tokenFilePath = path.join(baseDataDir, 'auth-token.json');
 const secretFilePath = path.join(baseDataDir, '.signing-secret');
 

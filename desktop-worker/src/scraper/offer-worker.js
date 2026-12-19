@@ -8,6 +8,7 @@ const { formatErrorMessage } = require('../utils/format-error');
 const browserService = require('./browser-service');
 const marketplaceAuth = require('../auth/marketplace-auth');
 const stagingManager = require('../staging/staging-manager');
+const { resolveDataDir } = require('../utils/data-dir');
 
 // Import existing robust scraper modules
 function findRootSrc() {
@@ -62,7 +63,7 @@ class OfferWorker extends EventEmitter {
       } catch (_) {}
     }
     if (this.activeBrowser) {
-      try { await this.activeBrowser.close(); } catch (_) {}
+      await browserService.closeResilientBrowser(this.activeBrowser).catch(() => {});
       this.activeBrowser = null;
     }
     this.isRunning = false;
@@ -117,29 +118,20 @@ class OfferWorker extends EventEmitter {
         return;
       }
 
-      // 2. Prepare Download Directory
-      const downloadDir = path.resolve(__dirname, '..', '..', 'data', 'downloads');
+      // 2. Prepare Download Directory in durable DATA_DIR
+      const downloadDir = path.join(resolveDataDir(), 'downloads');
       fs.mkdirSync(downloadDir, { recursive: true });
       config.downloadDir = downloadDir;
       config.offersListUrl = PROMO_URL;
 
-      // 3. Launch Browser using persistent profile
+      // 3. Launch Browser using persistent profile (resilient to open login window / lock collisions)
       const profileDir = browserService.getProfileDir();
       this.log('info', `Launching Chrome/Edge with profile at ${profileDir}...`);
 
-      let puppeteerExtra = null;
-      try {
-        puppeteerExtra = require('puppeteer-extra');
-        const StealthPlugin = require('puppeteer-extra-plugin-stealth');
-        puppeteerExtra.use(StealthPlugin());
-      } catch (_) {
-        puppeteerExtra = require('puppeteer');
-      }
-
-      this.activeBrowser = await puppeteerExtra.launch({
+      this.activeBrowser = await browserService.launchResilientBrowser({
+        profileDir,
         headless: false, // Visible ensures Seller Hub does not flag bot protection
-        executablePath: browserPath,
-        userDataDir: profileDir,
+        browserPath,
         defaultViewport: null,
         args: [
           '--start-maximized',
@@ -148,11 +140,12 @@ class OfferWorker extends EventEmitter {
           '--disable-notifications',
           '--disable-blink-features=AutomationControlled',
         ],
+        notify: (m) => this.log('info', m),
       });
 
       if (this.shouldAbort) {
         if (this.activeBrowser) {
-          try { await this.activeBrowser.close(); } catch (_) {}
+          await browserService.closeResilientBrowser(this.activeBrowser).catch(() => {});
           this.activeBrowser = null;
         }
         if (this.currentJobId) {
@@ -203,10 +196,11 @@ class OfferWorker extends EventEmitter {
 
       if (totalOffers === 0) {
         this.log('info', 'No ongoing opted-in offers found today.');
+        await marketplaceAuth.persistSession('flipkart', scrapePage, { method: 'cookies' }).catch(() => {});
         await db.query(`UPDATE scrape_jobs SET status = 'success', total_offers = 0, processed = 0, finished_at = now() WHERE id = $1`, [this.currentJobId]);
         this.emit('progress', { processed: 0, total: 0, currentOffer: 'None', listingsSaved: 0, percent: 100 });
         this.emit('complete', { totalOffers: 0, totalListings: 0, jobId: this.currentJobId });
-        await this.activeBrowser.close();
+        await browserService.closeResilientBrowser(this.activeBrowser).catch(() => {});
         this.activeBrowser = null;
         this.isRunning = false;
         return;
@@ -409,6 +403,9 @@ class OfferWorker extends EventEmitter {
         await sleep(offerDelayMs);
       }
 
+      // Refresh rolling Flipkart cookies at completion so long-term session stays alive.
+      await marketplaceAuth.persistSession('flipkart', scrapePage, { method: 'cookies' }).catch(() => {});
+
       // 5. Automatically synchronize catalog into unique_listings for Price Scraper!
       this.log('info', 'Synchronizing unique listings catalog for Price Scraper...');
       const syncRes = await db.query(`
@@ -461,7 +458,7 @@ class OfferWorker extends EventEmitter {
     } finally {
       if (this._runSeq === myRunSeq) {
         if (this.activeBrowser) {
-          try { await this.activeBrowser.close(); } catch (_) {}
+          await browserService.closeResilientBrowser(this.activeBrowser).catch(() => {});
           this.activeBrowser = null;
         }
         this.isRunning = false;

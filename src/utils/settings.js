@@ -123,7 +123,12 @@ async function setSetting(key, value, userId = null) {
 
 function isPlaceholderEmail(e) {
   const s = String(e || '').trim().toLowerCase();
-  return !s || /test@local\.test|<i will put>|example\.com|dummy/i.test(s);
+  return !s || s === 'seller@local' || /test@local\.test|<i will put>|example\.com|dummy/i.test(s);
+}
+
+function isPlaceholderPassword(p) {
+  const s = String(p || '').trim();
+  return !s || s === 'local';
 }
 
 async function getSellerCredentials({ fresh = false } = {}) {
@@ -131,18 +136,23 @@ async function getSellerCredentials({ fresh = false } = {}) {
     return cache;
   }
 
+  const fallbackEmail = isPlaceholderEmail(process.env.FLIPKART_EMAIL) ? '' : String(process.env.FLIPKART_EMAIL).trim();
+  const fallbackPassword = isPlaceholderPassword(process.env.FLIPKART_PASSWORD) ? '' : String(process.env.FLIPKART_PASSWORD);
+
   try {
     const { rows } = await db.query(
       `SELECT key, value FROM app_settings WHERE key = ANY($1::text[])`,
       [[KEYS.email, KEYS.password]]
     );
     const map = Object.fromEntries(rows.map((r) => [r.key, r.value]));
-    let email = (map[KEYS.email] || process.env.FLIPKART_EMAIL || '').trim();
+    let email = (map[KEYS.email] || fallbackEmail || '').trim();
     // Stored values may be secretBox `v1.` ciphertext (desktop-admin writes);
     // legacy plaintext passes through decryptSecretValue unchanged.
-    let password = decryptSecretValue(map[KEYS.password]) || process.env.FLIPKART_PASSWORD || '';
+    let password = decryptSecretValue(map[KEYS.password]) || fallbackPassword || '';
+    if (isPlaceholderPassword(password)) password = fallbackPassword || '';
 
     if (isPlaceholderEmail(email)) {
+      email = fallbackEmail || '';
       try {
         const offerDb = require('../db/offerDb');
         const sRes = await offerDb.query(
@@ -157,8 +167,8 @@ async function getSellerCredentials({ fresh = false } = {}) {
     cache = { email, password };
   } catch (err) {
     logger.warn({ err: err.message }, 'app_settings read failed — using .env');
-    let email = (process.env.FLIPKART_EMAIL || '').trim();
-    let password = process.env.FLIPKART_PASSWORD || '';
+    let email = fallbackEmail || '';
+    let password = fallbackPassword || '';
 
     if (isPlaceholderEmail(email)) {
       try {

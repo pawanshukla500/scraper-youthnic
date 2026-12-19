@@ -142,8 +142,19 @@ namespace FlipkartScraperDesktop
         // Seller Tab Controls
         private Label _lblSellerStatus;
         private Label _lblSellerLastLogin;
+        private Label _lblSellerCredStatus;
+        private TextBox _txtSellerEmail;
+        private TextBox _txtSellerPassword;
+        private Button _btnSaveSellerCreds;
+        private Button _btnAutoSellerLogin;
         private Button _btnLaunchSellerHub;
+        private Button _btnValidateSeller;
         private Button _btnSyncSellerCookies;
+        private bool _sellerFieldsSynced = false;
+
+        // Single-instance bring-to-front signal
+        private EventWaitHandle _showEvent = null;
+        private volatile bool _shuttingDown = false;
 
         // Settings Tab Controls
         private TextBox _txtServerUrl;
@@ -182,6 +193,19 @@ namespace FlipkartScraperDesktop
         [System.Runtime.InteropServices.DllImport("user32.dll")]
         private static extern bool SetProcessDPIAware();
 
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+        private static string ResolveShowEventName(int port)
+        {
+            return "Local\\FlipkartScraperWorkerShowEvent_" + port;
+        }
+
+        private static string ResolveAppDataDir()
+        {
+            return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "data");
+        }
+
         [STAThread]
         public static void Main()
         {
@@ -197,12 +221,51 @@ namespace FlipkartScraperDesktop
             {
                 if (!createdNew)
                 {
-                    MessageBox.Show(
-                        "Flipkart Scraper Worker is already running.\nPlease check your Windows System Tray in the bottom-right taskbar.",
-                        "Already Running — Flipkart Scraper",
-                        MessageBoxButtons.OK,
-                        MessageBoxIcon.Information
-                    );
+                    // Bring the already-running instance window cleanly to the front instead of blocking with a popup.
+                    bool signaled = false;
+                    string showEventName = ResolveShowEventName(port);
+                    for (int attempt = 0; attempt < 4 && !signaled; attempt++)
+                    {
+                        try
+                        {
+                            using (EventWaitHandle ev = EventWaitHandle.OpenExisting(showEventName))
+                            {
+                                ev.Set();
+                                signaled = true;
+                            }
+                        }
+                        catch
+                        {
+                            Thread.Sleep(150);
+                        }
+                    }
+                    if (!signaled)
+                    {
+                        try
+                        {
+                            Process current = Process.GetCurrentProcess();
+                            Process[] procs = Process.GetProcessesByName(current.ProcessName);
+                            foreach (Process p in procs)
+                            {
+                                if (p.Id != current.Id && p.MainWindowHandle != IntPtr.Zero)
+                                {
+                                    SetForegroundWindow(p.MainWindowHandle);
+                                    signaled = true;
+                                    break;
+                                }
+                            }
+                        }
+                        catch { }
+                    }
+                    if (!signaled)
+                    {
+                        MessageBox.Show(
+                            "Flipkart Scraper Worker is already running in your Windows System Tray.",
+                            "Flipkart Scraper Worker",
+                            MessageBoxButtons.OK,
+                            MessageBoxIcon.Information
+                        );
+                    }
                     return;
                 }
 
@@ -219,6 +282,7 @@ namespace FlipkartScraperDesktop
 
             InitializeComponent();
             SetupSystemTray();
+            StartShowWindowListener();
 
             // Load saved token hint if present (reconciled live with /api/agent/status & /api/auth/me)
             LoadLocalToken();
@@ -854,44 +918,102 @@ namespace FlipkartScraperDesktop
         {
             Panel pnl = new Panel();
             pnl.Dock = DockStyle.Fill;
-            pnl.Padding = new Padding(30);
+            pnl.AutoScroll = true;
+            pnl.Padding = new Padding(28);
 
             Label title = new Label();
-            title.Text = "Flipkart Seller Hub Session";
+            title.Text = "Flipkart Seller Hub Credentials & Long-Term Session";
             title.Font = new Font("Segoe UI", 13.5F, FontStyle.Bold);
             title.ForeColor = TextPrimary;
             title.AutoSize = true;
-            title.Location = new Point(30, 20);
+            title.Location = new Point(28, 18);
 
             Label desc = new Label();
-            desc.Text = "Offer scraping requires an active seller session to download promotion files.\nLaunch a local Chrome window to sign in, or sync encrypted cookies with the shared web console.";
+            desc.Text = "Save your Flipkart Seller credentials (encrypted with Windows DPAPI) and persistent session cookies.\nCookies & credentials survive app restarts and updates automatically; Chrome login windows auto-close after saving.";
             desc.ForeColor = TextSecondary;
             desc.AutoSize = true;
-            desc.Location = new Point(30, 52);
+            desc.Location = new Point(28, 48);
+
+            // Session Status Card
+            Panel statusCard = CreateSectionPanel(28, 96, 780, 114, "Current Session & Cookie Health");
 
             _lblSellerStatus = new Label();
-            _lblSellerStatus.Text = "Session Status: Validated Active";
-            _lblSellerStatus.Font = new Font("Segoe UI", 11F, FontStyle.Bold);
-            _lblSellerStatus.ForeColor = StatusOk;
+            _lblSellerStatus.Text = "Session Status: Checking...";
+            _lblSellerStatus.Font = new Font("Segoe UI", 10.5F, FontStyle.Bold);
+            _lblSellerStatus.ForeColor = StatusWarn;
             _lblSellerStatus.AutoSize = true;
-            _lblSellerStatus.Location = new Point(30, 124);
+            _lblSellerStatus.Location = new Point(16, 42);
 
             _lblSellerLastLogin = new Label();
-            _lblSellerLastLogin.Text = "Last Validated: Today";
+            _lblSellerLastLogin.Text = "Account: -- | Saved Cookies: 0";
             _lblSellerLastLogin.ForeColor = TextSecondary;
             _lblSellerLastLogin.AutoSize = true;
-            _lblSellerLastLogin.Location = new Point(30, 152);
+            _lblSellerLastLogin.Location = new Point(16, 66);
 
-            _btnLaunchSellerHub = CreateButton("Open Flipkart Seller Hub in Chrome", AccentTealBtn, 290);
-            _btnLaunchSellerHub.Location = new Point(30, 196);
+            _lblSellerCredStatus = new Label();
+            _lblSellerCredStatus.Text = "Saved Credentials: Checking...";
+            _lblSellerCredStatus.ForeColor = AccentTeal;
+            _lblSellerCredStatus.AutoSize = true;
+            _lblSellerCredStatus.Location = new Point(16, 86);
+
+            statusCard.Controls.AddRange(new Control[] {
+                _lblSellerStatus, _lblSellerLastLogin, _lblSellerCredStatus
+            });
+
+            // Saved Flipkart Credentials Card
+            Panel credCard = CreateSectionPanel(28, 224, 780, 188, "Save Flipkart Seller Credentials (Encrypted Long-Term)");
+
+            Label lblEmail = new Label();
+            lblEmail.Text = "Flipkart Seller Email / Phone:";
+            lblEmail.ForeColor = TextSecondary;
+            lblEmail.AutoSize = true;
+            lblEmail.Location = new Point(16, 42);
+
+            _txtSellerEmail = CreateInputBox("", 350, new Point(16, 64));
+
+            Label lblPass = new Label();
+            lblPass.Text = "Flipkart Seller Password:";
+            lblPass.ForeColor = TextSecondary;
+            lblPass.AutoSize = true;
+            lblPass.Location = new Point(386, 42);
+
+            _txtSellerPassword = CreateInputBox("", 365, new Point(386, 64));
+            _txtSellerPassword.PasswordChar = '*';
+
+            _btnSaveSellerCreds = CreateButton("Save Flipkart Login (Encrypted)", AccentTealBtn, 250);
+            _btnSaveSellerCreds.Location = new Point(16, 108);
+            _btnSaveSellerCreds.Click += new EventHandler(BtnSaveSellerCreds_Click);
+
+            Label credHint = new Label();
+            credHint.Text = "Stored locally with Windows DPAPI encryption in data\\ and backed up under %LocalAppData%\\FlipkartScraperWorker.";
+            credHint.ForeColor = TextSecondary;
+            credHint.AutoSize = true;
+            credHint.Location = new Point(16, 154);
+
+            credCard.Controls.AddRange(new Control[] {
+                lblEmail, _txtSellerEmail, lblPass, _txtSellerPassword, _btnSaveSellerCreds, credHint
+            });
+
+            // Session Action Buttons
+            _btnAutoSellerLogin = CreateButton("Auto Login & Save Cookies", AccentTealBtn, 210);
+            _btnAutoSellerLogin.Location = new Point(28, 430);
+            _btnAutoSellerLogin.Click += new EventHandler(delegate(object s, EventArgs e) { TriggerApi("sessions/flipkart/login", "{\"mode\":\"auto\"}"); });
+
+            _btnLaunchSellerHub = CreateButton("Open Chrome (Manual Login)", BtnNeutral, 220);
+            _btnLaunchSellerHub.Location = new Point(250, 430);
             _btnLaunchSellerHub.Click += new EventHandler(delegate(object s, EventArgs e) { TriggerApi("sessions/flipkart/login", "{\"mode\":\"manual\"}"); });
 
-            _btnSyncSellerCookies = CreateButton("Sync Agent & Config Now", BtnNeutral, 220);
-            _btnSyncSellerCookies.Location = new Point(334, 196);
+            _btnValidateSeller = CreateButton("Check Saved Session", BtnNeutral, 170);
+            _btnValidateSeller.Location = new Point(482, 430);
+            _btnValidateSeller.Click += new EventHandler(delegate(object s, EventArgs e) { TriggerApi("sessions/flipkart/validate", "{}"); });
+
+            _btnSyncSellerCookies = CreateButton("Sync Agent & Config", BtnNeutral, 146);
+            _btnSyncSellerCookies.Location = new Point(664, 430);
             _btnSyncSellerCookies.Click += new EventHandler(delegate(object s, EventArgs e) { TriggerApi("agent/sync", "{}"); });
 
             pnl.Controls.AddRange(new Control[] {
-                title, desc, _lblSellerStatus, _lblSellerLastLogin, _btnLaunchSellerHub, _btnSyncSellerCookies
+                title, desc, statusCard, credCard,
+                _btnAutoSellerLogin, _btnLaunchSellerHub, _btnValidateSeller, _btnSyncSellerCookies
             });
             _tabSeller.Controls.Add(pnl);
         }
@@ -959,7 +1081,7 @@ namespace FlipkartScraperDesktop
             lblStg.Location = new Point(30, 250);
             lblStg.AutoSize = true;
 
-            _txtStagingPath = CreateInputBox(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "data", "staging"), 500, new Point(30, 272));
+            _txtStagingPath = CreateInputBox(Path.Combine(ResolveAppDataDir(), "staging"), 500, new Point(30, 272));
             _txtStagingPath.ReadOnly = true;
 
             _btnOpenStagingDir = CreateButton("Open Staging Folder", BtnNeutral, 160);
@@ -1126,6 +1248,7 @@ namespace FlipkartScraperDesktop
                     psi.EnvironmentVariables["DATABASE_URL"] = envDbUrl;
                 }
                 psi.EnvironmentVariables["DESKTOP_PORT"] = _port.ToString();
+                psi.EnvironmentVariables["WORKER_DATA_DIR"] = ResolveAppDataDir();
 
                 _engineProcess = new Process();
                 _engineProcess.StartInfo = psi;
@@ -1403,10 +1526,36 @@ namespace FlipkartScraperDesktop
                 Dictionary<string, object> seller = SafeDict(statusData, "sellerLogin");
                 if (seller != null && _lblSellerStatus != null)
                 {
-                    bool loggedIn = SafeBool(seller, "loggedIn", false);
+                    bool loggedIn = SafeBool(seller, "loggedIn", SafeBool(seller, "isLoggedIn", false));
+                    int cookieCount = SafeInt(seller, "cookieCount", 0);
+                    string sellerEmail = SafeStr(seller, "email", "");
+                    string sourceStr = SafeStr(seller, "source", "");
                     string reason = SafeStr(seller, "reason", "");
-                    _lblSellerStatus.Text = loggedIn ? "Session Status: Validated Active" : "Session Status: Sign-in Needed (" + reason + ")";
-                    _lblSellerStatus.ForeColor = loggedIn ? Color.FromArgb(16, 185, 129) : Color.FromArgb(245, 158, 11);
+                    bool credsSaved = SafeBool(seller, "credentialsConfigured", false);
+
+                    _lblSellerStatus.Text = loggedIn
+                        ? string.Format("Session Status: Active & Validated ({0} cookies)", cookieCount)
+                        : "Session Status: Sign-in Needed" + (string.IsNullOrEmpty(reason) ? "" : " (" + reason + ")");
+                    _lblSellerStatus.ForeColor = loggedIn ? StatusOk : StatusWarn;
+
+                    if (_lblSellerLastLogin != null)
+                    {
+                        string acct = string.IsNullOrEmpty(sellerEmail) ? "not detected yet" : sellerEmail;
+                        string src = string.IsNullOrEmpty(sourceStr) ? "none" : sourceStr;
+                        _lblSellerLastLogin.Text = string.Format("Seller Account: {0} | Source: {1}", acct, src);
+                    }
+                    if (_lblSellerCredStatus != null)
+                    {
+                        _lblSellerCredStatus.Text = credsSaved
+                            ? "Saved Flipkart Login: Configured & Encrypted (Ready for auto-login)"
+                            : "Saved Flipkart Login: Not configured yet (Save below or on Web Console)";
+                        _lblSellerCredStatus.ForeColor = credsSaved ? AccentTeal : TextSecondary;
+                    }
+                    if (_txtSellerEmail != null && !_sellerFieldsSynced && !_txtSellerEmail.Focused && !string.IsNullOrEmpty(sellerEmail))
+                    {
+                        _txtSellerEmail.Text = sellerEmail;
+                        _sellerFieldsSynced = true;
+                    }
                 }
 
                 // 5. Running Workers
@@ -1974,7 +2123,7 @@ namespace FlipkartScraperDesktop
 
         private void LoadLocalToken()
         {
-            string tokenPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "data", "auth-token.json");
+            string tokenPath = Path.Combine(ResolveAppDataDir(), "auth-token.json");
             if (File.Exists(tokenPath))
             {
                 try
@@ -2009,7 +2158,7 @@ namespace FlipkartScraperDesktop
                         _authToken = "";
                         _userEmail = "";
                         _isSignedIn = false;
-                        string tokenPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "data", "auth-token.json");
+                        string tokenPath = Path.Combine(ResolveAppDataDir(), "auth-token.json");
                         try { if (File.Exists(tokenPath)) File.Delete(tokenPath); } catch { }
                         _lblUser.Text = "Not Signed In";
                         _lblUser.ForeColor = StatusErr;
@@ -2178,6 +2327,58 @@ namespace FlipkartScraperDesktop
                     this.BeginInvoke(new Action(delegate()
                     {
                         MessageBox.Show("Could not save schedule: " + ex.Message, "Schedule Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    }));
+                }
+            });
+        }
+
+        private void BtnSaveSellerCreds_Click(object sender, EventArgs e)
+        {
+            string emailVal = _txtSellerEmail != null ? _txtSellerEmail.Text.Trim() : "";
+            string passVal = _txtSellerPassword != null ? _txtSellerPassword.Text : "";
+            if (string.IsNullOrEmpty(emailVal) || string.IsNullOrEmpty(passVal))
+            {
+                MessageBox.Show("Enter both your Flipkart Seller email/phone and password.", "Credentials Required", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            Dictionary<string, object> payload = new Dictionary<string, object>();
+            payload.Add("email", emailVal);
+            payload.Add("password", passVal);
+            JavaScriptSerializer js = new JavaScriptSerializer();
+            string body = js.Serialize(payload);
+
+            _btnSaveSellerCreds.Enabled = false;
+            ThreadPool.QueueUserWorkItem(delegate(object state)
+            {
+                try
+                {
+                    HttpPost(_appUrl + "/api/sessions/flipkart/credentials", body);
+                    this.BeginInvoke(new Action(delegate()
+                    {
+                        _btnSaveSellerCreds.Enabled = true;
+                        if (_txtSellerPassword != null) _txtSellerPassword.Text = "";
+                        AppendLog("SESSION", "Saved encrypted Flipkart Seller credentials cleanly (DPAPI).", StatusOk);
+                        RefreshStatus();
+                        MessageBox.Show("Flipkart Seller credentials saved and encrypted cleanly for long-term use.", "Credentials Saved", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    }));
+                }
+                catch (HttpStatusException hex)
+                {
+                    string errMsg = ExtractJsonError(hex.ResponseBody, hex.Message);
+                    this.BeginInvoke(new Action(delegate()
+                    {
+                        _btnSaveSellerCreds.Enabled = true;
+                        if (hex.StatusCode == 401) ShowLoginDialog();
+                        else MessageBox.Show("Could not save credentials: " + errMsg, "Save Failed", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    }));
+                }
+                catch (Exception ex)
+                {
+                    this.BeginInvoke(new Action(delegate()
+                    {
+                        _btnSaveSellerCreds.Enabled = true;
+                        MessageBox.Show("Could not save credentials: " + ex.Message, "Save Failed", MessageBoxButtons.OK, MessageBoxIcon.Error);
                     }));
                 }
             });
@@ -2422,11 +2623,46 @@ namespace FlipkartScraperDesktop
             _trayIcon.DoubleClick += new EventHandler(delegate(object s, EventArgs e) { ShowWindow(); });
         }
 
+        private void StartShowWindowListener()
+        {
+            try
+            {
+                bool createdNewEvent;
+                _showEvent = new EventWaitHandle(false, EventResetMode.AutoReset, ResolveShowEventName(_port), out createdNewEvent);
+                Thread t = new Thread(new ThreadStart(delegate()
+                {
+                    while (!_shuttingDown && _showEvent != null)
+                    {
+                        try
+                        {
+                            if (_showEvent.WaitOne())
+                            {
+                                if (_shuttingDown) break;
+                                try { this.BeginInvoke(new Action(ShowWindow)); } catch { }
+                            }
+                        }
+                        catch { break; }
+                    }
+                }));
+                t.IsBackground = true;
+                t.Start();
+            }
+            catch { }
+        }
+
         private void ShowWindow()
         {
             this.Show();
-            this.WindowState = FormWindowState.Normal;
+            if (this.WindowState == FormWindowState.Minimized)
+            {
+                this.WindowState = FormWindowState.Normal;
+            }
+            bool prevTop = this.TopMost;
+            this.TopMost = true;
+            this.Activate();
             this.BringToFront();
+            this.TopMost = prevTop;
+            try { SetForegroundWindow(this.Handle); } catch { }
         }
 
         private void MainForm_Resize(object sender, EventArgs e)
@@ -2469,6 +2705,13 @@ namespace FlipkartScraperDesktop
 
         private void ExitApp()
         {
+            _shuttingDown = true;
+            if (_showEvent != null)
+            {
+                try { _showEvent.Set(); } catch { }
+                try { _showEvent.Close(); } catch { }
+                _showEvent = null;
+            }
             if (_trayIcon != null)
             {
                 _trayIcon.Visible = false;
