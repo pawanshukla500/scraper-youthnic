@@ -15,12 +15,18 @@
  */
 
 const assert = require('assert');
-const { spawn } = require('child_process');
+const { spawn, spawnSync } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
 const ROOT = path.join(__dirname, '..', '..');
+// E2E_APP_DIR=<installed or unzipped app> runs the PACKAGED engine (bundled node.exe + engine\src\server.js) instead of the
+// source tree. The Windows smoke workflow uses this to prove sign-in, the DPAPI-backed token/grant cache, the
+// supervised restart and the heartbeat on a real Windows machine with the installed package.
+const APP_DIR = process.env.E2E_APP_DIR ? path.resolve(process.env.E2E_APP_DIR) : null;
+const ENGINE_NODE = APP_DIR ? path.join(APP_DIR, 'engine', 'runtime', 'node.exe') : process.execPath;
+const ENGINE_ENTRY = APP_DIR ? path.join(APP_DIR, 'engine', 'src', 'server.js') : path.join(ROOT, 'desktop-worker', 'src', 'server.js');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function waitFor(fn, { timeoutMs = 30000, everyMs = 250, what = 'condition' } = {}) {
@@ -58,9 +64,15 @@ async function main() {
   let engineLog = '';
   const cleanup = async () => {
     if (engine && engine.exitCode === null) {
-      engine.kill('SIGTERM');
-      await Promise.race([new Promise((r) => engine.once('exit', r)), sleep(6000)]);
-      if (engine.exitCode === null) engine.kill('SIGKILL');
+      if (process.platform === 'win32') {
+        // child.kill() on Windows ends only the supervisor and leaves the engine behind it holding the port
+        spawnSync('taskkill', ['/PID', String(engine.pid), '/T', '/F']);
+        await Promise.race([new Promise((r) => engine.once('exit', r)), sleep(6000)]);
+      } else {
+        engine.kill('SIGTERM');
+        await Promise.race([new Promise((r) => engine.once('exit', r)), sleep(6000)]);
+        if (engine.exitCode === null) engine.kill('SIGKILL');
+      }
     }
     if (web) await web.stop().catch(() => {});
     await testDb.drop().catch(() => {});
@@ -122,7 +134,7 @@ async function main() {
     delete engineEnv.DESKTOP_NO_AUTOSTART;
     delete engineEnv.DESKTOP_NO_SUPERVISOR;
     delete engineEnv.FDW_DATABASE_URL_OVERRIDE;
-    engine = spawn(process.execPath, [path.join(ROOT, 'desktop-worker', 'src', 'server.js')], { cwd: tmp, env: engineEnv, stdio: ['ignore', 'pipe', 'pipe'] });
+    engine = spawn(ENGINE_NODE, [ENGINE_ENTRY], { cwd: tmp, env: engineEnv, stdio: ['ignore', 'pipe', 'pipe'] });
     engine.stdout.on('data', (d) => { engineLog += d; });
     engine.stderr.on('data', (d) => { engineLog += d; });
 

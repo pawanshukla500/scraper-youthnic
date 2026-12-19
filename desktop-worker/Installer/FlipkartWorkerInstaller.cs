@@ -37,13 +37,56 @@ namespace FlipkartWorkerInstaller
         [System.Runtime.InteropServices.DllImport("user32.dll")]
         private static extern bool SetProcessDPIAware();
 
+        // Unattended install, used by the release smoke test and for fleet roll-outs:
+        //   Flipkart-Scraper-Worker-Setup.exe /silent [/dir=C:\Some\Folder]
+        // Exit code 0 on success; on failure the error is written to %TEMP%\fdw-setup-error.log and the exit code is 1.
         [STAThread]
-        public static void Main()
+        public static int Main(string[] args)
         {
             try { SetProcessDPIAware(); } catch { }
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
+
+            bool silent = false;
+            string silentDir = null;
+            if (args != null)
+            {
+                foreach (string arg in args)
+                {
+                    if (string.Equals(arg, "/silent", StringComparison.OrdinalIgnoreCase) || string.Equals(arg, "--silent", StringComparison.OrdinalIgnoreCase))
+                    {
+                        silent = true;
+                    }
+                    else if (arg.StartsWith("/dir=", StringComparison.OrdinalIgnoreCase))
+                    {
+                        silentDir = arg.Substring(5).Trim('"');
+                    }
+                }
+            }
+
+            if (silent)
+            {
+                try
+                {
+                    InstallerForm form = new InstallerForm();
+                    form.InstallSilently(silentDir);
+                    return 0;
+                }
+                catch (Exception ex)
+                {
+                    try { File.WriteAllText(Path.Combine(Path.GetTempPath(), "fdw-setup-error.log"), ex.ToString()); } catch { }
+                    return 1;
+                }
+            }
+
             Application.Run(new InstallerForm());
+            return 0;
+        }
+
+        public void InstallSilently(string targetDir)
+        {
+            if (string.IsNullOrEmpty(targetDir)) targetDir = _txtDestPath.Text.Trim();
+            PerformInstallation(targetDir);
         }
 
         public InstallerForm()
@@ -275,7 +318,7 @@ namespace FlipkartWorkerInstaller
             {
                 ProcessStartInfo psiKill = new ProcessStartInfo();
                 psiKill.FileName = "taskkill";
-                psiKill.Arguments = "/F /IM " + ExeName;
+                psiKill.Arguments = "/F /T /IM " + ExeName; // /T: the engine runs as a child of the shell and would keep files locked
                 psiKill.CreateNoWindow = true;
                 psiKill.UseShellExecute = false;
                 using (Process p = Process.Start(psiKill))
