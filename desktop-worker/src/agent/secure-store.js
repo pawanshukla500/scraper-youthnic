@@ -21,7 +21,9 @@ const { execFileSync } = require('child_process');
 const DPAPI_SCRIPT = `
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Security
-$mode = $args[0]
+# The mode arrives in the environment: with powershell -Command <script> <arg>, the extra argument is appended
+# to the command text and the argument list stays empty, which made every call take the Unprotect branch and fail.
+$mode = $env:FDW_DPAPI_MODE
 $inputBytes = [Convert]::FromBase64String([Console]::In.ReadToEnd())
 if ($mode -eq 'protect') {
   $out = [System.Security.Cryptography.ProtectedData]::Protect($inputBytes, $null, 'CurrentUser')
@@ -34,8 +36,13 @@ if ($mode -eq 'protect') {
 function dpapiCrypt(mode, buffer) {
   const out = execFileSync(
     'powershell.exe',
-    ['-NoProfile', '-NonInteractive', '-Command', DPAPI_SCRIPT, mode],
-    { input: buffer.toString('base64'), maxBuffer: 10 * 1024 * 1024, timeout: 30_000 }
+    ['-NoProfile', '-NonInteractive', '-Command', DPAPI_SCRIPT],
+    {
+      input: buffer.toString('base64'),
+      maxBuffer: 10 * 1024 * 1024,
+      timeout: 30_000,
+      env: { ...process.env, FDW_DPAPI_MODE: mode },
+    }
   );
   return Buffer.from(String(out).trim(), 'base64');
 }
