@@ -34,7 +34,11 @@ const iSmoke = wf.indexOf('./scripts/windows-smoke.ps1');
 const iRelease = wf.indexOf('softprops/action-gh-release');
 assert.ok(iBuild > 0 && iSmoke > iBuild && iRelease > iSmoke, 'smoke step sits between the build and the release');
 
+assert.ok(wf.includes('-InstallerPath "Flipkart-Scraper-Worker-Setup.exe"'), 'the release smoke step installs with the real Setup.exe');
+assert.ok(read('desktop-worker/Installer/FlipkartWorkerInstaller.cs').includes('"/silent"'), 'the installer has an unattended mode');
 const pr = read('.github/workflows/desktop-smoke.yml');
+assert.ok(pr.includes('E2E_APP_DIR') && pr.includes('90-e2e-desktop.test.js'), 'PR smoke runs the e2e against the installed package');
+assert.ok(read('scripts/unit/90-e2e-desktop.test.js').includes('E2E_APP_DIR'), 'the e2e test honours E2E_APP_DIR');
 assert.ok(/pull_request:/.test(pr) && pr.includes('./scripts/windows-smoke.ps1') && pr.includes('./build-desktop-worker.ps1'), 'PR smoke workflow builds then smokes');
 
 assert.ok(fs.existsSync(path.join(root, 'scripts', 'windows-smoke-dpapi.js')), 'dpapi probe exists');

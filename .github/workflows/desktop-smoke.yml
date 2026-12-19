@@ -1,14 +1,20 @@
 name: Desktop Windows Smoke
 
-# Builds the Windows package exactly like a release and starts it: unzip, DPAPI round trip, the real WinForms
-# shell, the engine behind it. The release workflow runs the same script before publishing; this one gives the
-# answer on pull requests in a few minutes, without the full Linux suite.
+# Builds the Windows package exactly like a release and exercises it on a real Windows machine: unzip, silent
+# install with the real Setup.exe, DPAPI round trip, the real WinForms shell and the engine behind it. Then the
+# end-to-end test (web app + Postgres + sign-in + grant + supervised restart + schedule + commands + revoke) runs
+# against the INSTALLED package. The release workflow runs the smoke script before publishing; this one gives the
+# answer on pull requests in minutes, without the full Linux suite.
 on:
   pull_request:
     paths:
       - 'desktop-worker/**'
       - 'build-desktop-worker.ps1'
       - 'scripts/windows-smoke*'
+      - 'scripts/unit/90-e2e-desktop.test.js'
+      - 'scripts/lib/**'
+      - 'src/**'
+      - 'migrations/**'
       - 'scripts/stamp-release-version.js'
       - 'package.json'
       - 'package-lock.json'
@@ -25,7 +31,7 @@ jobs:
   smoke:
     name: Windows package smoke test
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
 
@@ -41,6 +47,44 @@ jobs:
         shell: pwsh
         run: ./build-desktop-worker.ps1 -Version "0.0.1" -RequireInstaller
 
-      - name: Smoke-test the packaged app
+      - name: Smoke-test the packaged app (silent install, real shell, DPAPI)
         shell: pwsh
-        run: ./scripts/windows-smoke.ps1 -ZipPath "Flipkart-Scraper-Worker-Windows-v0.0.1.zip" -ExpectedVersion "0.0.1"
+        run: ./scripts/windows-smoke.ps1 -ZipPath "Flipkart-Scraper-Worker-Windows-v0.0.1.zip" -InstallerPath "Flipkart-Scraper-Worker-Setup.exe" -ExpectedVersion "0.0.1"
+
+      - name: Start the runner's PostgreSQL service for the end-to-end test
+        shell: pwsh
+        run: |
+          $svc = Get-Service -Name 'postgresql*' -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $svc) { throw 'no PostgreSQL service on this runner image' }
+          Set-Service -InputObject $svc -StartupType Manual
+          Start-Service -InputObject $svc
+          $bin = $env:PGBIN
+          if (-not $bin -or -not (Test-Path (Join-Path $bin 'psql.exe'))) {
+            $bin = (Get-ChildItem 'C:\Program Files\PostgreSQL\*\bin\psql.exe' | Select-Object -Last 1).DirectoryName
+          }
+          Write-Host "PostgreSQL service: $($svc.Name); client: $bin"
+          $found = $false
+          for ($attempt = 0; $attempt -lt 15 -and -not $found; $attempt++) {
+            foreach ($pw in @('root', 'postgres')) {
+              $env:PGPASSWORD = $pw
+              & (Join-Path $bin 'psql.exe') -h 127.0.0.1 -U postgres -d postgres -tAc 'select 1' *> $null
+              if ($LASTEXITCODE -eq 0) {
+                "TEST_PG_ADMIN_URL=postgresql://postgres:$pw@127.0.0.1:5432/postgres" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+                $found = $true
+                break
+              }
+            }
+            if (-not $found) { Start-Sleep -Seconds 2 }
+          }
+          if (-not $found) { throw 'could not sign in to the runner PostgreSQL as postgres' }
+
+      - name: End-to-end test against the INSTALLED package (sign-in, grant, DPAPI cache, restart, schedule, commands)
+        shell: pwsh
+        run: |
+          $app = Join-Path $env:RUNNER_TEMP 'fdw-e2e-app'
+          $p = Start-Process -FilePath ./Flipkart-Scraper-Worker-Setup.exe -ArgumentList @('/silent', ('/dir="' + $app + '"')) -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Setup.exe /silent failed ($($p.ExitCode))" }
+          npm ci
+          $env:E2E_APP_DIR = $app
+          node scripts/unit/90-e2e-desktop.test.js
+          if ($LASTEXITCODE -ne 0) { throw 'end-to-end test failed' }

@@ -3,6 +3,7 @@
 #
 # What it proves that the Linux test-suite cannot:
 #   - the zip unpacks to a runnable layout (shell exe, bundled node.exe, engine sources, version stamp, config)
+#   - the Setup.exe installs unattended (/silent /dir=...) and the installed copy is what gets started
 #   - the secure store uses DPAPI for real (not the AES fallback)
 #   - the actual WinForms shell starts the bundled engine, the engine serves its UI and API, runs supervised,
 #     is not pinned to the placeholder database, and keeps API routes behind sign-in
@@ -10,6 +11,7 @@
 param(
   [Parameter(Mandatory = $true)][string]$ZipPath,
   [Parameter(Mandatory = $true)][string]$ExpectedVersion,
+  [string]$InstallerPath = '',   # when given, the real Setup.exe installs the app silently and the rest runs on that copy
   [int]$Port = 48291,
   [int]$TimeoutSec = 120
 )
@@ -23,11 +25,26 @@ function StatusCodeOf($err) {
   try { return [int]$err.Exception.Response.StatusCode } catch { return 0 }
 }
 
+function Set-SmokeConfig([string]$dir) {
+  $cfgPath = Join-Path $dir 'worker-config.json'
+  $cfgText = Get-Content $cfgPath -Raw
+  if ($cfgText -match 'Xchange4') { Fail 'worker-config.json contains a real secret' }
+  $cfg = $cfgText | ConvertFrom-Json
+  if ($cfg.version -ne $ExpectedVersion) { Fail "worker-config.json version '$($cfg.version)' != '$ExpectedVersion'" }
+  if (-not $cfg.serverUrl) { Fail 'worker-config.json has no serverUrl' }
+  # The smoke run must not reach out to GitHub for updates; only this copy is changed.
+  $cfg.autoUpdateCheck = $false
+  $cfg.autoUpdate = $false
+  ($cfg | ConvertTo-Json -Depth 20) | Set-Content -Path $cfgPath -Encoding UTF8
+}
+
 if (-not (Test-Path $ZipPath)) { Fail "zip not found: $ZipPath" }
 $ZipPath = (Resolve-Path $ZipPath).Path
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $root = Join-Path ([System.IO.Path]::GetTempPath()) ("fdw-smoke-" + [guid]::NewGuid().ToString('N'))
 $proc = $null
+$installRoot = $null
+$unzipRoot = $root
 
 try {
   Write-Host "[1/5] Unpack $ZipPath" -ForegroundColor Cyan
@@ -44,16 +61,7 @@ try {
   if ($ver -ne $ExpectedVersion) { Fail "version.json says '$ver', expected '$ExpectedVersion'" }
   Ok "version.json = $ver"
 
-  $cfgPath = Join-Path $root 'worker-config.json'
-  $cfgText = Get-Content $cfgPath -Raw
-  if ($cfgText -match 'Xchange4') { Fail 'worker-config.json contains a real secret' }
-  $cfg = $cfgText | ConvertFrom-Json
-  if ($cfg.version -ne $ExpectedVersion) { Fail "worker-config.json version '$($cfg.version)' != '$ExpectedVersion'" }
-  if (-not $cfg.serverUrl) { Fail 'worker-config.json has no serverUrl' }
-  # The smoke run must not reach out to GitHub for updates; only the extracted copy is changed.
-  $cfg.autoUpdateCheck = $false
-  $cfg.autoUpdate = $false
-  ($cfg | ConvertTo-Json -Depth 20) | Set-Content -Path $cfgPath -Encoding UTF8
+  Set-SmokeConfig $root
   Ok 'worker-config.json (stamped, no secrets, serverUrl present)'
 
   Write-Host "[2/5] DPAPI secure store, with the packaged node.exe" -ForegroundColor Cyan
@@ -61,6 +69,38 @@ try {
   & $node (Join-Path $ScriptDir 'windows-smoke-dpapi.js') $root
   if ($LASTEXITCODE -ne 0) { Fail 'DPAPI round trip failed' }
   Ok 'DPAPI round trip'
+
+  if ($InstallerPath) {
+    Write-Host "[2b] Install with the real Setup.exe (unattended)" -ForegroundColor Cyan
+    if (-not (Test-Path $InstallerPath)) { Fail "installer not found: $InstallerPath" }
+    $installRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("fdw-install-" + [guid]::NewGuid().ToString('N'))
+    $errLog = Join-Path ([System.IO.Path]::GetTempPath()) 'fdw-setup-error.log'
+    if (Test-Path $errLog) { Remove-Item $errLog -Force }
+    $setup = Start-Process -FilePath (Resolve-Path $InstallerPath).Path -ArgumentList @('/silent', ('/dir="' + $installRoot + '"')) -Wait -PassThru
+    if ($setup.ExitCode -ne 0) {
+      if (Test-Path $errLog) { Write-Host '--- installer error ---'; Get-Content $errLog }
+      Fail "Setup.exe /silent exited with code $($setup.ExitCode)"
+    }
+    foreach ($rel in @('Flipkart-Scraper-Worker.exe', 'engine\runtime\node.exe', 'engine\src\server.js', 'version.json', 'worker-config.json', 'Uninstall.bat')) {
+      if (-not (Test-Path (Join-Path $installRoot $rel))) { Fail "installer did not create: $rel" }
+    }
+    $iVer = (Get-Content (Join-Path $installRoot 'version.json') -Raw | ConvertFrom-Json).version
+    if ($iVer -ne $ExpectedVersion) { Fail "installed version.json says '$iVer', expected '$ExpectedVersion'" }
+    $zipFiles = @(Get-ChildItem -Path $root -Recurse -File).Count
+    $installedFiles = @(Get-ChildItem -Path $installRoot -Recurse -File).Count
+    # the installer adds Uninstall.bat; the zip copy had worker-config.json rewritten in place (same file count)
+    if ($installedFiles -ne ($zipFiles + 1)) { Fail "installed file count $installedFiles != zip file count $zipFiles + Uninstall.bat" }
+    $startMenu = Join-Path ([Environment]::GetFolderPath('Programs')) 'Flipkart Scraper Worker\Flipkart Scraper Worker.lnk'
+    if (-not (Test-Path $startMenu)) { Fail "Start Menu shortcut was not created: $startMenu" }
+    Remove-Item (Split-Path $startMenu -Parent) -Recurse -Force -ErrorAction SilentlyContinue
+    $desktopLnk = Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'Flipkart Scraper Worker.lnk'
+    Remove-Item $desktopLnk -Force -ErrorAction SilentlyContinue
+    Ok "installed unattended ($installedFiles files, shortcuts created)"
+    # From here on the INSTALLED copy is what gets started.
+    Set-SmokeConfig $installRoot
+    $root = $installRoot
+    $node = Join-Path $root 'engine\runtime\node.exe'
+  }
 
   Write-Host "[3/5] Packaged engine alone, then the real shell" -ForegroundColor Cyan
   $existing = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue
@@ -146,7 +186,9 @@ try {
 }
 finally {
   if ($proc -and -not $proc.HasExited) { & taskkill /PID $proc.Id /T /F 2>$null | Out-Null }
-  if (Test-Path $root) {
-    if ($env:FDW_SMOKE_KEEP) { Write-Host "kept $root" } else { Remove-Item -Recurse -Force $root -ErrorAction SilentlyContinue }
+  foreach ($dir in @($root, $installRoot, $unzipRoot) | Where-Object { $_ } | Select-Object -Unique) {
+    if (Test-Path $dir) {
+      if ($env:FDW_SMOKE_KEEP) { Write-Host "kept $dir" } else { Remove-Item -Recurse -Force $dir -ErrorAction SilentlyContinue }
+    }
   }
 }
