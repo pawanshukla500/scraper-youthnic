@@ -104,7 +104,8 @@ function httpsGetJson(url) {
         return httpsGetJson(res.headers.location).then(resolve).catch(reject);
       }
       if (res.statusCode !== 200) {
-        return reject(new Error(`GitHub API returned HTTP ${res.statusCode}: ${res.statusMessage}`));
+        const hint = res.statusCode === 404 ? ' (no published release yet, or the repository is private - private releases need a token)' : '';
+        return reject(new Error(`GitHub API returned HTTP ${res.statusCode}: ${res.statusMessage}${hint}`));
       }
       let data = '';
       res.on('data', (chunk) => { data += chunk; });

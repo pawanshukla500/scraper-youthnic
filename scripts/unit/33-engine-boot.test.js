@@ -76,6 +76,13 @@ async function main() {
       const creds = auth.getConfiguredCredentials('flipkart');
       assert.strictEqual(creds.email, '');
       assert.strictEqual(creds.password, '');
+
+      // a real login that arrives from the server is stored under WORKER_DATA_DIR (never in the real data folder)
+      auth.saveCredentials('flipkart', { email: 'seller@example.test', password: 'secret-value' });
+      assert.ok(fs.readdirSync(tmp).some((f) => f.startsWith('marketplace-credentials')), 'credentials are stored in the configured data dir');
+      assert.strictEqual(auth.getConfiguredCredentials('flipkart').email, 'seller@example.test');
+      const stored = fs.readdirSync(tmp).filter((f) => fs.statSync(path.join(tmp, f)).isFile());
+      assert.ok(stored.length > 0 && !stored.some((f) => fs.readFileSync(path.join(tmp, f)).includes('secret-value')), 'the password is not stored in the clear');
     }
 
     /* 5 - supervisor: restarts the child on exit code 75, stops with it, ends when the child exits otherwise */

@@ -300,11 +300,13 @@ persistSession(marketplace, page) / restoreSession(marketplace, page) / clearSes
   secure-store, queue claimer, agent client vs the real server routes, and
   marketplace `ensureSession` against `scripts/lib/fake-marketplace.js` with
   real headless Chrome), and `50-signup-ui` (§7 + `/desktop` page) instead of
-  separate `20-*`/`40-*`/`90-e2e-*` files. The 90-e2e full-process boot
-  (web app + packaged desktop shell) is covered indirectly: the agent client
-  is exercised against the real `/api/desktop/*` routers and the real
-  desktop-worker modules, but the web server process and the C# shell boot
-  are not spawned in-test.
+  separate `20-*`/`40-*` files. `40-desktop-ui` drives the desktop UI in headless
+  Chrome against a canned engine API. `90-e2e-desktop` is the full-process
+  boot: the real web app and the real desktop engine (started through its
+  supervisor) with an admin session on the web side: sign-in outcomes, grant,
+  restart onto the granted database, schedule in both directions, a web
+  command, and revocation. The C# shell and the Windows installer are not
+  started in tests (no Windows runner); the release workflow builds them.
 - **Secure store (§8):** the DPAPI path is implemented (win32 PowerShell
   `ProtectedData`) but only exercised on Windows; on Linux/macOS the
   AES-256-GCM fallback is used and tested. A DPAPI blob read on a
@@ -317,3 +319,52 @@ persistSession(marketplace, page) / restoreSession(marketplace, page) / clearSes
 - **Schedule defaults (§5):** when a task's env cron expression is not a
   simple daily/weekly pattern it is stored as the task's `cron` override
   with the spec default time/days (which the cron then wins over).
+
+## Later changes to the protocol
+
+- **Schedule runs are per occurrence (§5).** `desktop_schedule_runs` is keyed by
+  `(task, run_date, run_slot)` (migration 025). `run_slot` is `''` for a task that runs once a day and the
+  `HH:MM` of the occurrence for a cron task, so a cron such as `0 9,15 * * *` runs twice a day instead of once.
+  The desktop falls back to the one-row-per-day SQL when the column does not exist yet (older server). A run
+  that is deferred because another worker is busy releases its claim and is retried (up to 4 h), instead of
+  being marked done and lost. `nextRun` is evaluated in the schedule's timezone, not the PC's, and
+  missed-run recovery is cron-aware (latest occurrence in the last 3 h).
+- **Token rotation has a grace period (§2).** When a token is rotated the previous token stays valid for 24 h
+  (`prev_token_hash`, `prev_token_valid_until`, migration 025). A response lost in transit or two requests in
+  flight at rotation no longer lock the desktop out with a 401. A request authenticated by the previous token
+  is answered with a fresh `tokenRefresh`, so the device converges on the new token on its own.
+- **Marketplace cool-down escalates (§9).** Every failed automatic login is recorded, so the cool-down grows
+  1 h → 4 h → … → 12 h as specified. Before, only the first failure counted after a cool-down expired.
+- **Placeholder credentials are not credentials.** The desktop seeds `FLIPKART_EMAIL=seller@local` /
+  `FLIPKART_PASSWORD=local` for modules that insist on a value; the auto login treats that pair as "not
+  configured" and never types it into a site.
+- **OTP hand-off.** A login that needs a one-time code asks the operator (`need_otp` SSE event, dialog in the
+  desktop UI, `POST /api/sessions/:marketplace/otp`). The code is held in memory only and never logged. After
+  3 minutes without a code the login fails and the cool-down rules apply.
+- **Login modes.** `POST /api/sessions/:marketplace/login` and the `login-marketplace` command accept
+  `mode: auto` (automatic, then a visible window), `manual` (skip the automatic attempt) and `never-manual`
+  (unattended: fail rather than open a window). `never-manual` used to behave like `auto` in the command.
+- **First run needs no local configuration (§3, §8).** A desktop with no `databaseUrl` in `worker-config.json`
+  uses the database from the grant. The grant is cached encrypted; at the next start the engine applies the
+  cached database *before* any connection pool is built (`FDW_DATABASE_URL_OVERRIDE`), so the first sign-in
+  needs one restart. The engine runs under a small supervisor and restarts itself (exit code 75) when no scrape
+  is running; started without a supervisor it shows a banner asking the operator to reopen the app. A
+  `databaseUrl` set in `worker-config.json` always wins over the server's.
+- **Error codes on desktop sign-in.** The engine's `POST /api/auth/login` returns a stable `code`:
+  `invalid_credentials`, `not_admin`, `rate_limited`, `https_required`, `unreachable`. A rate-limited reply is
+  final (it used to fall through to the direct-database check).
+- **Tuning knobs for tests.** `WORKER_CONFIG_PATH`, `WORKER_DATA_DIR` and `FDW_HEARTBEAT_MS` move the config, the
+  data directory and the heartbeat interval (default 30 s) without touching the real files.
+
+### Known limits
+
+- **Amazon and Myntra sign-in selectors** were written from the sites' public pages and are exercised only
+  against the fake marketplace; they have not been run against the live sites. The manual fallback keeps them
+  usable, and the cool-down stops a wrong selector from hammering a login page.
+- **Only the offer worker uses `ensureSession`** (see above). Recall and active-listings still use the root-app
+  runners' own login and OTP flow.
+- **Private repositories.** The desktop's updater and the web console's download links read GitHub releases
+  without a token. If the repository is private, both answer 404. Publish releases from a public repository (or
+  a releases-only repository), or add a read-only token path, before relying on automatic updates.
+- **`SESSION_SECRET` must stay stable.** Marketplace passwords in the settings table are encrypted with a key
+  derived from it (`secretBox`); rotating it makes the stored passwords unreadable until they are saved again.

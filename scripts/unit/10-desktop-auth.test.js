@@ -342,6 +342,17 @@ async function main() {
     assert.ok(Number(r.headers.get('retry-after')) > 0);
     deviceAuth.resetRateLimits();
     console.log('ok: login rate limit 5 failures → 429 with Retry-After');
+
+    // --- who counts as loopback ---------------------------------------------------------
+    // Behind a reverse proxy on the same host the raw socket is always 127.0.0.1; only req.ip (trust proxy) is the client.
+    const loop = (ip, remote) => desktopGrant.requestIsLoopback({ ip, socket: { remoteAddress: remote } });
+    assert.strictEqual(loop('127.0.0.1', '127.0.0.1'), true, 'a direct local request');
+    assert.strictEqual(loop('::ffff:127.0.0.1', '::ffff:127.0.0.1'), true, 'IPv4-mapped loopback');
+    assert.strictEqual(loop('::1', '::1'), true);
+    assert.strictEqual(loop('203.0.113.9', '127.0.0.1'), false, 'a remote client behind a local proxy is not loopback');
+    assert.strictEqual(desktopGrant.requestIsLoopback(null), false);
+    assert.strictEqual(desktopGrant.requestIsLoopback({ socket: { remoteAddress: '127.0.0.1' } }), false, 'no req.ip: do not guess from the socket');
+    console.log('ok: loopback detection ignores a local proxy\'s socket address');
   } finally {
     server.close();
     await db.query(`DELETE FROM marketplace_sessions WHERE marketplace = 'flipkart' AND account_key = 'default'`).catch(() => {});

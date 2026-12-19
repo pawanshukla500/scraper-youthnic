@@ -27,13 +27,18 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+// One data directory for everything this module keeps on disk (sessions and the encrypted marketplace logins),
+// so WORKER_DATA_DIR moves all of it - tests must never write into the real data folder.
+const dataDir = process.env.WORKER_DATA_DIR
+  ? path.resolve(process.env.WORKER_DATA_DIR)
+  : path.resolve(__dirname, '..', '..', 'data');
+
 function resolveSessionsDir() {
-  if (process.env.WORKER_DATA_DIR) return path.join(process.env.WORKER_DATA_DIR, 'sessions');
-  return path.resolve(__dirname, '..', '..', 'data', 'sessions');
+  return path.join(dataDir, 'sessions');
 }
 
 const sessionsDir = resolveSessionsDir();
-const credentialsStore = createSecureStore({ dataDir: path.resolve(__dirname, '..', '..', 'data') });
+const credentialsStore = createSecureStore({ dataDir });
 
 let schemaReady = null;
 function ensureSessionsTable() {

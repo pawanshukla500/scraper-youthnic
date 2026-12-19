@@ -72,17 +72,13 @@ Flipkart-Scraper-Worker-Tool/
 
 ## How to Distribute to Any PC
 
-1. Download or copy `Flipkart-Scraper-Worker-Windows-v1.0.0.zip`.
-2. Extract the ZIP folder anywhere on the PC (e.g. `C:\FlipkartWorker\`).
-3. Double-click `Flipkart-Scraper-Worker.exe`.
-4. The dashboard window opens instantly and registers in the Windows System Tray.
-5. First-time setup:
-   - Go to the **Seller Session** tab.
-   - Click **Open Flipkart Seller Hub in Chrome**.
-   - Log in with your Flipkart Seller account and solve any OTP / puzzle.
-   - The desktop worker automatically captures cookies and syncs them to the VPS database!
+1. Download `Flipkart-Scraper-Worker-Setup.exe` (installer) or `Flipkart-Scraper-Worker-Windows.zip` (portable) from the latest GitHub Release. The release also lists a SHA-256 for each file in `checksums.txt`.
+2. Install, or extract the ZIP anywhere (for example `C:\FlipkartWorker\`), then double-click `Flipkart-Scraper-Worker.exe`.
+3. The dashboard opens and registers in the Windows system tray.
+4. **Sign in** with your web console **admin** email and password. Nothing else needs to be configured: the server hands the app its database, schedule, keys and marketplace logins. The first sign-in restarts the app once by itself so it uses the granted database.
+5. **Marketplace Logins** tab: the worker signs in like a person would (types at human speed, reuses saved cookies). If a site asks for a code, enter it in the prompt that appears; if it shows a captcha or the automatic attempt fails, choose **Manual sign-in** and finish it in the Chrome window. The cookies are kept, so you rarely repeat it.
 
----
+Not an admin yet? Use **Request access** on the sign-in screen (opens the web console's registration). An admin approves the account, and it must be an admin account to use the desktop.
 
 ## Per-Task Scheduler, Manual Runs & Recall OTP (Oct 2026 update)
 
@@ -95,8 +91,12 @@ Flipkart-Scraper-Worker-Tool/
   runs are caught up once at startup. Only one worker runs at a time; a
   second due task is deferred to the next tick.
 - Scheduler tab: per-task enable/time rows with next-run countdown and last
-  result/duration, plus a **Run Now** button per task
-  (`POST /api/scheduler/run { task }`).
+  result/duration, a **Run Now** button per task
+  (`POST /api/scheduler/run { task }`), and an optional **cron** field per task
+  (5 fields, numeric: `0 9,15 * * *` runs twice a day). A cron replaces the
+  task's time. The schedule is owned by the web console: edits there reach the
+  PC within a minute, edits made here are sent back (a banner shows the version).
+  Each scheduled occurrence runs once across all desktops.
 - FBF Recall OTP: when a recall run waits for Seller Hub OTP, enter the code
   in Scheduler tab → **FBF Recall OTP**
   (`POST /api/recalls/otp { jobId, code }`). It resolves the same in-process
@@ -193,22 +193,27 @@ Instead of hand-editing `databaseUrl` and credentials on every PC, an admin sign
 - **Admin only:** only web accounts with role `admin` can sign in. The web **Desktop Agent** page (`/desktop`, admin nav) lists devices, edits the shared schedule, sends commands (`run-task`, `login-marketplace`, …), manages marketplace credentials, and shows session/run history.
 - **Offline fallback:** with no server reachable, sign-in falls back to the direct `databaseUrl` in `worker-config.json` (admin only) when one is configured; otherwise fix the server URL/network.
 - **Schedule:** the web schedule is the source of truth and each task runs once per day across all desktops. Local scheduler edits in the desktop UI are pushed back to the server. Set **execution mode** on the Desktop Agent page (`desktop` default stops VPS browser crons; `vps` restores them, and the `EXECUTION_MODE` env always wins).
-- **Marketplace logins:** saved cookies are restored first, then a bounded human-like auto login (with persisted cool-down after failures/CAPTCHA), then a visible manual sign-in window. Sessions persist locally and in `marketplace_sessions` (Flipkart also keeps the legacy `seller_sessions` rows).
+- **Marketplace logins:** saved cookies are restored first, then a bounded human-like auto login (with a persisted cool-down after failures/CAPTCHA that grows 1 h → 4 h → 12 h), then a visible manual sign-in window. Sessions persist locally and in `marketplace_sessions` (Flipkart also keeps the legacy `seller_sessions` rows). The passwords come from the server's grant and are never shown in the app or written to logs.
+- **Restarts:** when the server grants a different database the app restarts itself as soon as no scrape is running (a banner says so). A `databaseUrl` you set in `worker-config.json` always wins over the server's.
+- **Settings → Web Console Connection** shows the server, who is signed in, the device id, the last contact, grant/schedule versions and when the sign-in token expires (it renews itself), with a **Sync now** button.
+- **Header pill:** green = connected, amber = server unreachable (the app keeps running from its cached settings and retries), grey = signed out.
 
 ## How to Release New Features via GitHub
 
-1. Update the version in `desktop-worker/worker-config.json` (e.g. `"version": "1.1.0"`).
-2. Commit and push your changes to your GitHub repository.
-3. Push a version tag:
+1. Merge your changes to `master` (CI runs the full test suite: unit, browser and end-to-end tests).
+2. Optional dry run: Actions → *Build & Publish Desktop Worker Release* → *Run workflow* with a version and **dry run** ticked. It tests, builds the app and installer on Windows and uploads them as artifacts without publishing.
+3. Push a version tag (the version in the tag is stamped into the build; nothing to edit by hand):
    ```bash
    git tag v1.1.0
    git push origin v1.1.0
    ```
 4. GitHub Actions automatically executes `.github/workflows/desktop-release.yml`:
-   - Compiles the native `.exe`.
-   - Packages the portable zip `Flipkart-Scraper-Worker-Windows.zip`.
-   - Stamps the tag version into the packaged `worker-config.json`.
-   - Creates a new GitHub Release with release notes, attaches the ZIP and `checksums.txt` (SHA256).
+   - Runs the full test suite on Linux (Postgres + Chrome).
+   - Builds the native `.exe`, the portable zip `Flipkart-Scraper-Worker-Windows.zip` (and a versioned copy) and `Flipkart-Scraper-Worker-Setup.exe` on Windows.
+   - Stamps the tag version into the packaged `version.json` and `worker-config.json` (the installed version is read from `version.json`, so an update is not offered again after it installs).
+   - Creates a GitHub Release with release notes and attaches the ZIP, installer and `checksums.txt` (SHA-256).
 5. Every employee's desktop app **updates itself**: on boot and every 2 hours it checks GitHub Releases, downloads the new zip in the background, verifies its SHA256, and — as soon as no scrape is running — installs it and restarts. The apply script backs up the current app (never `data/` or the operator's `worker-config.json`), health-checks the relaunched app, and rolls back to the previous version automatically if the new build doesn't come up.
    - Opt out per machine: `"autoUpdate": false` in `worker-config.json`, or env `DESKTOP_AUTO_UPDATE=0`. The check interval is `updateCheckIntervalHours` (default 2).
    - Manual "Check Updates" / "Download & Restart" in the UI still works, and the Settings page shows the automatic updater's state (checking / downloading % / downloaded, install pending / applying / failed with retry backoff).
+
+> **Private repository:** the updater and the web console's download links read releases without a token, so they answer 404 while the repository is private. Publish releases from a public (or releases-only) repository, or add a token path, before relying on automatic updates. Until then employees can download the installer from the release page while signed in to GitHub.

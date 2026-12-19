@@ -46,3 +46,39 @@ jobs:
           ! grep -rn "pawanshukla:Xchange4SQL" src/ desktop-worker/src/ scripts/ --exclude="*.exe"
           ! grep -rn "Xchange4SCAPER" src/ desktop-worker/src/ --exclude="*.exe"
           echo "No forbidden production secrets found!"
+
+  tests:
+    name: Test suite (Postgres + Chrome)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      TEST_PG_ADMIN_URL: postgresql://postgres:postgres@127.0.0.1:5432/postgres
+      PUPPETEER_SKIP_DOWNLOAD: 'true'
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'npm'
+
+      - name: Install Dependencies
+        run: npm ci
+
+      # Unit + end-to-end tests: desktop agent protocol, scheduler, marketplace login (headless Chrome against a
+      # local fake site), the desktop UI, and the real web app + desktop engine end to end.
+      - name: Run all tests
+        run: npm test
