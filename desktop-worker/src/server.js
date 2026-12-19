@@ -1,5 +1,9 @@
 'use strict';
 
+// Must run before anything else is required: the packaged layout keeps dependencies in engine\node_modules
+// while the shared scraper modules live outside it (see module-paths.js).
+require('./module-paths').ensureEngineModulesOnPath();
+
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
