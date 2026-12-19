@@ -30,4 +30,19 @@ function decryptSecret(value) {
   ]).toString('utf8');
 }
 
-module.exports = { encryptSecret, decryptSecret };
+/**
+ * Reader for stored secret settings: `v1.` values are decrypted, legacy
+ * plaintext values pass through unchanged. Undecryptable values fail closed
+ * to '' (never returned raw, never thrown into a response).
+ */
+function decryptSecretValue(value) {
+  const v = String(value ?? '');
+  if (!v.startsWith('v1.')) return v;
+  try {
+    return decryptSecret(v);
+  } catch (_) {
+    return '';
+  }
+}
+
+module.exports = { encryptSecret, decryptSecret, decryptSecretValue };

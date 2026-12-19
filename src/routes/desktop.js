@@ -1,0 +1,183 @@
+'use strict';
+
+/**
+ * Desktop agent device API (Protocol §§2-5): login/logout, grant, heartbeat
+ * + commands, schedule pull/push. Mounted at /api/desktop.
+ * Error shape is always { ok:false, code, error }.
+ */
+
+const express = require('express');
+const logger = require('../utils/logger');
+const auth = require('../utils/auth');
+const { authenticate } = require('../utils/loginService');
+const store = require('../utils/desktopStore');
+const desktopGrant = require('../utils/desktopGrant');
+const desktopSchedule = require('../utils/desktopSchedule');
+const deviceAuth = require('../utils/desktopDeviceAuth');
+
+const { sendError, httpsGate, requireDevice } = deviceAuth;
+
+const router = express.Router();
+
+router.use(httpsGate);
+
+router.post('/auth/login', async (req, res) => {
+  const body = req.body || {};
+  const email = String(body.email || '').trim().toLowerCase();
+  const password = String(body.password || '');
+  const deviceId = String(body.deviceId || '').trim();
+  if (!email || !password || !deviceId) {
+    return sendError(res, 400, 'bad_request', 'email, password and deviceId are required');
+  }
+
+  const key = deviceAuth.rateLimitKey(req, email);
+  const limit = deviceAuth.checkRateLimit(key);
+  if (limit.limited) {
+    res.set('Retry-After', String(limit.retryAfterSec));
+    return sendError(res, 429, 'rate_limited', 'Too many failed sign-in attempts — try again later');
+  }
+
+  let result;
+  try {
+    result = await authenticate(email, password);
+  } catch (err) {
+    logger.warn({ err: err.message, email }, 'Desktop login authenticate failed');
+    return sendError(res, 503, 'server_error', 'Sign-in unavailable');
+  }
+  if (!result) {
+    deviceAuth.recordLoginFailure(key);
+    return sendError(res, 401, 'invalid_credentials', 'Invalid email or password');
+  }
+  const { user } = result;
+  if (user.role !== 'admin') {
+    return sendError(res, 403, 'not_admin', 'Desktop agent access is admin-only');
+  }
+  deviceAuth.recordLoginSuccess(key);
+
+  const token = deviceAuth.generateToken();
+  const expiresAt = deviceAuth.tokenExpiry();
+  try {
+    await store.upsertDeviceLogin({
+      deviceId,
+      userId: user.id,
+      deviceName: String(body.deviceName || ''),
+      platform: String(body.platform || ''),
+      appVersion: String(body.appVersion || ''),
+      tokenHash: deviceAuth.hashToken(token),
+      expiresAt,
+      ip: req.ip || req.socket?.remoteAddress || null,
+    });
+    await auth.touchLogin(user.id).catch(() => {});
+  } catch (err) {
+    logger.warn({ err: err.message }, 'Desktop login failed to register device');
+    return sendError(res, 503, 'server_error', 'Sign-in unavailable');
+  }
+
+  return res.status(200).json({
+    ok: true,
+    token,
+    expiresAt: expiresAt.toISOString(),
+    user: { id: user.id, name: user.name, email: user.email, role: user.role },
+    device: { deviceId },
+    serverTime: new Date().toISOString(),
+  });
+});
+
+router.post('/auth/logout', requireDevice, async (req, res) => {
+  try {
+    await store.revokeDevice(req.device.deviceId);
+  } catch (err) {
+    logger.warn({ err: err.message }, 'Desktop logout revoke failed');
+    return sendError(res, 503, 'server_error', 'Logout unavailable');
+  }
+  return res.json({ ok: true });
+});
+
+router.get('/grant', requireDevice, async (req, res) => {
+  try {
+    const grant = await desktopGrant.buildGrant(req);
+    logger.info(
+      { deviceId: req.device.deviceId, userId: req.user.id },
+      'Desktop grant issued'
+    );
+    res.set('Cache-Control', 'no-store');
+    return res.json(grant);
+  } catch (err) {
+    logger.warn({ err: err.message }, 'Desktop grant failed');
+    return sendError(res, 503, 'server_error', 'Grant unavailable');
+  }
+});
+
+router.post('/heartbeat', requireDevice, async (req, res) => {
+  try {
+    const status = req.body?.status;
+    if (status && typeof status === 'object') {
+      await store.setDeviceStatus(req.device.deviceId, status).catch((err) => {
+        logger.warn({ err: err.message }, 'Desktop heartbeat status store failed');
+      });
+    }
+    const [commands, grant, { version: scheduleVersion }] = await Promise.all([
+      store.claimCommandsForDevice(req.device.deviceId),
+      desktopGrant.buildGrant(req).catch(() => null),
+      desktopSchedule.getSchedule(),
+    ]);
+    return res.json({
+      ok: true,
+      serverTime: new Date().toISOString(),
+      grantVersion: grant ? grant.grantVersion : null,
+      scheduleVersion,
+      commands,
+    });
+  } catch (err) {
+    logger.warn({ err: err.message }, 'Desktop heartbeat failed');
+    return sendError(res, 503, 'server_error', 'Heartbeat unavailable');
+  }
+});
+
+router.post('/commands/:id/result', requireDevice, async (req, res) => {
+  const id = Number.parseInt(String(req.params.id || ''), 10);
+  const status = String(req.body?.status || '');
+  if (!Number.isInteger(id) || id <= 0 || (status !== 'done' && status !== 'failed')) {
+    return sendError(res, 400, 'bad_request', "status must be 'done' or 'failed'");
+  }
+  try {
+    const done = await store.finishCommand(id, req.device.deviceId, status, req.body?.result || {});
+    if (!done) return sendError(res, 404, 'not_found', 'Command not found for this device');
+    return res.json({ ok: true });
+  } catch (err) {
+    logger.warn({ err: err.message }, 'Desktop command result failed');
+    return sendError(res, 503, 'server_error', 'Command result unavailable');
+  }
+});
+
+router.get('/schedule', requireDevice, async (_req, res) => {
+  try {
+    const { version, schedule } = await desktopSchedule.getSchedule();
+    return res.json({ ok: true, version, schedule });
+  } catch (err) {
+    logger.warn({ err: err.message }, 'Desktop schedule read failed');
+    return sendError(res, 503, 'server_error', 'Schedule unavailable');
+  }
+});
+
+router.put('/schedule', requireDevice, async (req, res) => {
+  try {
+    const result = await desktopSchedule.setSchedule(
+      { baseVersion: req.body?.baseVersion, schedule: req.body?.schedule },
+      req.user.id
+    );
+    if (result.conflict) {
+      return sendError(res, 409, 'version_conflict', 'Schedule was changed on the server', {
+        version: result.version,
+        schedule: result.schedule,
+      });
+    }
+    return res.json({ ok: true, version: result.version });
+  } catch (err) {
+    if (err.status === 400) return sendError(res, 400, 'bad_request', err.message);
+    logger.warn({ err: err.message }, 'Desktop schedule write failed');
+    return sendError(res, 503, 'server_error', 'Schedule unavailable');
+  }
+});
+
+module.exports = router;

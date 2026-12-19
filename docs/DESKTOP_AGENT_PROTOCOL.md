@@ -294,4 +294,26 @@ persistSession(marketplace, page) / restoreSession(marketplace, page) / clearSes
 * Tests that need Chrome use the puppeteer cache (`resolveBrowserPath()` already finds it) and run headless.
 
 ## Deviations
-(none yet)
+
+- **Test file grouping (§10):** work-package tests are grouped as
+  `10-desktop-auth` (§§2–6 server), `30-desktop-agent` (§§8–9 incl. cron-expr,
+  secure-store, queue claimer, agent client vs the real server routes, and
+  marketplace `ensureSession` against `scripts/lib/fake-marketplace.js` with
+  real headless Chrome), and `50-signup-ui` (§7 + `/desktop` page) instead of
+  separate `20-*`/`40-*`/`90-e2e-*` files. The 90-e2e full-process boot
+  (web app + packaged desktop shell) is covered indirectly: the agent client
+  is exercised against the real `/api/desktop/*` routers and the real
+  desktop-worker modules, but the web server process and the C# shell boot
+  are not spawned in-test.
+- **Secure store (§8):** the DPAPI path is implemented (win32 PowerShell
+  `ProtectedData`) but only exercised on Windows; on Linux/macOS the
+  AES-256-GCM fallback is used and tested. A DPAPI blob read on a
+  non-Windows host is treated as missing.
+- **Marketplace workers (§9.6):** only the offer worker had private desktop
+  login code, so it is the one rewired to `ensureSession`. The other desktop
+  workers delegate to the root-app runners, which keep their existing
+  server-side session handling; `browser-service.js` exports are unchanged
+  and are wrapped by the Flipkart adapter.
+- **Schedule defaults (§5):** when a task's env cron expression is not a
+  simple daily/weekly pattern it is stored as the task's `cron` override
+  with the spec default time/days (which the cron then wins over).

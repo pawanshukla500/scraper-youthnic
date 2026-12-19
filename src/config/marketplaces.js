@@ -197,6 +197,7 @@ const GLOBAL_NAV = [
       { id: 'jobs-logs', label: 'Logs', href: '/monitor/logs', match: '/monitor/logs' },
     ],
   },
+  { id: 'desktop', label: 'Desktop Agent', href: '/desktop', match: '/desktop', icon: 'DA', adminOnly: true },
 ];
 
 function pathMatches(match, pathNow) {

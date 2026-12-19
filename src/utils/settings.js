@@ -2,6 +2,7 @@
 
 const db = require('../db');
 const logger = require('./logger');
+const { decryptSecretValue } = require('./secretBox');
 
 const KEYS = {
   email: 'flipkart_email',
@@ -137,7 +138,9 @@ async function getSellerCredentials({ fresh = false } = {}) {
     );
     const map = Object.fromEntries(rows.map((r) => [r.key, r.value]));
     let email = (map[KEYS.email] || process.env.FLIPKART_EMAIL || '').trim();
-    let password = map[KEYS.password] || process.env.FLIPKART_PASSWORD || '';
+    // Stored values may be secretBox `v1.` ciphertext (desktop-admin writes);
+    // legacy plaintext passes through decryptSecretValue unchanged.
+    let password = decryptSecretValue(map[KEYS.password]) || process.env.FLIPKART_PASSWORD || '';
 
     if (isPlaceholderEmail(email)) {
       try {

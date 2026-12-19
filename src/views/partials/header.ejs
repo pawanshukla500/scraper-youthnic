@@ -1715,6 +1715,7 @@
       <div class="nav-section">
         <div class="nav-section-label">Workspace</div>
         <% gNav.forEach(function(item) {
+          if (item.adminOnly && !(typeof currentUser !== 'undefined' && currentUser && currentUser.role === 'admin')) return;
           if (item.children && item.children.length) {
             const open = activeFn(item, pathNow);
         %>

@@ -30,7 +30,7 @@ const router = express.Router();
 // CSRF Protection: Validate Origin / Referer on state-modifying requests
 router.use((req, res, next) => {
   if (['POST', 'PUT', 'DELETE', 'PATCH'].includes(req.method)) {
-    if (['/login', '/forgot-password', '/reset-password'].includes(req.path)) {
+    if (['/login', '/register', '/forgot-password', '/reset-password'].includes(req.path)) {
       return next();
     }
     const origin = req.headers.origin;
@@ -86,6 +86,9 @@ function requireDownloadAccess(req, res, next) {
 
 function requirePageAuth(req, res, next) {
   if (!req.isAuthenticated) return res.redirect('/login');
+  if (accessUtil.isPendingUser(req.user) && req.path !== '/pending') {
+    return res.redirect('/pending');
+  }
   if (!accessUtil.canAccessPath(req.user, req.path)) {
     return res.status(403).render('forbidden', {
       title: 'Access denied',
@@ -130,7 +133,9 @@ function parseAccessFromBody(body, role) {
 }
 
 router.get('/login', (req, res) => {
-  if (req.isAuthenticated) return res.redirect('/');
+  if (req.isAuthenticated) {
+    return res.redirect(accessUtil.isPendingUser(req.user) ? '/pending' : '/');
+  }
   return res.render('login', {
     error: null,
     notice: req.query.registered
@@ -148,45 +153,25 @@ router.post('/login', express.urlencoded({ extended: false }), async (req, res) 
   const email = String(req.body.email || '').trim().toLowerCase();
   const password = String(req.body.password || '');
   try {
-    let user = null;
-    let via = 'hostinger';
-
-    // 1) Prefer Neon Auth identity (server-side — avoids browser Invalid origin)
-    if (neonAuth.neonAuthUrl()) {
-      try {
-        const neonSession = await neonAuth.signInNeonAuth({ email, password });
-        const neonUser = neonSession.user || {};
-        user = await neonAuth.bridgeNeonUser({
-          neonUserId: neonUser.id || null,
-          email: neonUser.email || email,
-          name: neonUser.name || email.split('@')[0],
-        });
-        via = 'neon';
-      } catch (err) {
-        logger.warn({ err: err.message, email }, 'Neon Auth sign-in failed — trying Hostinger password');
-      }
+    // Shared credential check (Neon first, then local hash) — see loginService.
+    const { authenticate } = require('../utils/loginService');
+    const authenticated = await authenticate(email, password);
+    if (!authenticated) {
+      return res.status(401).render('login', {
+        error: 'Invalid email or password',
+        email,
+        title: 'Login',
+        hideSidebar: true,
+        notice: null,
+      });
     }
-
-    // 2) Fallback: Hostinger password hash
-    if (!user) {
-      const local = await auth.findByEmail(email);
-      if (!local || !(await auth.verifyPassword(local, password))) {
-        return res.status(401).render('login', {
-          error: 'Invalid email or password',
-          email,
-          title: 'Login',
-          hideSidebar: true,
-          notice: null,
-        });
-      }
-      user = local;
-      via = 'hostinger';
-    }
+    const user = authenticated.user;
+    const via = authenticated.via === 'neon' ? 'neon' : 'hostinger';
 
     await auth.touchLogin(user.id);
     auth.setSessionCookie(res, user, req);
     logger.info({ email: user.email, role: user.role, via }, 'User signed in');
-    res.redirect('/');
+    res.redirect(accessUtil.isPendingUser(user) ? '/pending' : '/');
   } catch (err) {
     res.status(500).render('login', {
       error: sanitizeUserError(err, 'Sign in failed due to a server error. Please try again.'),
@@ -198,7 +183,49 @@ router.post('/login', express.urlencoded({ extended: false }), async (req, res) 
   }
 });
 
-router.get('/register', (_req, res) => res.redirect('/login?neon=1'));
+router.get('/register', (req, res) => {
+  if (req.isAuthenticated) {
+    return res.redirect(accessUtil.isPendingUser(req.user) ? '/pending' : '/');
+  }
+  return res.render('register', {
+    title: 'Create Account',
+    hideSidebar: true,
+    error: null,
+    name: '',
+    email: '',
+  });
+});
+
+router.post('/register', express.urlencoded({ extended: false }), async (req, res) => {
+  const name = String(req.body.name || '').trim();
+  const email = String(req.body.email || '').trim().toLowerCase();
+  try {
+    const { signup } = require('../utils/signupService');
+    await signup(
+      { name, email, password: String(req.body.password || ''), honeypot: req.body.website },
+      req.ip || req.socket?.remoteAddress
+    );
+    return res.redirect('/login?registered=1');
+  } catch (err) {
+    if (err.retryAfterSec) res.set('Retry-After', String(err.retryAfterSec));
+    return res.status(err.status || 400).render('register', {
+      title: 'Create Account',
+      hideSidebar: true,
+      error: sanitizeUserError(err, 'Could not create your account. Please try again.'),
+      name,
+      email,
+    });
+  }
+});
+
+router.get('/pending', (req, res) => {
+  if (!req.isAuthenticated) return res.redirect('/login');
+  if (!accessUtil.isPendingUser(req.user)) return res.redirect('/');
+  return res.render('pending', {
+    title: 'Waiting for approval',
+    hideSidebar: true,
+  });
+});
 
 router.post('/logout', (req, res) => {
   auth.clearSessionCookie(res, req);
@@ -347,6 +374,24 @@ router.post('/admin/users/:id/delete', requirePageAuth, requireAdmin, express.ur
   const id = Number(req.params.id);
   if (req.user.id !== id) await auth.deleteUser(id);
   res.redirect('/admin/users?saved=1');
+});
+
+router.post('/admin/users/:id/approve', requirePageAuth, requireAdmin, express.urlencoded({ extended: false }), async (req, res) => {
+  const id = Number(req.params.id);
+  if (Number.isInteger(id) && id >= 1) {
+    const target = await auth.findById(id).catch(() => null);
+    if (target && accessUtil.isPendingUser(target)) {
+      await auth.updateUserAccess(id, { role: 'member', access: accessUtil.memberAccess() });
+    }
+  }
+  res.redirect('/admin/users?saved=1');
+});
+
+router.get('/desktop', requirePageAuth, requireAdmin, (_req, res) => {
+  res.render('desktop', {
+    title: 'Desktop Agent',
+    hideSidebar: false,
+  });
 });
 
 router.get('/admin/email-activity', requirePageAuth, async (req, res) => {

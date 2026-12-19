@@ -1,0 +1,315 @@
+<%- include('partials/header') %>
+
+<style>
+  .desktop-page { display:grid; gap:1rem; min-width:0; }
+  .desktop-card { background:var(--card,#fff); border:1px solid var(--border,#e5e7eb); border-radius:14px; padding:1rem 1.15rem; }
+  .desktop-card h2 { margin:0 0 .25rem; font-size:1.05rem; }
+  .desktop-card .sub { color:var(--muted,#6b7280); font-size:.85rem; margin:0 0 .8rem; }
+  .desktop-table { width:100%; border-collapse:collapse; font-size:.88rem; }
+  .desktop-table th, .desktop-table td { text-align:left; padding:.4rem .5rem; border-bottom:1px solid var(--border,#eef0f3); vertical-align:top; }
+  .pill { display:inline-block; padding:.1rem .5rem; border-radius:999px; font-size:.75rem; background:#eef2ff; color:#3730a3; }
+  .pill.off { background:#fee2e2; color:#991b1b; }
+  .pill.on { background:#dcfce7; color:#166534; }
+  .desktop-actions { display:flex; gap:.5rem; flex-wrap:wrap; align-items:center; margin-top:.7rem; }
+  .desktop-page input[type="text"], .desktop-page input[type="password"], .desktop-page input[type="time"], .desktop-page select {
+    padding:.35rem .5rem; border:1px solid var(--border,#d1d5db); border-radius:8px; font-size:.88rem;
+  }
+  .desktop-page button { padding:.4rem .8rem; border-radius:8px; border:1px solid var(--border,#d1d5db); background:#111827; color:#fff; cursor:pointer; font-size:.85rem; }
+  .desktop-page button.secondary { background:#fff; color:#111827; }
+  .desktop-page button.danger { background:#b91c1c; border-color:#b91c1c; }
+  .day-toggle { display:inline-flex; gap:.15rem; align-items:center; font-size:.8rem; }
+  .cred-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(240px,1fr)); gap:1rem; }
+  .cred-grid label { display:block; font-size:.8rem; color:var(--muted,#6b7280); margin:.35rem 0 .15rem; }
+  .cred-grid input { width:100%; box-sizing:border-box; }
+  .desktop-msg { font-size:.85rem; color:#166534; min-height:1.2em; }
+  .desktop-err { font-size:.85rem; color:#b91c1c; min-height:1.2em; }
+</style>
+
+<div class="desktop-page">
+  <div>
+    <h1 style="margin:0">Desktop Agent</h1>
+    <p style="color:var(--muted,#6b7280);margin:.3rem 0 0">Server-provisioned desktop workers: devices, schedule, commands, marketplace logins.</p>
+  </div>
+
+  <section class="desktop-card">
+    <h2>Execution mode</h2>
+    <p class="sub">Where the scheduled browser scrapes run. The <code>EXECUTION_MODE</code> env wins over this setting when set.</p>
+    <div class="desktop-actions">
+      <select id="exec-mode">
+        <option value="desktop">desktop (desktop agent runs scheduled scrapes)</option>
+        <option value="vps">vps (server cron jobs run scheduled scrapes)</option>
+      </select>
+      <button type="button" id="exec-save">Save execution mode</button>
+      <span id="exec-note" class="sub" style="margin:0"></span>
+    </div>
+  </section>
+
+  <section class="desktop-card">
+    <h2>Devices</h2>
+    <p class="sub">Admin desktops signed in to the agent. Online = heartbeat within 90 seconds.</p>
+    <div id="devices-wrap">Loading…</div>
+  </section>
+
+  <section class="desktop-card">
+    <h2>Schedule</h2>
+    <p class="sub">Shared by every desktop. A task runs once per day across all desktops; set the cron expression to override the simple time/days.</p>
+    <div id="schedule-wrap">Loading…</div>
+    <div class="desktop-actions">
+      <button type="button" id="schedule-save">Save schedule</button>
+      <span class="desktop-msg" id="schedule-msg"></span><span class="desktop-err" id="schedule-err"></span>
+    </div>
+  </section>
+
+  <section class="desktop-card">
+    <h2>Send command</h2>
+    <p class="sub">Commands are delivered on the device heartbeat (about every 30 seconds).</p>
+    <div class="desktop-actions">
+      <select id="cmd-name">
+        <option value="run-task">run-task</option>
+        <option value="login-marketplace">login-marketplace</option>
+        <option value="validate-session">validate-session</option>
+        <option value="sync-grant">sync-grant</option>
+        <option value="flush-staging">flush-staging</option>
+        <option value="check-update">check-update</option>
+      </select>
+      <input type="text" id="cmd-task" placeholder="task (run-task)" style="width:11rem" />
+      <input type="text" id="cmd-marketplace" placeholder="marketplace (login/validate)" style="width:13rem" />
+      <input type="text" id="cmd-device" placeholder="device ID (blank = any device)" style="width:16rem" />
+      <button type="button" id="cmd-send">Send command</button>
+      <span class="desktop-msg" id="cmd-msg"></span><span class="desktop-err" id="cmd-err"></span>
+    </div>
+    <div id="commands-wrap" style="margin-top:.8rem">Loading…</div>
+  </section>
+
+  <section class="desktop-card">
+    <h2>Marketplace credentials</h2>
+    <p class="sub">Sent to signed-in desktops through the grant. Passwords are stored encrypted; leave a password blank to keep the saved one, clear it only by saving with the field emptied after deleting its masked value. Current saved values show as masked.</p>
+    <div class="cred-grid" id="creds-grid">Loading…</div>
+    <div class="desktop-actions">
+      <button type="button" id="creds-save">Save credentials</button>
+      <span class="desktop-msg" id="creds-msg"></span><span class="desktop-err" id="creds-err"></span>
+    </div>
+  </section>
+
+  <section class="desktop-card">
+    <h2>Marketplace sessions</h2>
+    <p class="sub">Login session state per marketplace account. Cookie values are never shown.</p>
+    <div id="sessions-wrap">Loading…</div>
+  </section>
+
+  <section class="desktop-card">
+    <h2>Schedule runs</h2>
+    <p class="sub">Recent distributed run-once claims and outcomes.</p>
+    <div id="runs-wrap">Loading…</div>
+  </section>
+</div>
+
+<script>
+(function () {
+  var TASKS = ['offers', 'prices', 'recall', 'activeListings', 'amazon', 'myntra', 'reviews'];
+  var state = { scheduleVersion: 0 };
+
+  function esc(v) {
+    return String(v == null ? '' : v).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  function api(method, path, body) {
+    return fetch(path, {
+      method: method,
+      headers: { 'Content-Type': 'application/json' },
+      body: body ? JSON.stringify(body) : undefined,
+    }).then(function (res) {
+      return res.json().catch(function () { return {}; }).then(function (json) {
+        if (!res.ok) {
+          var err = new Error(json.error || ('Request failed (' + res.status + ')'));
+          err.status = res.status; err.body = json;
+          throw err;
+        }
+        return json;
+      });
+    });
+  }
+  function fmt(d) { return d ? new Date(d).toLocaleString('en-IN') : '—'; }
+
+  function loadDevices() {
+    return api('GET', '/api/desktop-admin/devices').then(function (data) {
+      var rows = (data.devices || []).map(function (d) {
+        return '<tr><td>' + esc(d.deviceName || d.deviceId) + '<br><span style="color:var(--muted)">' + esc(d.deviceId) + '</span></td>' +
+          '<td>' + esc(d.user && d.user.email) + '<br>' + esc(d.platform || '') + ' ' + esc(d.appVersion || '') + '</td>' +
+          '<td>' + (d.revoked ? '<span class="pill off">revoked</span>' : d.online ? '<span class="pill on">online</span>' : '<span class="pill">offline</span>') + '</td>' +
+          '<td>' + fmt(d.lastSeenAt) + '<br><span style="color:var(--muted)">' + esc(d.lastIp || '') + '</span></td>' +
+          '<td>' + (d.revoked ? '' : '<button type="button" class="danger" data-revoke="' + esc(d.deviceId) + '">Revoke</button>') + '</td></tr>';
+      }).join('');
+      document.getElementById('devices-wrap').innerHTML = rows
+        ? '<table class="desktop-table"><thead><tr><th>Device</th><th>Signed in as</th><th>Status</th><th>Last seen</th><th></th></tr></thead><tbody>' + rows + '</tbody></table>'
+        : '<p class="sub">No desktop devices yet. Sign in on the desktop app with an admin account.</p>';
+      document.querySelectorAll('[data-revoke]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          api('POST', '/api/desktop-admin/devices/' + encodeURIComponent(btn.getAttribute('data-revoke')) + '/revoke', {})
+            .then(loadDevices).catch(function (e) { alert(e.message); });
+        });
+      });
+    });
+  }
+
+  function dayChecks(task, selected) {
+    var names = ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'];
+    return names.map(function (n, i) {
+      var on = (selected || []).indexOf(i) >= 0 ? ' checked' : '';
+      return '<label class="day-toggle"><input type="checkbox" data-task="' + task + '" data-day="' + i + '"' + on + '>' + n + '</label>';
+    }).join(' ');
+  }
+
+  function loadSchedule() {
+    return api('GET', '/api/desktop-admin/schedule').then(function (data) {
+      state.scheduleVersion = data.version;
+      var tasks = (data.schedule && data.schedule.tasks) || {};
+      var rows = TASKS.map(function (task) {
+        var t = tasks[task] || {};
+        return '<tr><td><strong>' + esc(task) + '</strong></td>' +
+          '<td><input type="checkbox" data-sched-enabled="' + task + '"' + (t.enabled ? ' checked' : '') + '></td>' +
+          '<td><input type="time" value="' + esc(t.time || '09:00') + '" data-sched-time="' + task + '"></td>' +
+          '<td>' + dayChecks(task, t.days) + '</td>' +
+          '<td><input type="text" placeholder="0 9 * * 1-5" value="' + esc(t.cron || '') + '" data-sched-cron="' + task + '" style="width:10rem"></td></tr>';
+      }).join('');
+      document.getElementById('schedule-wrap').innerHTML =
+        '<table class="desktop-table"><thead><tr><th>Task</th><th>On</th><th>Time</th><th>Days</th><th>Cron override</th></tr></thead><tbody>' + rows + '</tbody></table>';
+    });
+  }
+
+  function collectSchedule() {
+    var tasks = {};
+    TASKS.forEach(function (task) {
+      var days = [];
+      document.querySelectorAll('input[data-task="' + task + '"]:checked').forEach(function (el) { days.push(Number(el.getAttribute('data-day'))); });
+      tasks[task] = {
+        enabled: document.querySelector('[data-sched-enabled="' + task + '"]').checked,
+        time: document.querySelector('[data-sched-time="' + task + '"]').value || '09:00',
+        days: days,
+        cron: document.querySelector('[data-sched-cron="' + task + '"]').value.trim() || null,
+      };
+    });
+    return { enabled: true, timezone: 'Asia/Kolkata', tasks: tasks };
+  }
+
+  function loadCommands() {
+    return api('GET', '/api/desktop-admin/commands?limit=15').then(function (data) {
+      var rows = (data.commands || []).map(function (c) {
+        return '<tr><td>' + c.id + '</td><td>' + esc(c.command) + '</td><td>' + esc(c.status) + '</td><td>' +
+          esc(c.device_id || c.delivered_to || 'any') + '</td><td>' + fmt(c.created_at) + '</td><td>' +
+          esc(c.result ? JSON.stringify(c.result) : '') + '</td></tr>';
+      }).join('');
+      document.getElementById('commands-wrap').innerHTML = rows
+        ? '<table class="desktop-table"><thead><tr><th>ID</th><th>Command</th><th>Status</th><th>Device</th><th>Created</th><th>Result</th></tr></thead><tbody>' + rows + '</tbody></table>'
+        : '<p class="sub">No commands yet.</p>';
+    });
+  }
+
+  function credField(id, label, value, type) {
+    return '<div><label for="' + id + '">' + label + '</label><input id="' + id + '" type="' + (type || 'text') + '" value="' + esc(value || '') + '" autocomplete="off"></div>';
+  }
+
+  function loadCredentials() {
+    return api('GET', '/api/desktop-admin/marketplace-credentials').then(function (data) {
+      var c = data.credentials || {};
+      document.getElementById('creds-grid').innerHTML =
+        '<div><strong>Flipkart</strong>' +
+        credField('cred-fk-email', 'Email', c.flipkart && c.flipkart.email) +
+        credField('cred-fk-password', 'Password (blank = keep)', c.flipkart && c.flipkart.password, 'password') +
+        credField('cred-fk-phone', 'Price phone', c.flipkart && c.flipkart.pricePhone) + '</div>' +
+        '<div><strong>Amazon</strong>' +
+        credField('cred-amz-email', 'Email', c.amazon && c.amazon.email) +
+        credField('cred-amz-password', 'Password (blank = keep)', c.amazon && c.amazon.password, 'password') + '</div>' +
+        '<div><strong>Myntra</strong>' +
+        credField('cred-myn-email', 'Email', c.myntra && c.myntra.email) +
+        credField('cred-myn-password', 'Password (blank = keep)', c.myntra && c.myntra.password, 'password') + '</div>';
+    });
+  }
+
+  function loadSessions() {
+    return api('GET', '/api/desktop-admin/sessions').then(function (data) {
+      var rows = (data.sessions || []).map(function (s) {
+        return '<tr><td>' + esc(s.marketplace) + ' / ' + esc(s.account_key) + '</td><td>' + esc(s.state) + '</td><td>' +
+          esc(s.login_method || '—') + '</td><td>' + esc(s.cookie_count) + '</td><td>' + fmt(s.last_validated_at) + '</td><td>' +
+          esc(s.last_error || '') + '</td></tr>';
+      }).join('');
+      document.getElementById('sessions-wrap').innerHTML = rows
+        ? '<table class="desktop-table"><thead><tr><th>Account</th><th>State</th><th>Method</th><th>Cookies</th><th>Last validated</th><th>Last error</th></tr></thead><tbody>' + rows + '</tbody></table>'
+        : '<p class="sub">No marketplace sessions yet.</p>';
+    });
+  }
+
+  function loadRuns() {
+    return api('GET', '/api/desktop-admin/runs?limit=15').then(function (data) {
+      var rows = (data.runs || []).map(function (r) {
+        return '<tr><td>' + esc(r.task) + '</td><td>' + esc(r.run_date) + '</td><td>' + esc(r.status) + '</td><td>' +
+          esc(r.device_id) + '</td><td>' + fmt(r.started_at) + '</td><td>' + esc(r.error || '') + '</td></tr>';
+      }).join('');
+      document.getElementById('runs-wrap').innerHTML = rows
+        ? '<table class="desktop-table"><thead><tr><th>Task</th><th>Date</th><th>Status</th><th>Device</th><th>Started</th><th>Error</th></tr></thead><tbody>' + rows + '</tbody></table>'
+        : '<p class="sub">No schedule runs yet.</p>';
+    });
+  }
+
+  function loadExecMode() {
+    return api('GET', '/api/desktop-admin/execution-mode').then(function (data) {
+      document.getElementById('exec-mode').value = data.mode;
+      document.getElementById('exec-note').textContent = data.envOverride ? 'Env EXECUTION_MODE is set and wins over this setting.' : '';
+    });
+  }
+
+  document.getElementById('exec-save').addEventListener('click', function () {
+    api('PUT', '/api/desktop-admin/execution-mode', { mode: document.getElementById('exec-mode').value })
+      .then(loadExecMode)
+      .catch(function (e) { alert(e.message); });
+  });
+
+  document.getElementById('schedule-save').addEventListener('click', function () {
+    var msg = document.getElementById('schedule-msg');
+    var errEl = document.getElementById('schedule-err');
+    msg.textContent = ''; errEl.textContent = '';
+    api('PUT', '/api/desktop-admin/schedule', { baseVersion: state.scheduleVersion, schedule: collectSchedule() })
+      .then(function (data) { state.scheduleVersion = data.version; msg.textContent = 'Saved (version ' + data.version + ').'; })
+      .catch(function (e) {
+        errEl.textContent = e.message;
+        if (e.status === 409) loadSchedule();
+      });
+  });
+
+  document.getElementById('cmd-send').addEventListener('click', function () {
+    var msg = document.getElementById('cmd-msg');
+    var errEl = document.getElementById('cmd-err');
+    msg.textContent = ''; errEl.textContent = '';
+    var command = document.getElementById('cmd-name').value;
+    var payload = {};
+    if (command === 'run-task') payload.task = document.getElementById('cmd-task').value.trim();
+    if (command === 'login-marketplace' || command === 'validate-session') {
+      payload.marketplace = document.getElementById('cmd-marketplace').value.trim();
+      if (command === 'login-marketplace') payload.mode = 'auto';
+    }
+    var deviceId = document.getElementById('cmd-device').value.trim();
+    api('POST', '/api/desktop-admin/commands', { deviceId: deviceId || undefined, command: command, payload: payload })
+      .then(function (data) { msg.textContent = 'Command #' + data.id + ' queued.'; loadCommands(); })
+      .catch(function (e) { errEl.textContent = e.message; });
+  });
+
+  document.getElementById('creds-save').addEventListener('click', function () {
+    var msg = document.getElementById('creds-msg');
+    var errEl = document.getElementById('creds-err');
+    msg.textContent = ''; errEl.textContent = '';
+    function val(id) { var el = document.getElementById(id); return el ? el.value : ''; }
+    function pw(id) { var v = val(id).trim(); return v === '********' ? '' : v; }
+    api('PUT', '/api/desktop-admin/marketplace-credentials', {
+      flipkart: { email: val('cred-fk-email'), password: pw('cred-fk-password'), pricePhone: val('cred-fk-phone') },
+      amazon: { email: val('cred-amz-email'), password: pw('cred-amz-password') },
+      myntra: { email: val('cred-myn-email'), password: pw('cred-myn-password') },
+    }).then(function () { msg.textContent = 'Saved.'; loadCredentials(); })
+      .catch(function (e) { errEl.textContent = e.message; });
+  });
+
+  Promise.allSettled([loadDevices(), loadSchedule(), loadCommands(), loadCredentials(), loadSessions(), loadRuns(), loadExecMode()]);
+})();
+</script>
+
+<%- include('partials/footer') %>
