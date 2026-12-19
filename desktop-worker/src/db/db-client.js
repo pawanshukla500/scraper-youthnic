@@ -37,6 +37,8 @@ function initPool(connStr) {
     try { pool.end(); } catch (_) {}
   }
   const url = connStr || currentConfig.databaseUrl;
+  // Root-app modules (src/config.js) read DATABASE_URL, so they must use the same database as this pool.
+  process.env.DATABASE_URL = url;
   const isSsl = /sslmode=require|neon\.tech/i.test(url);
   pool = new Pool({
     connectionString: url,
@@ -416,8 +418,6 @@ function getDatabaseUrl() {
 function updateDatabaseUrl(newUrl) {
   if (!newUrl || newUrl === currentConfig.databaseUrl) return;
   currentConfig.databaseUrl = newUrl;
-  // Root-app scraper modules read DATABASE_URL, so keep it on the same database as the pool.
-  process.env.DATABASE_URL = newUrl;
   schemaChecked = false;
   initPool(newUrl);
 }
