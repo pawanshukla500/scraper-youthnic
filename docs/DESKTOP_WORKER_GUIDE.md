@@ -197,6 +197,7 @@ Instead of hand-editing `databaseUrl` and credentials on every PC, an admin sign
 - **Restarts:** when the server grants a different database the app restarts itself as soon as no scrape is running (a banner says so). A `databaseUrl` you set in `worker-config.json` always wins over the server's.
 - **Settings → Web Console Connection** shows the server, who is signed in, the device id, the last contact, grant/schedule versions and when the sign-in token expires (it renews itself), with a **Sync now** button.
 - **Header pill:** green = connected, amber = server unreachable (the app keeps running from its cached settings and retries), grey = signed out.
+- **Cloudflare / firewall (server prerequisite):** the desktop talks to `/api/desktop/*` from a plain HTTP client, not a browser. If the domain is behind Cloudflare with a bot/managed-challenge rule, Cloudflare answers those calls with an HTML "Just a moment..." page (HTTP 429, header `cf-mitigated: challenge`) and the app can neither sign in nor sync. Add a WAF custom rule that **Skips** the challenge for the URI path starting with `/api/desktop/` (and `/download/desktop-worker/` for the download links). The app recognises this reply and says so on the sign-in screen ("The server's firewall (Cloudflare) is blocking this app...") instead of reporting a rate limit. Check it from any PC: `curl -sI https://<your-domain>/api/desktop/grant` should answer `401` from the app, not `429` with `cf-mitigated: challenge`.
 
 ## How to Release New Features via GitHub
 

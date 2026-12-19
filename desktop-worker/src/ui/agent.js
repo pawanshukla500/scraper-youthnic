@@ -207,6 +207,7 @@
     rate_limited: 'Too many failed attempts. Wait a few minutes before trying again.',
     unreachable: 'Cannot reach the server. Check your internet connection, then try again.',
     https_required: 'The server only accepts a secure (HTTPS) connection. Check the server address in the configuration.',
+    firewall_challenge: "The server's firewall (Cloudflare) is blocking this app. Ask whoever runs the server to allow /api/desktop/* in Cloudflare, then try again.",
   };
 
   function showAuthError(data, status) {

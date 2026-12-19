@@ -142,6 +142,7 @@ async function main() {
       ['rate_limited', 429, /too many failed attempts/i],
       ['unreachable', 503, /cannot reach the server/i],
       ['https_required', 400, /secure \(HTTPS\)/i],
+      ['firewall_challenge', 429, /firewall \(Cloudflare\)/i],
     ];
     for (const [code, status, pattern] of expectations) {
       state.loginReply = { code: status, body: { success: false, code, error: 'raw engine text' } };
