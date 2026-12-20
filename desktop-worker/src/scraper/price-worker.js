@@ -7,6 +7,67 @@ const { formatErrorMessage } = require('../utils/format-error');
 const browserService = require('./browser-service');
 const stagingManager = require('../staging/staging-manager');
 
+function getPriceDb() {
+  return typeof db.forTarget === 'function' ? db.forTarget('price') : db;
+}
+
+async function syncUniqueListingsCatalog(primaryDb, priceDb) {
+  const isSameDirectDb =
+    priceDb === primaryDb ||
+    (typeof primaryDb.resolveTargetDatabaseUrl === 'function' &&
+      primaryDb.resolveTargetDatabaseUrl('price') === primaryDb.resolveTargetDatabaseUrl('primary') &&
+      !(typeof primaryDb.getTransportState === 'function' && primaryDb.getTransportState().transport === 'relay'));
+
+  if (isSameDirectDb) {
+    await priceDb.query(`
+      INSERT INTO unique_listings (listing_id, fsn, sku, first_seen_on, last_seen_on, updated_at)
+      SELECT DISTINCT ON (listing_id)
+        listing_id, fsn, sku, scrape_date, scrape_date, now()
+      FROM offer_listings
+      WHERE listing_id IS NOT NULL AND btrim(listing_id) <> ''
+        AND fsn IS NOT NULL AND btrim(fsn) <> ''
+      ORDER BY listing_id, scrape_date DESC
+      ON CONFLICT (listing_id) DO UPDATE SET
+        fsn = EXCLUDED.fsn,
+        sku = COALESCE(EXCLUDED.sku, unique_listings.sku),
+        last_seen_on = GREATEST(unique_listings.last_seen_on, EXCLUDED.last_seen_on),
+        updated_at = now()
+    `);
+    return;
+  }
+
+  const res = await primaryDb.query(`
+    SELECT DISTINCT ON (listing_id)
+      listing_id, fsn, sku, scrape_date
+    FROM offer_listings
+    WHERE listing_id IS NOT NULL AND btrim(listing_id) <> ''
+      AND fsn IS NOT NULL AND btrim(fsn) <> ''
+    ORDER BY listing_id, scrape_date DESC
+  `);
+  const rows = res.rows || [];
+  const chunkSize = 200;
+  for (let i = 0; i < rows.length; i += chunkSize) {
+    const chunk = rows.slice(i, i + chunkSize);
+    const values = [];
+    const params = [];
+    let p = 1;
+    for (const r of chunk) {
+      values.push(`($${p++},$${p++},$${p++},$${p++},$${p++},now())`);
+      params.push(r.listing_id, r.fsn, r.sku || null, r.scrape_date, r.scrape_date);
+    }
+    await priceDb.query(
+      `INSERT INTO unique_listings (listing_id, fsn, sku, first_seen_on, last_seen_on, updated_at)
+       VALUES ${values.join(',')}
+       ON CONFLICT (listing_id) DO UPDATE SET
+         fsn = EXCLUDED.fsn,
+         sku = COALESCE(EXCLUDED.sku, unique_listings.sku),
+         last_seen_on = GREATEST(unique_listings.last_seen_on, EXCLUDED.last_seen_on),
+         updated_at = now()`,
+      params
+    );
+  }
+}
+
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -88,7 +149,7 @@ class PriceWorker extends EventEmitter {
   async appendDbLog(level, message) {
     if (!this.currentJobId) return;
     try {
-      await db.query(
+      await getPriceDb().query(
         `INSERT INTO price_scrape_job_logs (job_id, level, message) VALUES ($1,$2,$3)`,
         [this.currentJobId, level, message]
       );
@@ -101,14 +162,13 @@ class PriceWorker extends EventEmitter {
     this.shouldAbort = true;
     if (this.currentJobId) {
       try {
-        await db.query(`UPDATE price_scrape_jobs SET status = 'cancelled', finished_at = now() WHERE id = $1`, [this.currentJobId]);
+        await getPriceDb().query(`UPDATE price_scrape_jobs SET status = 'cancelled', finished_at = now() WHERE id = $1`, [this.currentJobId]);
       } catch (_) {}
     }
     if (this.activeBrowser) {
       try { await this.activeBrowser.close(); } catch (_) {}
       this.activeBrowser = null;
     }
-    this.isRunning = false;
     this.emit('cancelled');
   }
 
@@ -189,7 +249,8 @@ class PriceWorker extends EventEmitter {
       }
     }
 
-    await db.query(
+    const priceDb = getPriceDb();
+    await priceDb.query(
       `INSERT INTO listing_selling_prices
          (listing_id, price_date, selling_price, status, error_message, job_id, scraped_at, attempt_count)
        VALUES ${values.join(',')}
@@ -206,7 +267,7 @@ class PriceWorker extends EventEmitter {
       params
     );
 
-    await db.query(
+    await priceDb.query(
       `UPDATE price_scrape_jobs
        SET processed = processed + $1,
            ok_count = ok_count + $2,
@@ -228,6 +289,7 @@ class PriceWorker extends EventEmitter {
     this.shouldAbort = false;
     const startTime = Date.now();
     const scrapeDate = new Date().toISOString().slice(0, 10);
+    const priceDb = getPriceDb();
 
     try {
       this.log('info', 'Connecting to database and validating price schema...');
@@ -238,20 +300,7 @@ class PriceWorker extends EventEmitter {
 
       // 1. Sync catalog from offer_listings into unique_listings
       this.log('info', 'Synchronizing unique listings from offer_listings...');
-      await db.query(`
-        INSERT INTO unique_listings (listing_id, fsn, sku, first_seen_on, last_seen_on, updated_at)
-        SELECT DISTINCT ON (listing_id)
-          listing_id, fsn, sku, scrape_date, scrape_date, now()
-        FROM offer_listings
-        WHERE listing_id IS NOT NULL AND btrim(listing_id) <> ''
-          AND fsn IS NOT NULL AND btrim(fsn) <> ''
-        ORDER BY listing_id, scrape_date DESC
-        ON CONFLICT (listing_id) DO UPDATE SET
-          fsn = EXCLUDED.fsn,
-          sku = COALESCE(EXCLUDED.sku, unique_listings.sku),
-          last_seen_on = GREATEST(unique_listings.last_seen_on, EXCLUDED.last_seen_on),
-          updated_at = now()
-      `);
+      await syncUniqueListingsCatalog(db, priceDb);
 
       // 2. Determine target listings (urgent subset or pending today)
       let pendingListings = [];
@@ -264,7 +313,7 @@ class PriceWorker extends EventEmitter {
             sku: r.sku ? String(r.sku).trim() : null,
           }));
         for (const r of cleanUrgent) {
-          await db.query(
+          await priceDb.query(
             `INSERT INTO unique_listings (listing_id, fsn, sku, first_seen_on, last_seen_on, updated_at)
              VALUES ($1, $2, $3, CURRENT_DATE, CURRENT_DATE, now())
              ON CONFLICT (listing_id) DO UPDATE SET
@@ -302,7 +351,7 @@ class PriceWorker extends EventEmitter {
           querySql += ` LIMIT ${Math.floor(limit)}`;
         }
 
-        const pendingRes = await db.query(querySql, queryParams);
+        const pendingRes = await priceDb.query(querySql, queryParams);
         pendingListings = pendingRes.rows;
       }
       const totalPending = pendingListings.length;
@@ -312,7 +361,7 @@ class PriceWorker extends EventEmitter {
       if (totalPending === 0) {
         this.log('info', 'All listings already have successful prices for today! No work needed.');
         if (existingJobId) {
-          await db.query(
+          await priceDb.query(
             `UPDATE price_scrape_jobs SET status = 'success', finished_at = now(), total = 0, processed = 0 WHERE id = $1`,
             [Number(existingJobId)]
           ).catch(() => {});
@@ -325,13 +374,13 @@ class PriceWorker extends EventEmitter {
       // 3. Register or claim price_scrape_jobs in DB
       if (existingJobId) {
         this.currentJobId = Number(existingJobId);
-        await db.query(
+        await priceDb.query(
           `UPDATE price_scrape_jobs SET status = 'running', started_at = now(), total = $1 WHERE id = $2`,
           [totalPending, this.currentJobId]
         );
         this.log('info', `Claimed existing Price Scrape Job #${this.currentJobId} on PostgreSQL.`);
       } else {
-        const jobRes = await db.query(
+        const jobRes = await priceDb.query(
           `INSERT INTO price_scrape_jobs (status, started_at, scrape_date, total, processed, ok_count, fail_count, triggered_by)
            VALUES ('running', now(), $1, $2, 0, 0, 0, 'desktop-worker')
            RETURNING id`,
@@ -343,7 +392,7 @@ class PriceWorker extends EventEmitter {
 
       if (this.shouldAbort) {
         if (this.currentJobId) {
-          await db.query(`UPDATE price_scrape_jobs SET status = 'cancelled', finished_at = now() WHERE id = $1`, [this.currentJobId]);
+          await priceDb.query(`UPDATE price_scrape_jobs SET status = 'cancelled', finished_at = now() WHERE id = $1`, [this.currentJobId]);
         }
         return;
       }
@@ -450,7 +499,7 @@ class PriceWorker extends EventEmitter {
 
       // 6. Complete Job
       const finalStatus = this.shouldAbort ? 'cancelled' : 'success';
-      await db.query(
+      await priceDb.query(
         `UPDATE price_scrape_jobs
          SET status = $1, finished_at = now()
          WHERE id = $2`,
@@ -460,6 +509,18 @@ class PriceWorker extends EventEmitter {
       const durationSec = Math.round((Date.now() - startTime) / 1000);
       this.log('info', `Price Scraper finished (${finalStatus}) in ${durationSec}s! OK: ${cumulativeOk}, Failed: ${cumulativeFail}`);
       await this.appendDbLog('info', `Price scrape complete: status=${finalStatus}, total=${totalProcessed}, ok=${cumulativeOk}, fail=${cumulativeFail}, duration=${durationSec}s`);
+
+      if (this.shouldAbort) {
+        return {
+          status: 'cancelled',
+          aborted: true,
+          totalListings: totalProcessed,
+          okCount: cumulativeOk,
+          failCount: cumulativeFail,
+          jobId: this.currentJobId,
+          durationSec
+        };
+      }
 
       this.emit('complete', {
         totalListings: totalProcessed,
@@ -473,7 +534,7 @@ class PriceWorker extends EventEmitter {
       const errMsg = formatErrorMessage(err);
       this.log('error', `Price Scraper Fatal Error: ${errMsg}`);
       if (this.currentJobId) {
-        await db.query(`UPDATE price_scrape_jobs SET status = 'failed', error_message = $1, finished_at = now() WHERE id = $2`, [errMsg, this.currentJobId]).catch(() => {});
+        await priceDb.query(`UPDATE price_scrape_jobs SET status = 'failed', error_message = $1, finished_at = now() WHERE id = $2`, [errMsg, this.currentJobId]).catch(() => {});
         await this.appendDbLog('error', `Fatal error: ${errMsg}`);
       }
       this.emit('error', err);

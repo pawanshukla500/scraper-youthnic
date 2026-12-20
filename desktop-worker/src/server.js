@@ -20,16 +20,20 @@ if (require.main === module) {
   supervisor.exitWithSupervisor();
 }
 
+const { resolveConfigPath, resolveDataDir, migrateLegacyEngineData } = require('./utils/data-dir');
+
 // 1. Resolve worker-config.json robustly before loading any modules
 function findConfig() {
   // WORKER_CONFIG_PATH / WORKER_DATA_DIR keep tests and unusual installs away from the default files.
+  const resolved = resolveConfigPath();
   const candidates = [
+    resolved,
     ...(process.env.WORKER_CONFIG_PATH ? [path.resolve(process.env.WORKER_CONFIG_PATH)] : []),
-    path.resolve(__dirname, '..', 'worker-config.json'),
     path.resolve(__dirname, '..', '..', 'worker-config.json'),
+    path.resolve(__dirname, '..', 'worker-config.json'),
     path.resolve(process.cwd(), 'worker-config.json'),
     path.resolve(__dirname, 'worker-config.json')
-  ];
+  ].filter((p, idx, arr) => p && arr.indexOf(p) === idx);
   for (const c of candidates) {
     if (fs.existsSync(c)) {
       try {
@@ -37,10 +41,8 @@ function findConfig() {
       } catch (_) {}
     }
   }
-  return { path: candidates[0], data: { version: '1.0.0', port: 48291 } };
+  return { path: resolved || candidates[0], data: { version: '1.0.0', port: 48291 } };
 }
-
-const { resolveDataDir, migrateLegacyEngineData } = require('./utils/data-dir');
 
 const DATA_DIR = resolveDataDir();
 migrateLegacyEngineData(DATA_DIR);
@@ -359,19 +361,28 @@ agentClient.on('state', (state) => {
   addLog('Agent', 'info', `Agent state: ${state}`);
   broadcastSSE('agent_state', { agent: agentClient.getStatus() });
 });
-agentClient.on('command', async (command) => {
-  const outcome = await executeCommand(command, {
-    cronManager,
-    stagingManager,
-    githubUpdater,
-    agentClient,
-    marketplaceAuth,
-    applyRemoteGrant,
-    log: (level, msg) => addLog('Agent', level, msg),
-  });
-  addLog('Agent', outcome.status === 'done' ? 'success' : 'error', `Command ${command.command} #${command.id}: ${outcome.status}`);
-  await agentClient.reportCommandResult(command.id, outcome.status, outcome.result).catch((err) => {
-    addLog('Agent', 'warn', `Command result report failed: ${err.message}`);
+let commandQueue = Promise.resolve();
+let lastHeartbeatDbStatus = { ok: false, latencyMs: null, transport: 'direct' };
+
+agentClient.on('command', (command) => {
+  commandQueue = commandQueue.then(async () => {
+    try {
+      const outcome = await executeCommand(command, {
+        cronManager,
+        stagingManager,
+        githubUpdater,
+        agentClient,
+        marketplaceAuth,
+        applyRemoteGrant,
+        log: (level, msg) => addLog('Agent', level, msg),
+      });
+      addLog('Agent', outcome.status === 'done' ? 'success' : 'error', `Command ${command.command} #${command.id}: ${outcome.status}`);
+      await agentClient.reportCommandResult(command.id, outcome.status, outcome.result).catch((err) => {
+        addLog('Agent', 'warn', `Command result report failed: ${err.message}`);
+      });
+    } catch (err) {
+      addLog('Agent', 'error', `Command ${command?.command || 'unknown'} #${command?.id || '?'} failed: ${err.message}`);
+    }
   });
 });
 agentClient.setStatusProvider(async () => {
@@ -380,10 +391,17 @@ agentClient.setStatusProvider(async () => {
     const s = await marketplaceAuth.getSessionStatus(mp).catch(() => null);
     if (s) sessions[mp] = { state: s.state, method: s.method, lastValidatedAt: s.lastValidatedAt, cookieCount: s.cookieCount };
   }
-  let dbStatus = { ok: false, latencyMs: null };
+  let dbStatus = { ...lastHeartbeatDbStatus, stale: true };
   try {
-    const t = await db.testConnection();
-    dbStatus = { ok: Boolean(t.ok), latencyMs: t.latencyMs ?? null };
+    const t = await Promise.race([
+      db.testConnection(),
+      new Promise((resolve) => setTimeout(() => resolve({ timedOut: true }), 4000)),
+    ]);
+    if (t && !t.timedOut) {
+      const transport = t.transport || (typeof db.getTransportState === 'function' ? db.getTransportState().transport : 'direct');
+      dbStatus = { ok: Boolean(t.ok), latencyMs: t.latencyMs ?? null, transport };
+      lastHeartbeatDbStatus = dbStatus;
+    }
   } catch (_) {}
   return {
     appVersion: APP_VERSION,
@@ -833,16 +851,17 @@ app.post('/api/queue/jobs/:key/:id/cancel', requireAuth, async (req, res) => {
   }
   try {
     const targetWorker = workerMap[key];
+    const targetDb = typeof db.forTarget === 'function' ? db.forTarget(spec.target || 'primary') : db;
     if (targetWorker && targetWorker.isRunning && Number(targetWorker.currentJobId) === id) {
       await targetWorker.stop();
     } else {
-      await db.query(
+      await targetDb.query(
         `UPDATE ${spec.table}
          SET status = 'cancelled', error_message = COALESCE(error_message, 'Cancelled from Desktop App'), finished_at = now()
          WHERE id = $1 AND status IN ('queued','pending','running','awaiting_otp')`,
         [id]
       );
-      await db.query('SELECT pg_notify($1, $2)', [
+      await targetDb.query('SELECT pg_notify($1, $2)', [
         'job_queue_events',
         JSON.stringify({ table: spec.table, id, status: 'cancelled' }),
       ]).catch(() => {});
@@ -1104,12 +1123,21 @@ app.post('/api/scheduler', requireAuth, (req, res) => {
 });
 
 app.post('/api/scheduler/run', requireAuth, async (req, res) => {
-  const { task } = req.body || {};
+  const task = String((req.body && req.body.task) || '').trim();
+  if (!task || !cronManager.isValidTask(task)) {
+    return res.status(400).json({ success: false, error: `Unknown task: ${task || '(none)'}` });
+  }
+  if (cronManager.isBusy()) {
+    return res.status(409).json({ success: false, error: 'A scrape task is already active.' });
+  }
   try {
-    const outcome = await cronManager.runTaskManually(String(task || ''));
-    res.json({ success: true, task, outcome });
+    addLog('Scheduler', 'info', `Manual trigger: starting ${task} scraper...`);
+    cronManager.runTaskManually(task).catch((err) => {
+      addLog('Scheduler', 'error', `Manual task ${task} failed: ${formatErrorMessage(err)}`);
+    });
+    res.json({ success: true, task, started: true });
   } catch (err) {
-    res.status(400).json({ error: err.message });
+    res.status(400).json({ success: false, error: err.message });
   }
 });
 
@@ -1161,13 +1189,17 @@ app.post('/api/updater/apply-pending', requireAuth, async (req, res) => {
 });
 
 app.post('/api/updater/apply', requireAuth, async (req, res) => {
-  const { downloadUrl } = req.body || {};
+  const { downloadUrl, checksumUrl, assetName, expectedSha256, assetDigest } = req.body || {};
   if (!downloadUrl) return res.status(400).json({ error: 'Missing downloadUrl.' });
   
   addLog('Updater', 'info', 'Downloading update package from GitHub Releases...');
   try {
     const outcome = await githubUpdater.applyUpdate(downloadUrl, (p) => {
       broadcastSSE('update_progress', p);
+    }, {
+      checksumUrl: checksumUrl || null,
+      assetName: assetName || null,
+      expectedSha256: expectedSha256 || assetDigest || null,
     });
     addLog('Updater', 'success', 'Update downloaded successfully. Restarting application...');
     res.json(outcome);
@@ -1203,6 +1235,9 @@ app.post('/api/config', requireAuth, (req, res) => {
     agentClient.allowInsecureServer = nextAllowInsecure;
   }
 
+  const hasExplicitDbUrl = Object.prototype.hasOwnProperty.call(body, 'databaseUrl');
+  const trimmedDbUrl = hasExplicitDbUrl ? String(body.databaseUrl || '').trim() : null;
+
   const updated = {
     ...current,
     ...body,
@@ -1214,11 +1249,31 @@ app.post('/api/config', requireAuth, (req, res) => {
       ...(body.priceBatchSize != null ? { priceBatchSize: Number(body.priceBatchSize) } : {}),
     },
   };
+  if (hasExplicitDbUrl && !trimmedDbUrl) {
+    delete updated.databaseUrl;
+  } else if (trimmedDbUrl) {
+    updated.databaseUrl = trimmedDbUrl;
+  }
   saveConfig(updated);
-  if (body.databaseUrl) {
-    db.updateDatabaseUrl(body.databaseUrl);
-    if (bootDatabaseUrl && body.databaseUrl !== bootDatabaseUrl) {
+
+  if (trimmedDbUrl) {
+    db.updateDatabaseUrl(trimmedDbUrl);
+    if (bootDatabaseUrl && trimmedDbUrl !== bootDatabaseUrl) {
       requestRestart('the database connection setting was updated');
+    }
+  } else if (hasExplicitDbUrl && !trimmedDbUrl && !bootGrant.isPlaceholderDatabaseUrl(current.databaseUrl)) {
+    delete process.env.FDW_DATABASE_URL_OVERRIDE;
+    const grantUrl = agentClient.grant && agentClient.grant.databaseUrl
+      ? agentClient.grant.databaseUrl
+      : null;
+    let fallbackUrl = grantUrl;
+    if (!fallbackUrl) {
+      bootGrant.applyCachedGrantEnvAtBoot(DATA_DIR, { databaseUrlPinned: false });
+      fallbackUrl = process.env.FDW_DATABASE_URL_OVERRIDE || db.DEFAULT_DATABASE_URL || process.env.DATABASE_URL;
+    }
+    if (fallbackUrl) db.updateDatabaseUrl(fallbackUrl);
+    if (bootDatabaseUrl && fallbackUrl && fallbackUrl !== bootDatabaseUrl) {
+      requestRestart('the manual database override was cleared');
     }
   }
   res.json({ success: true, config: updated, agent: agentClient.getStatus() });

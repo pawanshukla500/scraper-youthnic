@@ -17,7 +17,7 @@ const db = require('../db/db-client');
 const browserService = require('../scraper/browser-service');
 const { createSecureStore } = require('../agent/secure-store');
 const { otpGate } = require('./otp-gate');
-const { resolveDataDir, resolvePersistentBackupDir, isIsolatedDataDirOverride } = require('../utils/data-dir');
+const { resolveDataDir, resolveConfigPath, resolvePersistentBackupDir, isIsolatedDataDirOverride } = require('../utils/data-dir');
 
 const COOLDOWN_MS = [60 * 60 * 1000, 4 * 60 * 60 * 1000, 12 * 60 * 60 * 1000];
 const MAX_AUTO_ATTEMPTS = 2;
@@ -500,7 +500,7 @@ function hostOf(url) {
  */
 function configuredLogin(id) {
   const candidates = [
-    process.env.WORKER_CONFIG_PATH,
+    resolveConfigPath(),
     path.resolve(__dirname, '..', '..', 'worker-config.json'),
     path.resolve(__dirname, '..', '..', '..', 'worker-config.json'),
     path.resolve(process.cwd(), 'worker-config.json'),

@@ -40,6 +40,7 @@ namespace FlipkartScraperDesktop
         private string _authToken = "";
         private string _userEmail = "";
         private bool _uiConfigSynced = false;
+        private string _lastSyncedSchedKey = "";
         private int _refreshInFlight = 0;
         private string _lastLoggedDbErr = "";
         private ToolTip _toolTip = new ToolTip();
@@ -1201,9 +1202,41 @@ namespace FlipkartScraperDesktop
         // Background Process & Engine Management
         // =========================================================================
 
+        private void KillStaleEngineInBaseDir(string baseDir)
+        {
+            if (string.IsNullOrEmpty(baseDir)) return;
+            string normBase = baseDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            try
+            {
+                Process[] procs = Process.GetProcessesByName("node");
+                foreach (Process p in procs)
+                {
+                    try
+                    {
+                        string exePath = p.MainModule != null ? p.MainModule.FileName : "";
+                        if (!string.IsNullOrEmpty(exePath) && exePath.StartsWith(normBase, StringComparison.OrdinalIgnoreCase))
+                        {
+                            AppendLog("WARN", "Stopping stale engine process (PID " + p.Id + ") before starting fresh engine.", StatusWarn);
+                            p.Kill();
+                            p.WaitForExit(3000);
+                        }
+                    }
+                    catch { }
+                    finally
+                    {
+                        try { p.Dispose(); } catch { }
+                    }
+                }
+            }
+            catch { }
+        }
+
         private void StartBackgroundEngine()
         {
             string baseDir = AppDomain.CurrentDomain.BaseDirectory;
+
+            // Clean up any orphaned engine process from this installation directory to prevent port 48291 conflicts.
+            KillStaleEngineInBaseDir(baseDir);
 
             // 1. Locate Node.js Runtime
             string nodeExe = Path.Combine(baseDir, "engine", "runtime", "node.exe");
@@ -1252,8 +1285,26 @@ namespace FlipkartScraperDesktop
 
                 _engineProcess = new Process();
                 _engineProcess.StartInfo = psi;
+                _engineProcess.EnableRaisingEvents = true;
                 _engineProcess.OutputDataReceived += new DataReceivedEventHandler(OnEngineOutput);
                 _engineProcess.ErrorDataReceived += new DataReceivedEventHandler(OnEngineOutput);
+                _engineProcess.Exited += new EventHandler(delegate(object sender, EventArgs ev)
+                {
+                    if (_shuttingDown) return;
+                    try
+                    {
+                        this.BeginInvoke(new Action(delegate()
+                        {
+                            if (_lblEngineStatus != null)
+                            {
+                                _lblEngineStatus.Text = "● Engine: Stopped";
+                                _lblEngineStatus.ForeColor = StatusErr;
+                            }
+                            AppendLog("WARN", "Background engine process exited unexpectedly.", StatusWarn);
+                        }));
+                    }
+                    catch { }
+                });
 
                 _engineProcess.Start();
                 _engineProcess.BeginOutputReadLine();
@@ -1429,12 +1480,25 @@ namespace FlipkartScraperDesktop
 
                     this.BeginInvoke(new Action<Dictionary<string, object>>(UpdateDashboardUi), bundle);
                 }
-                catch
+                catch (Exception ex)
                 {
+                    WebException wex = ex as WebException;
+                    bool reconnecting = wex != null
+                        && wex.Status == WebExceptionStatus.ConnectFailure
+                        && _engineProcess != null
+                        && !_engineProcess.HasExited;
                     this.BeginInvoke(new Action(delegate()
                     {
-                        _lblDbStatus.Text = "● DB: Offline";
-                        _lblDbStatus.ForeColor = StatusErr;
+                        if (reconnecting)
+                        {
+                            _lblDbStatus.Text = "● Engine: Reconnecting...";
+                            _lblDbStatus.ForeColor = StatusWarn;
+                        }
+                        else
+                        {
+                            _lblDbStatus.Text = "● DB: Offline";
+                            _lblDbStatus.ForeColor = StatusErr;
+                        }
                     }));
                 }
                 finally
@@ -1608,6 +1672,11 @@ namespace FlipkartScraperDesktop
                     }
                     else
                     {
+                        _userEmail = "";
+                        if (stateStr == "signed-out" && statusUser == null)
+                        {
+                            _authToken = "";
+                        }
                         _lblUser.Text = "Not Signed In";
                         _lblUser.ForeColor = StatusErr;
                         _btnSignOut.Text = "Sign In";
@@ -1632,19 +1701,31 @@ namespace FlipkartScraperDesktop
                 // 6b. Server Request Queue & Inline OTP Detection
                 UpdateQueueUi(queueData, agentRoot, listenerOk);
 
-                // 7. Initial sync of Scheduler & Settings inputs when not actively focused
+                // 7. Live Scheduler sync (without overwriting focused inputs) & initial Settings sync
                 Dictionary<string, object> sched = SafeDict(agentRoot, "scheduler");
                 if (sched == null) sched = SafeDict(statusData, "scheduler");
-                if (sched != null && !_uiConfigSynced)
+                if (sched != null)
                 {
-                    if (_chkSchedulerEnabled != null) _chkSchedulerEnabled.Checked = SafeBool(sched, "enabled", true);
-                    if (_txtOfferTime != null) _txtOfferTime.Text = SafeStr(sched, "offerTime", "09:00");
-                    if (_txtPriceTime != null) _txtPriceTime.Text = SafeStr(sched, "priceTime", "11:00");
+                    bool schedEnabled = SafeBool(sched, "enabled", true);
+                    string offerTimeStr = SafeStr(sched, "offerTime", "09:00");
+                    string priceTimeStr = SafeStr(sched, "priceTime", "11:00");
+                    string schedKey = string.Format("{0}|{1}|{2}", schedEnabled ? "1" : "0", offerTimeStr, priceTimeStr);
+
                     if (_lblNextSchedule != null)
                     {
                         _lblNextSchedule.Text = string.Format("Configured Schedule: Offers @ {0} | Prices @ {1}",
-                            SafeStr(sched, "offerTime", "09:00"),
-                            SafeStr(sched, "priceTime", "11:00"));
+                            offerTimeStr,
+                            priceTimeStr);
+                    }
+
+                    bool editingSched = (_txtOfferTime != null && _txtOfferTime.Focused)
+                        || (_txtPriceTime != null && _txtPriceTime.Focused);
+                    if (schedKey != _lastSyncedSchedKey && !editingSched)
+                    {
+                        if (_chkSchedulerEnabled != null) _chkSchedulerEnabled.Checked = schedEnabled;
+                        if (_txtOfferTime != null) _txtOfferTime.Text = offerTimeStr;
+                        if (_txtPriceTime != null) _txtPriceTime.Text = priceTimeStr;
+                        _lastSyncedSchedKey = schedKey;
                     }
                 }
 
@@ -1654,6 +1735,16 @@ namespace FlipkartScraperDesktop
                     {
                         string cfgSrv = SafeStr(configData, "serverUrl", _serverUrl);
                         if (!string.IsNullOrEmpty(cfgSrv)) _txtServerUrl.Text = cfgSrv;
+                    }
+                    if (_txtDbUrl != null && !_txtDbUrl.Focused)
+                    {
+                        string cfgDb = SafeStr(configData, "databaseUrl", "");
+                        if (!string.IsNullOrEmpty(cfgDb)
+                            && cfgDb.IndexOf("user:password@host", StringComparison.OrdinalIgnoreCase) < 0
+                            && cfgDb.IndexOf("db_host", StringComparison.OrdinalIgnoreCase) < 0)
+                        {
+                            _txtDbUrl.Text = cfgDb;
+                        }
                     }
                     if (_numWorkers != null)
                     {
@@ -2392,10 +2483,8 @@ namespace FlipkartScraperDesktop
                 payload.Add("serverUrl", _txtServerUrl.Text.Trim());
             }
             string dbVal = _txtDbUrl != null ? _txtDbUrl.Text.Trim() : "";
-            if (!string.IsNullOrEmpty(dbVal) && dbVal.IndexOf("user:password@host", StringComparison.OrdinalIgnoreCase) < 0)
-            {
-                payload.Add("databaseUrl", dbVal);
-            }
+            if (dbVal.IndexOf("user:password@host", StringComparison.OrdinalIgnoreCase) >= 0) dbVal = "";
+            payload.Add("databaseUrl", dbVal);
             payload.Add("priceWorkers", (int)_numWorkers.Value);
             payload.Add("priceBatchSize", (int)_numBatchSize.Value);
 
@@ -2506,6 +2595,11 @@ namespace FlipkartScraperDesktop
                         string relTag = res.ContainsKey("releaseTag") ? Convert.ToString(res["releaseTag"]) : "";
                         string relName = res.ContainsKey("releaseName") ? Convert.ToString(res["releaseName"]) : relTag;
                         string downloadUrl = res.ContainsKey("downloadUrl") ? Convert.ToString(res["downloadUrl"]) : "";
+                        string checksumUrl = res.ContainsKey("checksumUrl") && res["checksumUrl"] != null ? Convert.ToString(res["checksumUrl"]) : "";
+                        string assetName = res.ContainsKey("assetName") && res["assetName"] != null ? Convert.ToString(res["assetName"]) : "";
+                        string expectedSha256 = res.ContainsKey("assetDigest") && res["assetDigest"] != null
+                            ? Convert.ToString(res["assetDigest"])
+                            : (res.ContainsKey("expectedSha256") && res["expectedSha256"] != null ? Convert.ToString(res["expectedSha256"]) : "");
 
                         this.BeginInvoke(new Action(delegate {
                             if (hasUpdate && !string.IsNullOrEmpty(downloadUrl))
@@ -2526,7 +2620,7 @@ namespace FlipkartScraperDesktop
 
                                 if (dr == DialogResult.Yes)
                                 {
-                                    ApplyUpdateAsync(downloadUrl);
+                                    ApplyUpdateAsync(downloadUrl, checksumUrl, assetName, expectedSha256);
                                 }
                             }
                             else
@@ -2555,7 +2649,7 @@ namespace FlipkartScraperDesktop
             });
         }
 
-        private void ApplyUpdateAsync(string downloadUrl)
+        private void ApplyUpdateAsync(string downloadUrl, string checksumUrl, string assetName, string expectedSha256)
         {
             ThreadPool.QueueUserWorkItem(delegate {
                 try
@@ -2574,6 +2668,9 @@ namespace FlipkartScraperDesktop
                     }
                     Dictionary<string, object> upPayload = new Dictionary<string, object>();
                     upPayload.Add("downloadUrl", downloadUrl);
+                    if (!string.IsNullOrEmpty(checksumUrl)) upPayload.Add("checksumUrl", checksumUrl);
+                    if (!string.IsNullOrEmpty(assetName)) upPayload.Add("assetName", assetName);
+                    if (!string.IsNullOrEmpty(expectedSha256)) upPayload.Add("expectedSha256", expectedSha256);
                     JavaScriptSerializer upJs = new JavaScriptSerializer();
                     byte[] data = Encoding.UTF8.GetBytes(upJs.Serialize(upPayload));
                     req.ContentLength = data.Length;
@@ -2583,11 +2680,44 @@ namespace FlipkartScraperDesktop
                     using (StreamReader sr = new StreamReader(resp.GetResponseStream()))
                     {
                         string resJson = sr.ReadToEnd();
+                        Dictionary<string, object> resDict = SafeParseJson(resJson);
+                        bool appliedOk = SafeBool(resDict, "success", true);
+                        string errMsg = SafeStr(resDict, "error", "Update failed.");
                         this.BeginInvoke(new Action(delegate {
-                            AppendLog("UPDATER", "Update downloaded successfully. Restarting application...", Color.LimeGreen);
-                            MessageBox.Show("Update downloaded successfully!\n\nThe application will now restart to apply the update.", "Restarting", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                            if (appliedOk)
+                            {
+                                AppendLog("UPDATER", "Update downloaded successfully. Restarting application...", Color.LimeGreen);
+                                if (_lblUpdateStatus != null) _lblUpdateStatus.Text = "Update downloaded! Closing for restart...";
+                                Application.DoEvents();
+                                ExitApp();
+                            }
+                            else
+                            {
+                                AppendLog("UPDATER", "Failed to apply update: " + errMsg, Color.Salmon);
+                                MessageBox.Show("Update failed: " + errMsg, "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                            }
                         }));
                     }
+                }
+                catch (WebException wex)
+                {
+                    string body = "";
+                    try
+                    {
+                        if (wex.Response != null)
+                        {
+                            using (StreamReader errSr = new StreamReader(wex.Response.GetResponseStream()))
+                            {
+                                body = errSr.ReadToEnd();
+                            }
+                        }
+                    }
+                    catch { }
+                    string parsedErr = ExtractJsonError(body, wex.Message);
+                    this.BeginInvoke(new Action(delegate {
+                        AppendLog("UPDATER", "Failed to apply update: " + parsedErr, Color.Salmon);
+                        MessageBox.Show("Update failed: " + parsedErr, "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    }));
                 }
                 catch (Exception ex)
                 {

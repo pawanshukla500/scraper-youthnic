@@ -6,6 +6,7 @@ const path = require('path');
 const httpsRelay = require('./https-relay');
 const { formatErrorMessage, primaryErrorCode } = require('../utils/format-error');
 const { isPlaceholderDatabaseUrl } = require('../agent/boot-grant');
+const { resolveConfigPath } = require('../utils/data-dir');
 
 const DEFAULT_DATABASE_URL = 'postgresql://postgres:postgres@localhost:5432/flipkart';
 const MANAGED_SSL_HOSTS = /(neon\.tech|render\.com|prisma\.io|supabase\.co|supabase\.com|aivencloud\.com|cockroachlabs\.cloud|amazonaws\.com|ondigitalocean\.com|railway\.app|rlwy\.net)/i;
@@ -59,15 +60,14 @@ function sanitizeDbTarget(url) {
 
 function loadConfig() {
   const candidates = [
-    ...(process.env.WORKER_CONFIG_PATH ? [path.resolve(process.env.WORKER_CONFIG_PATH)] : []),
+    resolveConfigPath(),
     path.resolve(__dirname, '..', '..', 'worker-config.json'),
     path.resolve(__dirname, '..', '..', '..', 'worker-config.json'),
-    path.resolve(__dirname, '..', 'worker-config.json'),
     path.resolve(process.cwd(), 'worker-config.json'),
   ];
   let fileConfig = {};
   for (const c of candidates) {
-    if (fs.existsSync(c)) {
+    if (c && fs.existsSync(c)) {
       try {
         fileConfig = JSON.parse(fs.readFileSync(c, 'utf8'));
         break;
@@ -84,6 +84,44 @@ function loadConfig() {
 
 let currentConfig = loadConfig();
 let pool = null;
+const targetPools = new Map(); // normalized target ('price' | 'offer' | 'amazon') -> { url, pool }
+
+function resolveTargetDatabaseUrl(target = 'primary') {
+  const t = String(target || 'primary').trim().toLowerCase();
+  if (t === 'price') return (process.env.PRICE_DATABASE_URL || '').trim() || currentConfig.databaseUrl;
+  if (t === 'offer') return (process.env.OFFER_DATABASE_URL || process.env.PRICE_DATABASE_URL || '').trim() || currentConfig.databaseUrl;
+  if (t === 'amazon') return (process.env.AMAZON_DATABASE_URL || '').trim() || currentConfig.databaseUrl;
+  return currentConfig.databaseUrl;
+}
+
+function getPoolForTarget(target = 'primary') {
+  const t = String(target || 'primary').trim().toLowerCase();
+  const url = resolveTargetDatabaseUrl(t);
+  if (t === 'primary' || url === currentConfig.databaseUrl) {
+    if (!pool) initPool();
+    return { target: t, url, targetPool: pool, isPrimaryUrl: true };
+  }
+  const cached = targetPools.get(t);
+  if (cached && cached.url === url && cached.pool) {
+    return { target: t, url, targetPool: cached.pool, isPrimaryUrl: false };
+  }
+  if (cached && cached.pool) {
+    try { cached.pool.end(); } catch (_) {}
+  }
+  const useSsl = resolveSslFlag(url);
+  const newPool = new Pool({
+    connectionString: url,
+    max: 6,
+    idleTimeoutMillis: 20000,
+    connectionTimeoutMillis: 8000,
+    ssl: pgSslOption(useSsl),
+  });
+  newPool.on('error', (err) => {
+    console.error(`[DB ${t.toUpperCase()} POOL ERROR]`, formatErrorMessage(err));
+  });
+  targetPools.set(t, { url, pool: newPool });
+  return { target: t, url, targetPool: newPool, isPrimaryUrl: false };
+}
 
 function registerGlobalRelay() {
   global.__fdwDbRelay = {
@@ -101,6 +139,13 @@ function setRelay(agentClient, { onLog, onTransportSwitch } = {}) {
   transportHook = { onLog, onTransportSwitch };
 }
 
+function closeAllListenerClients() {
+  for (const client of listenerClients.values()) {
+    try { client.end(); } catch (_) {}
+  }
+  listenerClients.clear();
+}
+
 function setTransportMode(mode, details = {}) {
   const prev = activeTransport;
   activeTransport = mode;
@@ -114,15 +159,12 @@ function setTransportMode(mode, details = {}) {
       }
     }
     if (mode === 'relay' && activeListenerHooks) {
-      if (listenerClient) {
-        try { listenerClient.end(); } catch (_) {}
-        listenerClient = null;
-      }
+      closeAllListenerClients();
       if (listenerReconnectTimeout) {
         clearTimeout(listenerReconnectTimeout);
         listenerReconnectTimeout = null;
       }
-    } else if (mode === 'direct' && activeListenerHooks && !listenerClient) {
+    } else if (mode === 'direct' && activeListenerHooks && listenerClients.size === 0) {
       startQueueListener(activeListenerHooks.onNotification, activeListenerHooks.onLog);
     }
     if (transportHook && typeof transportHook.onTransportSwitch === 'function') {
@@ -226,30 +268,37 @@ async function executeWithFailover(directFn, relayFn) {
   }
 }
 
-async function query(text, params) {
+async function queryTarget(target, text, params) {
+  const t = String(target || 'primary').trim().toLowerCase();
   return executeWithFailover(
-    () => (Array.isArray(params) && params.length > 0 ? pool.query(text, params) : pool.query(text)),
-    () => httpsRelay.query('primary', text, params)
+    async () => {
+      const { targetPool } = getPoolForTarget(t);
+      return Array.isArray(params) && params.length > 0 ? targetPool.query(text, params) : targetPool.query(text);
+    },
+    () => httpsRelay.query(t, text, params)
   );
 }
 
-async function withClient(fn) {
+async function withClientTarget(target, fn) {
+  const t = String(target || 'primary').trim().toLowerCase();
   return executeWithFailover(
     async () => {
-      const client = await pool.connect();
+      const { targetPool } = getPoolForTarget(t);
+      const client = await targetPool.connect();
       try {
         return await fn(client);
       } finally {
         client.release();
       }
     },
-    () => httpsRelay.withClient('primary', fn, { transactional: false })
+    () => httpsRelay.withClient(t, fn, { transactional: false })
   );
 }
 
-async function withTransaction(fn) {
+async function withTransactionTarget(target, fn) {
+  const t = String(target || 'primary').trim().toLowerCase();
   return executeWithFailover(
-    () => withClient(async (client) => {
+    () => withClientTarget(t, async (client) => {
       await client.query('BEGIN');
       try {
         const result = await fn(client);
@@ -260,8 +309,30 @@ async function withTransaction(fn) {
         throw err;
       }
     }),
-    () => httpsRelay.withTransaction('primary', fn)
+    () => httpsRelay.withTransaction(t, fn)
   );
+}
+
+function forTarget(target = 'primary') {
+  const t = String(target || 'primary').trim().toLowerCase();
+  return {
+    target: t,
+    query: (text, params) => queryTarget(t, text, params),
+    withClient: (fn) => withClientTarget(t, fn),
+    withTransaction: (fn) => withTransactionTarget(t, fn),
+  };
+}
+
+async function query(text, params) {
+  return queryTarget('primary', text, params);
+}
+
+async function withClient(fn) {
+  return withClientTarget('primary', fn);
+}
+
+async function withTransaction(fn) {
+  return withTransactionTarget('primary', fn);
 }
 
 function connectionHint(err, url) {
@@ -630,15 +701,10 @@ async function ensureRootModuleSchemas() {
   }
 }
 
-async function ensureSchema() {
-  if (schemaChecked) return;
-  await query(SCHEMA_SQL);
-  await ensureRootModuleSchemas();
+async function ensureTargetQueueTriggers(target, tables) {
+  const exec = forTarget(target);
   try {
-    await query(`ALTER TABLE listing_selling_prices ADD COLUMN IF NOT EXISTS attempt_count INT NOT NULL DEFAULT 0;`);
-  } catch (_) {}
-  try {
-    await query(`
+    await exec.query(`
       CREATE OR REPLACE FUNCTION notify_job_queue_event()
       RETURNS trigger AS $$
       BEGIN
@@ -649,8 +715,8 @@ async function ensureSchema() {
       END;
       $$ LANGUAGE plpgsql;
     `);
-    for (const table of QUEUE_JOB_TABLES) {
-      await query(`
+    for (const table of tables) {
+      await exec.query(`
         DO $$
         BEGIN
           IF to_regclass('public.${table}') IS NOT NULL THEN
@@ -667,20 +733,41 @@ async function ensureSchema() {
       `).catch(() => {});
     }
   } catch (_) {}
+}
+
+async function ensureSchema() {
+  if (schemaChecked) return;
+  await query(SCHEMA_SQL);
+  await ensureRootModuleSchemas();
+  try {
+    await queryTarget('price', `ALTER TABLE listing_selling_prices ADD COLUMN IF NOT EXISTS attempt_count INT NOT NULL DEFAULT 0;`);
+  } catch (_) {}
+  await ensureTargetQueueTriggers('primary', QUEUE_JOB_TABLES);
+  if (resolveTargetDatabaseUrl('price') !== resolveTargetDatabaseUrl('primary')) {
+    await ensureTargetQueueTriggers('price', ['price_scrape_jobs']);
+  }
+  if (resolveTargetDatabaseUrl('offer') !== resolveTargetDatabaseUrl('primary')
+      && resolveTargetDatabaseUrl('offer') !== resolveTargetDatabaseUrl('price')) {
+    await ensureTargetQueueTriggers('offer', ['active_listing_jobs']);
+  } else if (resolveTargetDatabaseUrl('offer') === resolveTargetDatabaseUrl('price')
+      && resolveTargetDatabaseUrl('offer') !== resolveTargetDatabaseUrl('primary')) {
+    await ensureTargetQueueTriggers('offer', ['active_listing_jobs']);
+  }
   schemaChecked = true;
 }
 
-let listenerClient = null;
+const listenerClients = new Map();
 let listenerReconnectTimeout = null;
 let activeListenerHooks = null;
 
 function isQueueListenerConnected() {
-  return Boolean(listenerClient);
+  return listenerClients.size > 0;
 }
 
 const QUEUE_SPECS = [
   {
     key: 'offers',
+    target: 'primary',
     table: 'scrape_jobs',
     label: 'Flipkart Offers',
     sql: `SELECT id, status, COALESCE(processed, 0) AS processed, COALESCE(total_offers, 0) AS total,
@@ -690,6 +777,7 @@ const QUEUE_SPECS = [
   },
   {
     key: 'prices',
+    target: 'price',
     table: 'price_scrape_jobs',
     label: 'Selling Prices',
     sql: `SELECT id, status, COALESCE(processed, 0) AS processed, COALESCE(total, 0) AS total,
@@ -699,6 +787,7 @@ const QUEUE_SPECS = [
   },
   {
     key: 'recall',
+    target: 'primary',
     table: 'recall_scrape_jobs',
     label: 'FBF Recalls',
     sql: `SELECT id, status, COALESCE(processed, 0) AS processed, COALESCE(total_recalls, 0) AS total,
@@ -708,6 +797,7 @@ const QUEUE_SPECS = [
   },
   {
     key: 'activeListings',
+    target: 'offer',
     table: 'active_listing_jobs',
     label: 'Active Listings',
     sql: `SELECT id, status, COALESCE(updated_listings, 0) AS processed, COALESCE(total_listings, 0) AS total,
@@ -717,6 +807,7 @@ const QUEUE_SPECS = [
   },
   {
     key: 'amazon',
+    target: 'primary',
     table: 'amazon_asin_scrape_jobs',
     label: 'Amazon ASINs',
     sql: `SELECT id, status, COALESCE(processed, 0) AS processed, COALESCE(total, 0) AS total,
@@ -727,6 +818,7 @@ const QUEUE_SPECS = [
   },
   {
     key: 'myntra',
+    target: 'primary',
     table: 'myntra_scrape_jobs',
     label: 'Myntra Catalog',
     sql: `SELECT id, status, COALESCE(processed, 0) AS processed, COALESCE(total, 0) AS total,
@@ -736,6 +828,7 @@ const QUEUE_SPECS = [
   },
   {
     key: 'reviews',
+    target: 'primary',
     table: 'review_scrape_jobs',
     label: 'Product Reviews',
     sql: `SELECT id, status, COALESCE(processed, 0) AS processed, COALESCE(total, 0) AS total,
@@ -749,7 +842,7 @@ async function getQueueJobsSnapshot({ limitPerTable = 8, currentDeviceId = null 
   const jobs = [];
   await Promise.all(QUEUE_SPECS.map(async (spec) => {
     try {
-      const res = await query(spec.sql, [limitPerTable]);
+      const res = await queryTarget(spec.target || 'primary', spec.sql, [limitPerTable]);
       for (const r of res.rows) {
         jobs.push({
           key: spec.key,
@@ -811,12 +904,32 @@ function logListenerOnce(onLog, key, level, msg) {
   onLog(level, msg);
 }
 
+function getDistinctListenerTargets() {
+  const seen = new Set();
+  const list = [];
+  for (const target of ['primary', 'price', 'offer']) {
+    const url = resolveTargetDatabaseUrl(target);
+    if (!url || isPlaceholderDatabaseUrl(url) || seen.has(url)) continue;
+    seen.add(url);
+    list.push({ target, url });
+  }
+  return list;
+}
+
+function scheduleListenerReconnect(delayMs) {
+  if (listenerReconnectTimeout || !activeListenerHooks) return;
+  listenerReconnectTimeout = setTimeout(() => {
+    listenerReconnectTimeout = null;
+    if (activeListenerHooks) {
+      startQueueListener(activeListenerHooks.onNotification, activeListenerHooks.onLog);
+    }
+  }, delayMs);
+  if (typeof listenerReconnectTimeout.unref === 'function') listenerReconnectTimeout.unref();
+}
+
 function startQueueListener(onNotification, onLog) {
   activeListenerHooks = { onNotification, onLog };
-  if (listenerClient) {
-    try { listenerClient.end(); } catch (_) {}
-    listenerClient = null;
-  }
+  closeAllListenerClients();
   if (listenerReconnectTimeout) {
     clearTimeout(listenerReconnectTimeout);
     listenerReconnectTimeout = null;
@@ -825,70 +938,85 @@ function startQueueListener(onNotification, onLog) {
   const relayInCooldown = directUnavailableUntil > Date.now() && httpsRelay.canUse();
   if (activeTransport === 'relay' || relayInCooldown) {
     logListenerOnce(onLog, 'relay-polling', 'info', 'Queue synced via Admin HTTPS DB Relay (15s polling; direct LISTEN bypassed).');
-    listenerReconnectTimeout = setTimeout(() => startQueueListener(onNotification, onLog), 60000);
+    scheduleListenerReconnect(60000);
     return;
   }
 
-  const url = currentConfig.databaseUrl;
-  const useSsl = resolveSslFlag(url);
-  const client = new Client({
-    connectionString: url,
-    ssl: pgSslOption(useSsl),
-    connectionTimeoutMillis: 15000,
-  });
+  const targets = getDistinctListenerTargets();
+  for (const { target, url } of targets) {
+    const useSsl = resolveSslFlag(url);
+    const client = new Client({
+      connectionString: url,
+      ssl: pgSslOption(useSsl),
+      connectionTimeoutMillis: 15000,
+    });
 
-  client.connect().then(async () => {
-    listenerClient = client;
-    await client.query('LISTEN job_queue_events');
-    logListenerOnce(onLog, 'listen-active', 'info', 'PostgreSQL LISTEN active on channel "job_queue_events" (instant <50ms dispatch)');
-    
-    client.on('notification', (msg) => {
-      try {
-        const payload = msg.payload ? JSON.parse(msg.payload) : {};
-        if (onNotification) onNotification(payload);
-      } catch (_) {
-        if (onNotification) onNotification({ raw: msg.payload });
+    client.connect().then(async () => {
+      if (activeTransport === 'relay' || (directUnavailableUntil > Date.now() && httpsRelay.canUse())) {
+        try { await client.end(); } catch (_) {}
+        return;
+      }
+      listenerClients.set(url, client);
+      await client.query('LISTEN job_queue_events');
+      logListenerOnce(
+        onLog,
+        `listen-active:${target}`,
+        'info',
+        target === 'primary'
+          ? 'PostgreSQL LISTEN active on channel "job_queue_events" (instant <50ms dispatch)'
+          : `PostgreSQL LISTEN active on ${target} database (${sanitizeDbTarget(url)})`
+      );
+
+      client.on('notification', (msg) => {
+        try {
+          const payload = msg.payload ? JSON.parse(msg.payload) : {};
+          if (onNotification) onNotification(payload);
+        } catch (_) {
+          if (onNotification) onNotification({ raw: msg.payload });
+        }
+      });
+    }).catch((err) => {
+      const msg = formatErrorMessage(err);
+      const useLongBackoff = httpsRelay.canUse();
+      const waitMs = target === 'primary' ? (useLongBackoff ? DIRECT_COOLDOWN_MS : 8000) : 30000;
+      if (useLongBackoff) {
+        logListenerOnce(onLog, `listen-err:${target}:${msg}`, 'info', `Direct PostgreSQL LISTEN unavailable on ${target} (${msg}) — queue synced via Admin HTTPS DB Relay polling.`);
+      } else {
+        logListenerOnce(onLog, `listen-err:${target}:${msg}`, 'warn', `PostgreSQL LISTEN connect error on ${target}: ${msg}. Retrying in ${Math.round(waitMs / 1000)}s...`);
+      }
+      if (target === 'primary') {
+        scheduleListenerReconnect(waitMs);
       }
     });
-  }).catch((err) => {
-    const msg = formatErrorMessage(err);
-    const useLongBackoff = httpsRelay.canUse();
-    const waitMs = useLongBackoff ? DIRECT_COOLDOWN_MS : 8000;
-    if (useLongBackoff) {
-      logListenerOnce(onLog, `listen-err:${msg}`, 'info', `Direct PostgreSQL LISTEN unavailable (${msg}) — queue synced via Admin HTTPS DB Relay polling.`);
-    } else {
-      logListenerOnce(onLog, `listen-err:${msg}`, 'warn', `PostgreSQL LISTEN connect error: ${msg}. Retrying in 8s...`);
-    }
-    listenerReconnectTimeout = setTimeout(() => startQueueListener(onNotification, onLog), waitMs);
-  });
 
-  client.on('error', (err) => {
-    if (onLog) onLog('warn', `PostgreSQL LISTEN connection lost: ${formatErrorMessage(err)}. Reconnecting...`);
-    try { client.end(); } catch (_) {}
-    listenerClient = null;
-    if (!listenerReconnectTimeout) {
-      listenerReconnectTimeout = setTimeout(() => startQueueListener(onNotification, onLog), 8000);
-    }
-  });
+    client.on('error', (err) => {
+      if (onLog) onLog('warn', `PostgreSQL LISTEN (${target}) connection lost: ${formatErrorMessage(err)}. Reconnecting...`);
+      try { client.end(); } catch (_) {}
+      listenerClients.delete(url);
+      if (target === 'primary') {
+        scheduleListenerReconnect(8000);
+      }
+    });
 
-  client.on('end', () => {
-    listenerClient = null;
-    if (!listenerReconnectTimeout) {
-      listenerReconnectTimeout = setTimeout(() => startQueueListener(onNotification, onLog), 8000);
-    }
-  });
+    client.on('end', () => {
+      listenerClients.delete(url);
+      if (target === 'primary') {
+        scheduleListenerReconnect(8000);
+      }
+    });
+  }
 }
 
 async function getDbStats() {
   try {
     const today = new Date().toISOString().slice(0, 10);
     const [offersRes, listingsRes, uniqueRes, pricesRes, jobsRes, recallRes] = await Promise.all([
-      query('SELECT COUNT(*)::int AS count FROM offers').catch(() => ({ rows: [{ count: 0 }] })),
-      query('SELECT COUNT(*)::int AS count FROM offer_listings').catch(() => ({ rows: [{ count: 0 }] })),
-      query('SELECT COUNT(*)::int AS count FROM unique_listings').catch(() => ({ rows: [{ count: 0 }] })),
-      query('SELECT COUNT(*)::int AS count, COUNT(CASE WHEN status=\'ok\' THEN 1 END)::int AS ok_count FROM listing_selling_prices WHERE price_date = $1', [today]).catch(() => ({ rows: [{ count: 0, ok_count: 0 }] })),
-      query('SELECT id, status, total_offers, processed, started_at FROM scrape_jobs ORDER BY id DESC LIMIT 1').catch(() => ({ rows: [] })),
-      query('SELECT COUNT(*)::int AS count FROM flipkart_recall_candidates').catch(() => ({ rows: [{ count: 0 }] }))
+      queryTarget('primary', 'SELECT COUNT(*)::int AS count FROM offers').catch(() => ({ rows: [{ count: 0 }] })),
+      queryTarget('primary', 'SELECT COUNT(*)::int AS count FROM offer_listings').catch(() => ({ rows: [{ count: 0 }] })),
+      queryTarget('price', 'SELECT COUNT(*)::int AS count FROM unique_listings').catch(() => ({ rows: [{ count: 0 }] })),
+      queryTarget('price', 'SELECT COUNT(*)::int AS count, COUNT(CASE WHEN status=\'ok\' THEN 1 END)::int AS ok_count FROM listing_selling_prices WHERE price_date = $1', [today]).catch(() => ({ rows: [{ count: 0, ok_count: 0 }] })),
+      queryTarget('primary', 'SELECT id, status, total_offers, processed, started_at FROM scrape_jobs ORDER BY id DESC LIMIT 1').catch(() => ({ rows: [] })),
+      queryTarget('primary', 'SELECT COUNT(*)::int AS count FROM flipkart_recall_candidates').catch(() => ({ rows: [{ count: 0 }] }))
     ]);
 
     return {
@@ -948,6 +1076,11 @@ module.exports = {
   query,
   withClient,
   withTransaction,
+  queryTarget,
+  withClientTarget,
+  withTransactionTarget,
+  forTarget,
+  resolveTargetDatabaseUrl,
   testConnection,
   ensureSchema,
   getDbStats,

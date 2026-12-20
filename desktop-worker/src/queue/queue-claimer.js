@@ -11,6 +11,7 @@
 const JOB_TABLES = [
   {
     key: 'offers',
+    target: 'primary',
     table: 'scrape_jobs',
     label: 'Offer Scrape',
     columns: 'id, triggered_by, options',
@@ -22,6 +23,7 @@ const JOB_TABLES = [
   },
   {
     key: 'prices',
+    target: 'price',
     table: 'price_scrape_jobs',
     label: 'Price Scrape',
     columns: 'id, triggered_by, options',
@@ -33,6 +35,7 @@ const JOB_TABLES = [
   },
   {
     key: 'recall',
+    target: 'primary',
     table: 'recall_scrape_jobs',
     label: 'FBF Recall',
     columns: 'id, triggered_by',
@@ -40,6 +43,7 @@ const JOB_TABLES = [
   },
   {
     key: 'activeListings',
+    target: 'offer',
     table: 'active_listing_jobs',
     label: 'Active Listings',
     columns: 'id, triggered_by',
@@ -47,6 +51,7 @@ const JOB_TABLES = [
   },
   {
     key: 'amazon',
+    target: 'primary',
     table: 'amazon_asin_scrape_jobs',
     label: 'Amazon ASIN',
     columns: 'id, asins, options, triggered_by',
@@ -54,6 +59,7 @@ const JOB_TABLES = [
   },
   {
     key: 'reviews',
+    target: 'primary',
     table: 'review_scrape_jobs',
     label: 'Reviews',
     columns: 'id, marketplace, identifiers, lookback_days, max_pages, options, triggered_by',
@@ -69,13 +75,14 @@ const JOB_TABLES = [
   },
   {
     key: 'myntra',
+    target: 'primary',
     table: 'myntra_scrape_jobs',
     label: 'Myntra',
-    columns: 'id, start_url, category_id, category_ids, max_pages, max_products, delay_ms, triggered_by',
+    columns: 'id, start_url, category_id, category_ids, mode, max_pages, max_products, delay_ms, triggered_by',
     runArgs: (job) => ({
       existingJobId: job.id,
       startUrl: job.start_url,
-      categoryIds: job.category_ids,
+      categoryIds: job.mode === 'manual' ? [] : job.category_ids,
       maxPages: job.max_pages,
       maxProducts: job.max_products,
       delayMs: job.delay_ms,
@@ -95,9 +102,10 @@ function createQueueClaimer({ db, workers, log = () => {}, deviceId = null } = {
     for (const spec of JOB_TABLES) {
       const worker = workers[spec.key];
       if (!worker || worker.isRunning) continue;
+      const targetDb = typeof db.forTarget === 'function' ? db.forTarget(spec.target || 'primary') : db;
       let claim;
       try {
-        claim = await db.query(
+        claim = await targetDb.query(
           `UPDATE ${spec.table}
            SET status = 'running', started_at = now(), claimed_by_device = $1, claimed_at = now()
            WHERE id = (
@@ -132,7 +140,8 @@ function createQueueClaimer({ db, workers, log = () => {}, deviceId = null } = {
     let total = 0;
     for (const spec of JOB_TABLES) {
       try {
-        const res = await db.query(
+        const targetDb = typeof db.forTarget === 'function' ? db.forTarget(spec.target || 'primary') : db;
+        const res = await targetDb.query(
           `UPDATE ${spec.table}
            SET status = 'queued', claimed_by_device = NULL, claimed_at = NULL
            WHERE status = 'running' AND claimed_by_device = $1

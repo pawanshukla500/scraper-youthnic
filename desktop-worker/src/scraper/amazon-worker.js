@@ -40,10 +40,16 @@ class AmazonWorker extends EventEmitter {
     if (!this.isRunning) return;
     this.log('warn', 'Amazon ASIN scraping cancellation requested...');
     this.shouldAbort = true;
+    amazonAsinJobManager.stopRequested = true;
     if (this.currentJobId) {
-      await amazonAsinJobManager.stopJob(this.currentJobId);
+      try {
+        await db.query(
+          `UPDATE amazon_asin_scrape_jobs SET status = 'cancelled', finished_at = now() WHERE id = $1`,
+          [this.currentJobId]
+        );
+      } catch (_) {}
+      await amazonAsinJobManager.stopJob(this.currentJobId).catch(() => {});
     }
-    this.isRunning = false;
     this.emit('cancelled');
   }
 
@@ -79,15 +85,41 @@ class AmazonWorker extends EventEmitter {
         this.log('info', `Claimed existing Amazon ASIN Job #${this.currentJobId} with ${targetAsins.length} ASIN(s).`);
       } else {
         if (!targetAsins.length) {
+          const recentRes = await db.query(
+            `SELECT asins, options FROM amazon_asin_scrape_jobs WHERE asins IS NOT NULL ORDER BY id DESC LIMIT 5`
+          );
+          for (const row of recentRes.rows || []) {
+            const candidate = Array.isArray(row.asins)
+              ? row.asins
+              : (typeof row.asins === 'string' ? (() => { try { return JSON.parse(row.asins); } catch (_) { return []; } })() : []);
+            if (Array.isArray(candidate) && candidate.length) {
+              targetAsins = candidate;
+              if (!Object.keys(parsedOptions).length && row.options && typeof row.options === 'object') {
+                parsedOptions = row.options;
+              }
+              this.log('info', `Loaded ${targetAsins.length} ASIN(s) from previous job for scheduled/manual run.`);
+              break;
+            }
+          }
+        }
+        if (!targetAsins.length) {
           throw new Error('No ASINs provided to scrape.');
         }
-        this.currentJobId = await amazonAsinJobManager.startAsinScrape({
-          asins: targetAsins,
-          mode: parsedOptions.mode || 'browser',
-          workers: parsedOptions.workers || 2,
-          triggeredBy,
-          force: true
-        });
+        const modeOpt = parsedOptions.mode || 'browser';
+        const workersOpt = Math.min(Math.max(Number(parsedOptions.workers) || 2, 1), 6);
+        const insertRes = await db.query(
+          `INSERT INTO amazon_asin_scrape_jobs
+             (status, total, processed, ok_count, fail_count, asins, options, triggered_by, started_at)
+           VALUES ('running', $1, 0, 0, 0, $2::jsonb, $3::jsonb, $4, now())
+           RETURNING id`,
+          [
+            targetAsins.length,
+            JSON.stringify(targetAsins),
+            JSON.stringify({ mode: modeOpt, workers: workersOpt }),
+            triggeredBy,
+          ]
+        );
+        this.currentJobId = Number(insertRes.rows[0].id);
         this.log('info', `Registered new Amazon ASIN Job #${this.currentJobId}.`);
       }
 
@@ -109,6 +141,11 @@ class AmazonWorker extends EventEmitter {
         mode,
         workers
       });
+
+      if (this.shouldAbort) {
+        this.log('warn', 'Amazon ASIN scrape aborted before completion.');
+        return { ...(outcome || {}), status: 'cancelled', aborted: true };
+      }
 
       this.log('success', `Amazon ASIN scrape completed successfully.`);
       this.emit('complete', { jobId: this.currentJobId, count: targetAsins.length });

@@ -87,7 +87,7 @@ async function resolveCategories({ categories, categoryIds, startUrl, maxPages, 
   const ids = (Array.isArray(categoryIds) ? categoryIds : [categoryIds])
     .flatMap((value) => String(value || '').split(','))
     .map((value) => value.trim())
-    .filter(Boolean);
+    .filter((value) => value && (!startUrl || value.toLowerCase() !== 'manual'));
 
   if (ids.length) {
     const rows = await myntraDb.getCategoriesByIds(ids);

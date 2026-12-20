@@ -38,6 +38,7 @@ async function executeCommand(command, deps = {}) {
           skipAuto: mode === 'manual',
           headless: false,
           notify: (msg) => log('warn', `[${marketplace}] ${msg}`),
+          updatedByDevice: agentClient?.deviceId,
         });
         return {
           status: session.ok ? 'done' : 'failed',
@@ -50,6 +51,7 @@ async function executeCommand(command, deps = {}) {
         if (typeof marketplaceAuth.validateSession === 'function') {
           const validated = await marketplaceAuth.validateSession(marketplace, {
             notify: (m) => log('info', m),
+            updatedByDevice: agentClient?.deviceId,
           });
           const { page, ...rest } = validated;
           void page;

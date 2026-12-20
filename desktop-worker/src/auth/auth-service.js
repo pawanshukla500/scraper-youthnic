@@ -16,7 +16,7 @@ const crypto = require('crypto');
 const bcrypt = require('bcryptjs');
 const db = require('../db/db-client');
 const bootGrant = require('../agent/boot-grant');
-const { resolveDataDir } = require('../utils/data-dir');
+const { resolveDataDir, resolveConfigPath } = require('../utils/data-dir');
 
 function resolveDataDirLocal() {
   return resolveDataDir();
@@ -59,7 +59,7 @@ function ensureTokenDir() {
 function hasDirectDatabaseConfigured() {
   if (process.env.DESKTOP_DATABASE_URL) return true;
   const candidates = [
-    ...(process.env.WORKER_CONFIG_PATH ? [path.resolve(process.env.WORKER_CONFIG_PATH)] : []),
+    resolveConfigPath(),
     path.resolve(__dirname, '..', '..', 'worker-config.json'),
     path.resolve(__dirname, '..', '..', '..', 'worker-config.json'),
     path.resolve(process.cwd(), 'worker-config.json'),

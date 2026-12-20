@@ -5,10 +5,17 @@ const path = require('path');
 const https = require('https');
 const crypto = require('crypto');
 const { spawn } = require('child_process');
+const { resolveAppLayout, resolveConfigPath } = require('../utils/data-dir');
 
 function findRootAppDir() {
   if (process.env.WORKER_APP_DIR && fs.existsSync(process.env.WORKER_APP_DIR)) {
     return process.env.WORKER_APP_DIR;
+  }
+  const { appRoot } = resolveAppLayout();
+  if (fs.existsSync(path.join(appRoot, 'Flipkart-Scraper-Worker.exe')) ||
+      fs.existsSync(path.join(appRoot, 'version.json')) ||
+      fs.existsSync(path.join(appRoot, 'worker-config.json'))) {
+    return appRoot;
   }
   const candidates = [
     process.cwd(),
@@ -28,9 +35,9 @@ function findRootAppDir() {
 function loadConfig() {
   const rootDir = findRootAppDir();
   const candidates = [
+    resolveConfigPath(),
     path.join(rootDir, 'worker-config.json'),
     path.resolve(__dirname, '..', '..', 'worker-config.json'),
-    path.resolve(__dirname, '..', 'worker-config.json'),
     path.resolve(process.cwd(), 'worker-config.json')
   ];
   for (const c of candidates) {

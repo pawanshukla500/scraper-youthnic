@@ -66,7 +66,6 @@ class OfferWorker extends EventEmitter {
       await browserService.closeResilientBrowser(this.activeBrowser).catch(() => {});
       this.activeBrowser = null;
     }
-    this.isRunning = false;
     this.emit('cancelled');
   }
 
@@ -200,9 +199,6 @@ class OfferWorker extends EventEmitter {
         await db.query(`UPDATE scrape_jobs SET status = 'success', total_offers = 0, processed = 0, finished_at = now() WHERE id = $1`, [this.currentJobId]);
         this.emit('progress', { processed: 0, total: 0, currentOffer: 'None', listingsSaved: 0, percent: 100 });
         this.emit('complete', { totalOffers: 0, totalListings: 0, jobId: this.currentJobId });
-        await browserService.closeResilientBrowser(this.activeBrowser).catch(() => {});
-        this.activeBrowser = null;
-        this.isRunning = false;
         return;
       }
 
@@ -406,6 +402,14 @@ class OfferWorker extends EventEmitter {
       // Refresh rolling Flipkart cookies at completion so long-term session stays alive.
       await marketplaceAuth.persistSession('flipkart', scrapePage, { method: 'cookies' }).catch(() => {});
 
+      if (this.shouldAbort) {
+        if (this.currentJobId) {
+          await db.query(`UPDATE scrape_jobs SET status = 'cancelled', finished_at = now() WHERE id = $1`, [this.currentJobId]).catch(() => {});
+        }
+        this.log('warn', 'Offer scrape aborted before completion.');
+        return;
+      }
+
       // 5. Automatically synchronize catalog into unique_listings for Price Scraper!
       this.log('info', 'Synchronizing unique listings catalog for Price Scraper...');
       const syncRes = await db.query(`
@@ -423,6 +427,53 @@ class OfferWorker extends EventEmitter {
           updated_at = now()
       `);
       this.log('info', `Catalog synced! ${syncRes.rowCount || 0} listings updated in unique_listings.`);
+
+      if (typeof db.forTarget === 'function') {
+        const priceDb = db.forTarget('price');
+        const isSplitPriceDb =
+          priceDb &&
+          priceDb !== db &&
+          (typeof db.resolveTargetDatabaseUrl !== 'function' ||
+            db.resolveTargetDatabaseUrl('price') !== db.resolveTargetDatabaseUrl('primary') ||
+            (typeof db.getTransportState === 'function' && db.getTransportState().transport === 'relay'));
+        if (isSplitPriceDb) {
+          try {
+            const catRes = await db.query(`
+              SELECT DISTINCT ON (listing_id)
+                listing_id, fsn, sku, scrape_date
+              FROM offer_listings
+              WHERE listing_id IS NOT NULL AND btrim(listing_id) <> ''
+                AND fsn IS NOT NULL AND btrim(fsn) <> ''
+              ORDER BY listing_id, scrape_date DESC
+            `);
+            const rows = catRes.rows || [];
+            const chunkSize = 200;
+            for (let i = 0; i < rows.length; i += chunkSize) {
+              const chunk = rows.slice(i, i + chunkSize);
+              const values = [];
+              const params = [];
+              let p = 1;
+              for (const r of chunk) {
+                values.push(`($${p++},$${p++},$${p++},$${p++},$${p++},now())`);
+                params.push(r.listing_id, r.fsn, r.sku || null, r.scrape_date, r.scrape_date);
+              }
+              await priceDb.query(
+                `INSERT INTO unique_listings (listing_id, fsn, sku, first_seen_on, last_seen_on, updated_at)
+                 VALUES ${values.join(',')}
+                 ON CONFLICT (listing_id) DO UPDATE SET
+                   fsn = EXCLUDED.fsn,
+                   sku = COALESCE(EXCLUDED.sku, unique_listings.sku),
+                   last_seen_on = GREATEST(unique_listings.last_seen_on, EXCLUDED.last_seen_on),
+                   updated_at = now()`,
+                params
+              );
+            }
+            this.log('info', `Catalog replicated to split Price DB (${rows.length} listings).`);
+          } catch (repErr) {
+            this.log('warn', `Price DB catalog replication skipped: ${formatErrorMessage(repErr)}`);
+          }
+        }
+      }
 
       // 6. Complete Scrape Job
       await db.query(

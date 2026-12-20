@@ -48,7 +48,6 @@ class ReviewsWorker extends EventEmitter {
         );
       } catch (_) {}
     }
-    this.isRunning = false;
     this.emit('cancelled');
   }
 
@@ -95,7 +94,45 @@ class ReviewsWorker extends EventEmitter {
         }
         this.log('info', `Claimed existing Reviews Job #${this.currentJobId} (${mp}).`);
       } else {
-        const cleaned = cleanIdentifiers(targetIds, mp);
+        let cleaned = cleanIdentifiers(targetIds, mp);
+        if (!cleaned.length) {
+          const recentRes = await db.query(
+            `SELECT marketplace, identifiers, lookback_days, max_pages, options
+             FROM review_scrape_jobs
+             WHERE marketplace = $1 AND identifiers IS NOT NULL
+             ORDER BY id DESC LIMIT 5`,
+            [mp]
+          );
+          const fallbackRows = (recentRes.rows && recentRes.rows.length)
+            ? recentRes.rows
+            : ((await db.query(
+                `SELECT marketplace, identifiers, lookback_days, max_pages, options
+                 FROM review_scrape_jobs
+                 WHERE identifiers IS NOT NULL
+                 ORDER BY id DESC LIMIT 5`
+              )).rows || []);
+          for (const row of fallbackRows) {
+            const candidateMp = row.marketplace || mp;
+            const rawIds = Array.isArray(row.identifiers)
+              ? row.identifiers
+              : (typeof row.identifiers === 'string' ? (() => { try { return JSON.parse(row.identifiers); } catch (_) { return []; } })() : []);
+            const candidateCleaned = cleanIdentifiers(rawIds, candidateMp);
+            if (candidateCleaned.length) {
+              mp = candidateMp;
+              cleaned = candidateCleaned;
+              lookbackDays = row.lookback_days || lookbackDays;
+              maxPages = row.max_pages || maxPages;
+              if (row.options && typeof row.options.purgePrevious === 'boolean') {
+                shouldPurge = row.options.purgePrevious;
+              }
+              this.log('info', `Loaded ${cleaned.length} ${mp} identifier(s) from previous job for scheduled/manual run.`);
+              break;
+            }
+          }
+        }
+        if (!cleaned.length) {
+          throw new Error('No product identifiers provided for reviews scrape.');
+        }
         const insertRes = await db.query(
           `INSERT INTO review_scrape_jobs
              (marketplace, status, identifiers, total, processed, ok_count, fail_count, lookback_days, max_pages, triggered_by)
@@ -126,6 +163,11 @@ class ReviewsWorker extends EventEmitter {
         purgePrevious: shouldPurge,
         shouldAbort: () => this.shouldAbort,
       });
+
+      if (this.shouldAbort) {
+        this.log('warn', 'Reviews scrape aborted before completion.');
+        return { ...(outcome || {}), status: 'cancelled', aborted: true };
+      }
 
       this.log('success', `Reviews scrape completed successfully.`);
       this.emit('complete', outcome);
