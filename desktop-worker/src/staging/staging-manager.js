@@ -3,21 +3,7 @@
 const fs = require('fs');
 const path = require('path');
 const db = require('../db/db-client');
-
-function resolveDataDir() {
-  if (process.env.WORKER_DATA_DIR) {
-    return path.resolve(process.env.WORKER_DATA_DIR);
-  }
-  const candidates = [
-    path.resolve(__dirname, '..', '..', 'data'),
-    path.resolve(__dirname, '..', '..', '..', 'data'),
-    path.resolve(process.cwd(), 'data'),
-  ];
-  for (const c of candidates) {
-    if (fs.existsSync(c)) return c;
-  }
-  return candidates[0];
-}
+const { resolveDataDir } = require('../utils/data-dir');
 
 const baseDataDir = resolveDataDir();
 const baseStagingDir = path.join(baseDataDir, 'staging');
@@ -137,10 +123,91 @@ class StagingManager {
     const stats = this.getStagingStats();
     if (stats.totalPending === 0) return { flushed: 0 };
 
-    log(`Found ${stats.totalPending} unpushed staging files on PC. Verifying and pushing to Hostinger PostgreSQL...`);
+    log(`Found ${stats.totalPending} unpushed staging files on PC. Verifying and pushing to PostgreSQL...`);
     let flushedCount = 0;
 
-    // 1. Flush pending price batches
+    // 1. Flush pending offer batches
+    const offerFiles = fs.readdirSync(offersStagingDir).filter((f) => f.endsWith('.json'));
+    for (const file of offerFiles) {
+      const filePath = path.join(offersStagingDir, file);
+      try {
+        const raw = fs.readFileSync(filePath, 'utf8');
+        const data = JSON.parse(raw);
+        const offer = data.offerData || {};
+        const listings = Array.isArray(data.listings) ? data.listings : [];
+        const scrapeDate = String(data.stagedAt || new Date().toISOString()).slice(0, 10);
+        const downloadedAt = data.stagedAt || new Date().toISOString();
+        const offerId = String(offer.offerId || data.offerId || '').trim();
+        if (offerId) {
+          await db.withTransaction(async (client) => {
+            await client.query(
+              `INSERT INTO offers (
+                 offer_id, title, offer_type, status, discount_text, discount_pct,
+                 start_date, end_date, last_scraped_at, last_job_id, raw_meta
+               ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8, now(), $9, $10::jsonb)
+               ON CONFLICT (offer_id) DO UPDATE SET
+                 title = COALESCE(EXCLUDED.title, offers.title),
+                 offer_type = COALESCE(EXCLUDED.offer_type, offers.offer_type),
+                 status = COALESCE(EXCLUDED.status, offers.status),
+                 last_scraped_at = now()`,
+              [
+                offerId,
+                offer.title || null,
+                offer.offerType || null,
+                offer.status || offer.state || null,
+                offer.discountText || null,
+                offer.discountPct ?? null,
+                offer.startDate || null,
+                offer.endDate || null,
+                data.jobId || null,
+                JSON.stringify(offer.rawMeta || {}),
+              ]
+            );
+            const seenKeys = new Set();
+            const uniqueListings = [];
+            for (const row of listings) {
+              const sku = row.sku || 'UNKNOWN';
+              const lid = row.listing_id || row.fsn || `sku:${sku}`;
+              const key = `${lid}|${sku}`;
+              if (!seenKeys.has(key)) {
+                seenKeys.add(key);
+                uniqueListings.push(row);
+              }
+            }
+            for (let c = 0; c < uniqueListings.length; c += 50) {
+              const chunk = uniqueListings.slice(c, c + 50);
+              const vals = [];
+              const params = [];
+              let p = 1;
+              for (const row of chunk) {
+                const sku = row.sku || 'UNKNOWN';
+                const listingId = row.listing_id || row.fsn || `sku:${sku}`;
+                vals.push(`($${p++},$${p++},$${p++},$${p++},$${p++},$${p++},$${p++},$${p++},$${p++},$${p++},$${p++}::jsonb)`);
+                params.push(offerId, scrapeDate, downloadedAt, data.jobId || null, listingId, row.fsn, sku, row.mrp, row.selling_price, row.benchmark_price, JSON.stringify(row.raw_row || {}));
+              }
+              await client.query(
+                `INSERT INTO offer_listings (offer_id, scrape_date, downloaded_at, job_id, listing_id, fsn, sku, mrp, selling_price, benchmark_price, raw_row)
+                 VALUES ${vals.join(',')}
+                 ON CONFLICT (offer_id, listing_id, scrape_date) DO UPDATE SET
+                   downloaded_at = EXCLUDED.downloaded_at,
+                   selling_price = COALESCE(EXCLUDED.selling_price, offer_listings.selling_price)`,
+                params
+              );
+            }
+          });
+        }
+        fs.unlinkSync(filePath);
+        const csvPair = filePath.replace(/\.json$/, '.csv');
+        if (fs.existsSync(csvPair)) fs.unlinkSync(csvPair);
+        flushedCount++;
+        log(`✓ Pushed and removed pending offer staging file: ${file}`);
+      } catch (err) {
+        log(`Warning: Failed to flush offer ${file}: ${err.message}. Keeping file on disk until next retry.`);
+      }
+    }
+
+    // 2. Flush pending price batches (routed to price DB target)
+    const priceDb = typeof db.forTarget === 'function' ? db.forTarget('price') : db;
     const priceFiles = fs.readdirSync(pricesStagingDir).filter((f) => f.endsWith('.json'));
     for (const file of priceFiles) {
       const filePath = path.join(pricesStagingDir, file);
@@ -161,7 +228,7 @@ class StagingManager {
             }
           }
 
-          await db.query(
+          await priceDb.query(
             `INSERT INTO listing_selling_prices
                (listing_id, price_date, selling_price, status, error_message, job_id, scraped_at, attempt_count)
              VALUES ${values.join(',')}

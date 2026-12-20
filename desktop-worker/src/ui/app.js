@@ -1392,7 +1392,12 @@ async function startDownloadUpdate() {
     const res = await fetch('/api/updater/apply', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ downloadUrl: appState.updateInfo.downloadUrl })
+      body: JSON.stringify({
+        downloadUrl: appState.updateInfo.downloadUrl,
+        checksumUrl: appState.updateInfo.checksumUrl || null,
+        assetName: appState.updateInfo.assetName || null,
+        expectedSha256: appState.updateInfo.assetDigest || appState.updateInfo.expectedSha256 || null,
+      })
     });
     const data = await res.json();
     if (data.success) {

@@ -48,7 +48,6 @@ class MyntraWorker extends EventEmitter {
         );
       } catch (_) {}
     }
-    this.isRunning = false;
     this.emit('cancelled');
   }
 
@@ -86,7 +85,10 @@ class MyntraWorker extends EventEmitter {
         if (jobRow.rows.length) {
           const r = jobRow.rows[0];
           targetStartUrl = r.start_url || DEFAULT_START_URL;
-          categoryIds = r.category_ids || [];
+          const rawCategories = Array.isArray(r.category_ids) ? r.category_ids : [];
+          categoryIds = r.start_url
+            ? rawCategories.filter((id) => String(id || '').trim().toLowerCase() !== 'manual')
+            : rawCategories;
           maxPages = maxPages || r.max_pages;
           maxProducts = maxProducts || r.max_products;
           delayMs = delayMs || r.delay_ms;
@@ -132,6 +134,10 @@ class MyntraWorker extends EventEmitter {
         shouldAbort: () => this.shouldAbort,
       });
 
+      if (this.shouldAbort) {
+        this.log('warn', 'Myntra scrape aborted before completion.');
+        return { ...(outcome || {}), aborted: true };
+      }
       this.log('success', `Myntra scrape completed successfully.`);
       this.emit('complete', outcome);
       return outcome;

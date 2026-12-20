@@ -348,6 +348,7 @@ async function launchBrowser({ headlessOverride = null, extraArgs = [], persiste
     return inst;
   }
 
+  const tmpBase = fs.existsSync('/var/tmp') ? '/var/tmp' : os.tmpdir();
   let browser;
   try {
     browser = await puppeteer.launch(launchOpts);
@@ -363,8 +364,7 @@ async function launchBrowser({ headlessOverride = null, extraArgs = [], persiste
       } catch (err2) {
         if (/already running for|ProcessSingleton|SingletonLock|lock|in use/i.test(String(err2.message || ''))) {
           logger.warn({ err: err2.message }, 'Persistent Chrome profile still locked — launching isolated fallback profile');
-          const base = fs.existsSync('/var/tmp') ? '/var/tmp' : os.tmpdir();
-          const fallbackDir = fs.mkdtempSync(path.join(base, 'fk-chrome-fallback-'));
+          const fallbackDir = fs.mkdtempSync(path.join(tmpBase, 'fk-chrome-fallback-'));
           browser = await puppeteer.launch({ ...launchOpts, userDataDir: fallbackDir });
           configureBrowserInstance(browser, fallbackDir, false);
           browser.on('disconnected', () => rimrafSafe(fallbackDir));
@@ -378,7 +378,7 @@ async function launchBrowser({ headlessOverride = null, extraArgs = [], persiste
     killOrphanChrome();
     clearStaleChromeProfiles();
     await new Promise((r) => setTimeout(r, 800));
-    const retryDir = fs.mkdtempSync(path.join(base, 'fk-chrome-'));
+    const retryDir = fs.mkdtempSync(path.join(tmpBase, 'fk-chrome-'));
     try {
       browser = await puppeteer.launch({ ...launchOpts, userDataDir: retryDir });
       configureBrowserInstance(browser, retryDir, false);

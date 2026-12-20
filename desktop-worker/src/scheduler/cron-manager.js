@@ -26,9 +26,11 @@ const myntraWorker = require('../scraper/myntra-worker');
 const reviewsWorker = require('../scraper/reviews-worker');
 const cronExpr = require('./cron-expr');
 const { formatErrorMessage } = require('../utils/format-error');
+const { resolveConfigPath, migrateLegacyConfig } = require('../utils/data-dir');
 
 // WORKER_CONFIG_PATH lets tests (and unusual installs) keep the schedule out of the default file.
-const configPath = process.env.WORKER_CONFIG_PATH || path.resolve(__dirname, '..', '..', 'worker-config.json');
+const configPath = resolveConfigPath();
+migrateLegacyConfig(configPath);
 
 const TASK_NAMES = ['offers', 'prices', 'recall', 'activeListings', 'amazon', 'myntra', 'reviews'];
 
@@ -360,9 +362,19 @@ class CronManager extends EventEmitter {
     if (typeof incoming.timezone === 'string' && incoming.timezone) this.config.timezone = incoming.timezone;
     if (incoming.intervalHours != null) this.config.intervalHours = Number(incoming.intervalHours) || 0;
     if (typeof incoming.autoResume === 'boolean') this.config.autoResume = incoming.autoResume;
-    // Legacy flat fields
-    if (incoming.offerTime) this.config.tasks.offers.time = incoming.offerTime;
-    if (incoming.priceTime) this.config.tasks.prices.time = incoming.priceTime;
+    // Legacy flat fields (reset lastRunDate when time changes so updated schedules run today)
+    if (incoming.offerTime && incoming.offerTime !== this.config.tasks.offers.time) {
+      this.config.tasks.offers.lastRunDate = null;
+      this.config.tasks.offers.time = incoming.offerTime;
+    } else if (incoming.offerTime) {
+      this.config.tasks.offers.time = incoming.offerTime;
+    }
+    if (incoming.priceTime && incoming.priceTime !== this.config.tasks.prices.time) {
+      this.config.tasks.prices.lastRunDate = null;
+      this.config.tasks.prices.time = incoming.priceTime;
+    } else if (incoming.priceTime) {
+      this.config.tasks.prices.time = incoming.priceTime;
+    }
     if (incoming.tasks && typeof incoming.tasks === 'object') {
       for (const name of TASK_NAMES) {
         const t = incoming.tasks[name];
@@ -667,6 +679,10 @@ class CronManager extends EventEmitter {
       await this.runScheduled(name, entry);
       break; // one launch per tick; remaining due tasks follow on later ticks
     }
+  }
+
+  isValidTask(name) {
+    return Boolean(WORKERS[name]);
   }
 
   async runTaskManually(name, triggeredBy = 'desktop-manual') {

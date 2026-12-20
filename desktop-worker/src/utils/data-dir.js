@@ -52,6 +52,45 @@ function resolveDataDir(baseDir = path.resolve(__dirname, '..', '..')) {
 }
 
 /**
+ * Canonical worker-config.json location:
+ * - WORKER_CONFIG_PATH when explicitly provided (tests)
+ * - <appRoot>\worker-config.json in packaged engine (<appRoot>\engine\worker-config.json is never used)
+ * - <repo>\desktop-worker\worker-config.json in dev checkouts
+ */
+function resolveConfigPath(baseDir = path.resolve(__dirname, '..', '..')) {
+  if (process.env.WORKER_CONFIG_PATH) {
+    return path.resolve(process.env.WORKER_CONFIG_PATH);
+  }
+  const { appRoot } = resolveAppLayout(baseDir);
+  return path.join(appRoot, 'worker-config.json');
+}
+
+function migrateLegacyConfig(targetConfigPath, baseDir = path.resolve(__dirname, '..', '..')) {
+  if (process.env.WORKER_CONFIG_PATH) return false;
+  const { normalizedBase, isPackagedEngine } = resolveAppLayout(baseDir);
+  if (!isPackagedEngine) return false;
+  const legacyEngineCfg = path.join(normalizedBase, 'worker-config.json');
+  const resolvedTarget = path.resolve(targetConfigPath || resolveConfigPath(baseDir));
+  if (path.resolve(legacyEngineCfg) === resolvedTarget || !fs.existsSync(legacyEngineCfg)) return false;
+  try {
+    const legacyObj = JSON.parse(fs.readFileSync(legacyEngineCfg, 'utf8'));
+    if (!fs.existsSync(resolvedTarget)) {
+      fs.writeFileSync(resolvedTarget, JSON.stringify(legacyObj, null, 2), 'utf8');
+    } else if (legacyObj && legacyObj.scheduler && typeof legacyObj.scheduler === 'object') {
+      const targetObj = JSON.parse(fs.readFileSync(resolvedTarget, 'utf8'));
+      if (!targetObj.scheduler) {
+        targetObj.scheduler = legacyObj.scheduler;
+        fs.writeFileSync(resolvedTarget, JSON.stringify(targetObj, null, 2), 'utf8');
+      }
+    }
+    fs.unlinkSync(legacyEngineCfg);
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+/**
  * OS-level durable user backup directory outside the installation folder so
  * encrypted marketplace credentials and Flipkart session cookies survive even
  * full uninstall/reinstall cycles on Windows. Disabled when an isolated
@@ -133,6 +172,8 @@ module.exports = {
   resolveAppLayout,
   resolveDefaultDataDir,
   resolveDataDir,
+  resolveConfigPath,
+  migrateLegacyConfig,
   isIsolatedDataDirOverride,
   resolvePersistentBackupDir,
   migrateLegacyEngineData,

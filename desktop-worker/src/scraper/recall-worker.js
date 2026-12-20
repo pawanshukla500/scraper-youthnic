@@ -114,7 +114,6 @@ class RecallWorker extends EventEmitter {
         );
       } catch (_) {}
     }
-    this.isRunning = false;
     this.emit('cancelled');
   }
 
@@ -183,6 +182,11 @@ class RecallWorker extends EventEmitter {
          WHERE id = $4`,
         [finalStatus, result.processed || 0, result.appendedRows || 0, this.currentJobId]
       );
+
+      if (this.shouldAbort) {
+        this.log('warn', `FBF Recall scrape aborted (Processed: ${result.processed || 0}).`);
+        return { ...(result || {}), status: 'cancelled', aborted: true };
+      }
 
       this.log('info', `FBF Recall Scrape completed! Processed: ${result.processed || 0}, Appended: ${result.appendedRows || 0}`);
       this.emit('complete', {

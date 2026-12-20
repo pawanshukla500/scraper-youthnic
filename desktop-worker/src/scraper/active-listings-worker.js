@@ -22,6 +22,10 @@ const rootSrc = findRootSrc();
 const { runActiveListingsScrape } = require(path.join(rootSrc, 'scraper', 'active-listings-runner'));
 const otpBus = require(path.join(rootSrc, 'utils', 'otp-bus'));
 
+function getOfferDb() {
+  return typeof db.forTarget === 'function' ? db.forTarget('offer') : db;
+}
+
 class ActiveListingsWorker extends EventEmitter {
   constructor() {
     super();
@@ -38,7 +42,7 @@ class ActiveListingsWorker extends EventEmitter {
     const clean = String(code || '').trim();
     if (!clean) throw new Error('OTP code is required.');
     otpBus.submitOtp(`active_listings:${id}`, clean);
-    db.query(`UPDATE active_listing_jobs SET status = 'running' WHERE id = $1 AND status = 'awaiting_otp'`, [id]).catch(() => {});
+    getOfferDb().query(`UPDATE active_listing_jobs SET status = 'running' WHERE id = $1 AND status = 'awaiting_otp'`, [id]).catch(() => {});
     this.log('info', `OTP submitted for Active Listings Job #${id}.`);
     return { jobId: id };
   }
@@ -48,9 +52,10 @@ class ActiveListingsWorker extends EventEmitter {
    */
   async claimRelayedOtp() {
     if (!this.isRunning || this.currentJobId == null) return 0;
+    const offerDb = getOfferDb();
     let rows = [];
     try {
-      const res = await db.query(
+      const res = await offerDb.query(
         `SELECT id, job_id, code FROM active_listings_otp_relay
          WHERE consumed_at IS NULL AND job_id = $1 ORDER BY id`,
         [this.currentJobId]
@@ -63,14 +68,14 @@ class ActiveListingsWorker extends EventEmitter {
     for (const row of rows) {
       try {
         otpBus.submitOtp(`active_listings:${Number(row.job_id)}`, String(row.code).trim());
-        await db.query('UPDATE active_listings_otp_relay SET consumed_at = now() WHERE id = $1', [row.id]);
-        await db.query(`UPDATE active_listing_jobs SET status = 'running' WHERE id = $1 AND status = 'awaiting_otp'`, [Number(row.job_id)]).catch(() => {});
+        await offerDb.query('UPDATE active_listings_otp_relay SET consumed_at = now() WHERE id = $1', [row.id]);
+        await offerDb.query(`UPDATE active_listing_jobs SET status = 'running' WHERE id = $1 AND status = 'awaiting_otp'`, [Number(row.job_id)]).catch(() => {});
         this.log('info', `Relayed OTP delivered for Active Listings Job #${row.job_id}.`);
         handled += 1;
       } catch (_) {}
     }
     try {
-      await db.query(`DELETE FROM active_listings_otp_relay WHERE consumed_at < now() - interval '1 day'`);
+      await offerDb.query(`DELETE FROM active_listings_otp_relay WHERE consumed_at < now() - interval '1 day'`);
     } catch (_) {}
     return handled;
   }
@@ -102,13 +107,12 @@ class ActiveListingsWorker extends EventEmitter {
     this.shouldAbort = true;
     if (this.currentJobId) {
       try {
-        await db.query(
+        await getOfferDb().query(
           `UPDATE active_listing_jobs SET status = 'cancelled', finished_at = now() WHERE id = $1`,
           [this.currentJobId]
         );
       } catch (_) {}
     }
-    this.isRunning = false;
     this.emit('cancelled');
   }
 
@@ -120,6 +124,7 @@ class ActiveListingsWorker extends EventEmitter {
     const myRunSeq = ++this._runSeq;
     this.isRunning = true;
     this.shouldAbort = false;
+    const offerDb = getOfferDb();
 
     try {
       this.log('info', 'Connecting to database and validating Active Listings schema...');
@@ -128,13 +133,13 @@ class ActiveListingsWorker extends EventEmitter {
       // 1. Claim or register Job
       if (existingJobId) {
         this.currentJobId = Number(existingJobId);
-        await db.query(
+        await offerDb.query(
           `UPDATE active_listing_jobs SET status = 'running', started_at = now() WHERE id = $1`,
           [this.currentJobId]
         );
         this.log('info', `Claimed existing Active Listings Job #${this.currentJobId} on PostgreSQL.`);
       } else {
-        const jobInsert = await db.query(
+        const jobInsert = await offerDb.query(
           `INSERT INTO active_listing_jobs (status, started_at, scrape_date, triggered_by)
            VALUES ('running', now(), CURRENT_DATE, $1)
            RETURNING id`,
@@ -146,7 +151,7 @@ class ActiveListingsWorker extends EventEmitter {
 
       if (this.shouldAbort) {
         if (this.currentJobId) {
-          await db.query(`UPDATE active_listing_jobs SET status = 'cancelled', finished_at = now() WHERE id = $1`, [this.currentJobId]);
+          await offerDb.query(`UPDATE active_listing_jobs SET status = 'cancelled', finished_at = now() WHERE id = $1`, [this.currentJobId]);
         }
         return { status: 'cancelled' };
       }
@@ -155,7 +160,7 @@ class ActiveListingsWorker extends EventEmitter {
       const logAdapter = async (level, message) => {
         this.log(level, message);
         try {
-          await db.query(
+          await offerDb.query(
             `INSERT INTO active_listing_job_logs (job_id, level, message) VALUES ($1,$2,$3)`,
             [this.currentJobId, level, message]
           );
@@ -173,11 +178,19 @@ class ActiveListingsWorker extends EventEmitter {
         onOtpRequired: async () => {
           this.log('warn', 'OTP required for Active Listings login. Please enter OTP.');
           try {
-            await db.query(`UPDATE active_listing_jobs SET status = 'awaiting_otp' WHERE id = $1`, [this.currentJobId]);
+            await offerDb.query(`UPDATE active_listing_jobs SET status = 'awaiting_otp' WHERE id = $1`, [this.currentJobId]);
           } catch (_) {}
           this.emit('otp_required', { jobId: this.currentJobId });
         }
       });
+
+      if (this.shouldAbort) {
+        if (this.currentJobId) {
+          await offerDb.query(`UPDATE active_listing_jobs SET status = 'cancelled', finished_at = now() WHERE id = $1`, [this.currentJobId]).catch(() => {});
+        }
+        this.log('warn', 'Active listings scrape aborted before completion.');
+        return { ...(outcome || {}), status: 'cancelled', aborted: true };
+      }
 
       this.log('success', `Active Listings scrape finished: ${JSON.stringify(outcome || {})}`);
       this.emit('complete', outcome);
@@ -187,7 +200,7 @@ class ActiveListingsWorker extends EventEmitter {
       this.log('error', `Active listings scraper error: ${errMsg}`);
       if (this.currentJobId) {
         try {
-          await db.query(
+          await offerDb.query(
             `UPDATE active_listing_jobs SET status = 'failed', error_message = $1, finished_at = now() WHERE id = $2`,
             [errMsg, this.currentJobId]
           );

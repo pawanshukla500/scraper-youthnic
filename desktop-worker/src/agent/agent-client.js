@@ -246,6 +246,12 @@ class AgentClient extends EventEmitter {
     if (this._token) return Boolean(this._token);
     const saved = this.store.load('agent-session');
     if (!saved?.token) return false;
+    if (saved.expiresAt) {
+      const exp = new Date(saved.expiresAt).getTime();
+      if (Number.isFinite(exp) && exp <= Date.now()) {
+        return false;
+      }
+    }
     this._token = saved.token;
     this.user = saved.user || null;
     this.tokenExpiresAt = saved.expiresAt || null;
@@ -264,7 +270,7 @@ class AgentClient extends EventEmitter {
         deviceName: this.deviceName,
         platform: this.platform,
         appVersion: this.appVersion,
-      });
+      }, { retryOnWaking: true, timeoutMs: 25_000 });
       this._saveSession({ token: json.token, user: json.user, expiresAt: json.expiresAt });
       this.lastError = null;
       let grantOk = true;
@@ -359,11 +365,11 @@ class AgentClient extends EventEmitter {
       this.lastHeartbeatAt = new Date().toISOString();
       this.lastError = null;
       if (this.state === 'degraded') this._setState('connected');
-      const cachedGrantVersion = this.grant?.grantVersion;
+      const cachedGrantVersion = this.grant?.grantVersion || null;
       const cachedScheduleVersion = typeof this.grant?.schedule?.version === 'number' ? this.grant.schedule.version : null;
       if (
-        (res.grantVersion && cachedGrantVersion && res.grantVersion !== cachedGrantVersion)
-        || (typeof res.scheduleVersion === 'number' && cachedScheduleVersion != null && res.scheduleVersion !== cachedScheduleVersion)
+        (res.grantVersion && res.grantVersion !== cachedGrantVersion)
+        || (typeof res.scheduleVersion === 'number' && res.scheduleVersion !== cachedScheduleVersion)
       ) {
         await this.fetchGrant().catch(() => {});
       }
