@@ -157,12 +157,12 @@ class PriceWorker extends EventEmitter {
   }
 
   async stop() {
-    if (!this.isRunning) return;
+    if (!this.isRunning || this.shouldAbort) return;
     this.log('warn', 'Price scraping cancellation requested...');
     this.shouldAbort = true;
     if (this.currentJobId) {
       try {
-        await getPriceDb().query(`UPDATE price_scrape_jobs SET status = 'cancelled', finished_at = now() WHERE id = $1`, [this.currentJobId]);
+        await getPriceDb().query(`UPDATE price_scrape_jobs SET status = 'cancelled', finished_at = now() WHERE id = $1 AND status <> 'cancelled'`, [this.currentJobId]);
       } catch (_) {}
     }
     if (this.activeBrowser) {

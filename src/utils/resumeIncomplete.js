@@ -16,7 +16,8 @@ async function markOrphanedOfferJobs() {
      SET status = 'failed',
          error_message = COALESCE(error_message, 'Interrupted — process restarted'),
          finished_at = COALESCE(finished_at, now())
-     WHERE status IN ('queued', 'running', 'awaiting_otp', 'cancelling')
+     WHERE status IN ('running', 'awaiting_otp', 'cancelling')
+       AND claimed_by_device IS NULL
        AND (started_at IS NULL OR started_at < $1)`,
     [PROCESS_START_TIME]
   );
@@ -31,7 +32,8 @@ async function markOrphanedPriceJobs() {
      SET status = 'failed',
          error_message = COALESCE(error_message, 'Interrupted — process restarted'),
          finished_at = COALESCE(finished_at, now())
-     WHERE status IN ('queued', 'running', 'awaiting_otp')
+     WHERE status IN ('running', 'awaiting_otp')
+       AND claimed_by_device IS NULL
        AND (started_at IS NULL OR started_at < $1)`,
     [PROCESS_START_TIME]
   );
@@ -46,7 +48,8 @@ async function markOrphanedActiveListingJobs() {
      SET status = 'failed',
          error_message = COALESCE(error_message, 'Interrupted — process restarted'),
          finished_at = COALESCE(finished_at, now())
-     WHERE status IN ('queued', 'running', 'awaiting_otp')
+     WHERE status IN ('running', 'awaiting_otp')
+       AND claimed_by_device IS NULL
        AND (started_at IS NULL OR started_at < $1)`,
     [PROCESS_START_TIME]
   );
@@ -129,6 +132,13 @@ async function resumeIncompleteScrapesOnBoot() {
   if (process.env.RENDER || process.env.IS_RENDER || String(process.env.AUTO_RESUME_ON_BOOT || 'true').toLowerCase() === 'false') {
     logger.info('AUTO_RESUME_ON_BOOT=false — skip resume');
     return;
+  }
+
+  const desktopSchedule = require('./desktopSchedule');
+  const execMode = await desktopSchedule.resolveExecutionMode().catch(() => ({ mode: 'vps' }));
+  if (execMode && execMode.mode === 'desktop') {
+    logger.info('Execution mode desktop — skipping VPS boot resume scrapes (desktop agent handles them)');
+    return { skipped: true, reason: 'execution-mode-desktop' };
   }
 
   const orphanOffers = await markOrphanedOfferJobs().catch((e) => {
@@ -230,6 +240,12 @@ async function resumeIncompleteScrapesOnBoot() {
  */
 async function maybeResumeIncompleteDay() {
   if (String(process.env.AUTO_RESUME_INCOMPLETE || 'true').toLowerCase() === 'false') {
+    return;
+  }
+
+  const desktopSchedule = require('./desktopSchedule');
+  const execMode = await desktopSchedule.resolveExecutionMode().catch(() => ({ mode: 'vps' }));
+  if (execMode && execMode.mode === 'desktop') {
     return;
   }
 

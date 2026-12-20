@@ -147,8 +147,8 @@ function renderSchedulerTasks(scheduler) {
     const timeEl = document.getElementById(`sched-time-${name}`);
     const nextEl = document.getElementById(`sched-next-${name}`);
     const lastEl = document.getElementById(`sched-last-${name}`);
-    if (enableEl) enableEl.checked = Boolean(t.enabled);
-    if (timeEl && t.time) timeEl.value = t.time;
+    if (enableEl && document.activeElement !== enableEl) enableEl.checked = Boolean(t.enabled);
+    if (timeEl && t.time && document.activeElement !== timeEl) timeEl.value = t.time;
     window.FdwAgentUi?.fillCron(name, t);
     if (nextEl) nextEl.innerText = `Next: ${t.nextIn || '--'}${t.nextRun ? ` (${t.nextRun})` : ''}`;
     if (lastEl) {
@@ -194,6 +194,17 @@ document.querySelectorAll('.nav-link').forEach((btn) => {
     appState.currentTab = targetTab;
   });
 });
+
+// Safe JSON fetch helper so transient engine restarts never leave unhandled promise rejections
+async function apiFetchJson(url, options) {
+  try {
+    const res = await fetch(url, options);
+    const data = await res.json().catch(() => ({}));
+    return { ok: res.ok, status: res.status, data };
+  } catch (err) {
+    return { ok: false, status: 0, data: { error: err.message || 'Worker engine restarting or unreachable' } };
+  }
+}
 
 // 2. Authentication Handling
 async function checkAuth() {
@@ -272,7 +283,7 @@ authForm.addEventListener('submit', async (e) => {
 
 btnSignOut.addEventListener('click', async () => {
   if (confirm('Sign out of Desktop Worker? Scheduled work on this PC will stop until you sign in again.')) {
-    await fetch('/api/auth/logout', { method: 'POST' });
+    await apiFetchJson('/api/auth/logout', { method: 'POST' });
     setUserLoggedOut();
   }
 });
@@ -431,6 +442,11 @@ function setupEventSource() {
   evtSource.addEventListener('db_transport', () => {
     refreshStatus();
     refreshStats();
+    refreshQueue();
+  });
+
+  evtSource.addEventListener('agent_state', () => {
+    refreshStatus();
     refreshQueue();
   });
 
@@ -700,9 +716,9 @@ async function refreshStatus() {
     if (data.scheduler) {
       schedNextOffer.innerText = data.scheduler.nextOfferIn || '--';
       schedNextPrice.innerText = data.scheduler.nextPriceIn || '--';
-      schedOfferTime.value = data.scheduler.offerTime || '09:00';
-      schedPriceTime.value = data.scheduler.priceTime || '11:00';
-      schedMasterEnable.checked = Boolean(data.scheduler.enabled);
+      if (document.activeElement !== schedOfferTime) schedOfferTime.value = data.scheduler.offerTime || '09:00';
+      if (document.activeElement !== schedPriceTime) schedPriceTime.value = data.scheduler.priceTime || '11:00';
+      if (document.activeElement !== schedMasterEnable) schedMasterEnable.checked = Boolean(data.scheduler.enabled);
       renderSchedulerTasks(data.scheduler);
       if (recallOtpJob && data.scheduler.tasks && data.scheduler.tasks.recall) {
         const rt = data.scheduler.tasks.recall;
@@ -757,22 +773,21 @@ btnStartOffers.addEventListener('click', async () => {
   const skipToday = chkSkipTodayOffer.checked;
   const maxOffers = Number(document.getElementById('cfg-offer-cap')?.value || 0);
   const pauseMs = Number(document.getElementById('cfg-offer-pause')?.value || 2500);
-  const res = await fetch('/api/offers/start', {
+  const { status, data } = await apiFetchJson('/api/offers/start', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ skipToday, maxOffers, pauseMs })
   });
-  const data = await res.json().catch(() => ({}));
   if (data.success) {
     setOfferUiState(true);
   } else {
     alert(data.error || 'Could not start offer scraper.');
-    if (res.status === 401) checkAuth();
+    if (status === 401) checkAuth();
   }
 });
 
 btnStopOffers.addEventListener('click', async () => {
-  await fetch('/api/offers/stop', { method: 'POST' });
+  await apiFetchJson('/api/offers/stop', { method: 'POST' });
   setOfferUiState(false);
 });
 
@@ -794,22 +809,21 @@ btnStartPrices.addEventListener('click', async () => {
   const workers = Number(document.getElementById('cfg-price-workers')?.value || 3);
   const batchSize = Number(document.getElementById('cfg-price-batch-size')?.value || 60);
 
-  const res = await fetch('/api/prices/start', {
+  const { status, data } = await apiFetchJson('/api/prices/start', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ forceAll, limit, workers, batchSize })
   });
-  const data = await res.json().catch(() => ({}));
   if (data.success) {
     setPriceUiState(true);
   } else {
     alert(data.error || 'Could not start price scraper.');
-    if (res.status === 401) checkAuth();
+    if (status === 401) checkAuth();
   }
 });
 
 btnStopPrices.addEventListener('click', async () => {
-  await fetch('/api/prices/stop', { method: 'POST' });
+  await apiFetchJson('/api/prices/stop', { method: 'POST' });
   setPriceUiState(false);
 });
 
@@ -819,33 +833,31 @@ document.getElementById('btn-tab-start-prices')?.addEventListener('click', () =>
 
 btnRunFullPipeline.addEventListener('click', async () => {
   if (confirm('Start Full Pipeline? This will scrape Flipkart Opted-In Offers, sync the catalog, and scrape customer selling prices.')) {
-    const res = await fetch('/api/pipeline/start', { method: 'POST' });
-    const data = await res.json();
+    const { status, data } = await apiFetchJson('/api/pipeline/start', { method: 'POST' });
     if (!data.success) {
-      alert(data.error);
-      if (res.status === 401) checkAuth();
+      alert(data.error || 'Could not start pipeline.');
+      if (status === 401) checkAuth();
     }
   }
 });
 
 // Active Listings Controls
 btnStartActiveListings?.addEventListener('click', async () => {
-  const res = await fetch('/api/active-listings/start', {
+  const { status, data } = await apiFetchJson('/api/active-listings/start', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({})
   });
-  const data = await res.json();
   if (data.success) {
     setActiveListingsUiState(true);
   } else {
-    alert(data.error);
-    if (res.status === 401) checkAuth();
+    alert(data.error || 'Could not start active listings scraper.');
+    if (status === 401) checkAuth();
   }
 });
 
 btnStopActiveListings?.addEventListener('click', async () => {
-  await fetch('/api/active-listings/stop', { method: 'POST' });
+  await apiFetchJson('/api/active-listings/stop', { method: 'POST' });
   setActiveListingsUiState(false);
 });
 
@@ -1046,7 +1058,7 @@ btnSaveAllSettings?.addEventListener('click', async () => {
   const srvVal = (cfgServerUrl?.value || '').trim();
   if (srvVal) payload.serverUrl = srvVal;
   const dbVal = (cfgDbUrl?.value || '').trim();
-  if (dbVal) payload.databaseUrl = dbVal;
+  if (cfgDbUrl) payload.databaseUrl = dbVal;
 
   if (saveConfigFeedback) {
     saveConfigFeedback.innerText = 'Saving settings...';
@@ -1093,23 +1105,22 @@ btnStartAmazon?.addEventListener('click', async () => {
   const rawText = document.getElementById('input-amazon-asins')?.value || '';
   const mode = document.getElementById('select-amazon-mode')?.value || 'browser';
   const workers = Number(document.getElementById('input-amazon-workers')?.value || 2);
-  const res = await fetch('/api/amazon/start', {
+  const { status, data } = await apiFetchJson('/api/amazon/start', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ rawText, mode, workers })
   });
-  const data = await res.json();
   if (data.success) {
     setAmazonUiState(true);
     refreshQueue();
   } else {
-    alert(data.error);
-    if (res.status === 401) checkAuth();
+    alert(data.error || 'Could not start Amazon scraper.');
+    if (status === 401) checkAuth();
   }
 });
 
 btnStopAmazon?.addEventListener('click', async () => {
-  await fetch('/api/amazon/stop', { method: 'POST' });
+  await apiFetchJson('/api/amazon/stop', { method: 'POST' });
   setAmazonUiState(false);
   refreshQueue();
 });
@@ -1118,23 +1129,22 @@ btnStopAmazon?.addEventListener('click', async () => {
 btnStartMyntra?.addEventListener('click', async () => {
   const startUrl = (document.getElementById('input-myntra-url')?.value || '').trim() || undefined;
   const maxPages = Number(document.getElementById('input-myntra-pages')?.value || 5);
-  const res = await fetch('/api/myntra/start', {
+  const { status, data } = await apiFetchJson('/api/myntra/start', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ startUrl, maxPages, maxProducts: 200 })
   });
-  const data = await res.json();
   if (data.success) {
     setMyntraUiState(true);
     refreshQueue();
   } else {
-    alert(data.error);
-    if (res.status === 401) checkAuth();
+    alert(data.error || 'Could not start Myntra scraper.');
+    if (status === 401) checkAuth();
   }
 });
 
 btnStopMyntra?.addEventListener('click', async () => {
-  await fetch('/api/myntra/stop', { method: 'POST' });
+  await apiFetchJson('/api/myntra/stop', { method: 'POST' });
   setMyntraUiState(false);
   refreshQueue();
 });
@@ -1145,46 +1155,44 @@ btnStartReviews?.addEventListener('click', async () => {
   const lookbackDays = Number(document.getElementById('input-reviews-days')?.value || 20);
   const rawIds = document.getElementById('input-reviews-ids')?.value || '';
   const identifiers = rawIds.split(/[\s,;]+/).map((s) => s.trim()).filter(Boolean);
-  const res = await fetch('/api/reviews/start', {
+  const { status, data } = await apiFetchJson('/api/reviews/start', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ marketplace, identifiers, lookbackDays, maxPages: 5 })
   });
-  const data = await res.json().catch(() => ({}));
   if (data.success) {
     setReviewsUiState(true);
     refreshQueue();
   } else {
     alert(data.error || 'Could not start reviews scraper.');
-    if (res.status === 401) checkAuth();
+    if (status === 401) checkAuth();
   }
 });
 
 btnStopReviews?.addEventListener('click', async () => {
-  await fetch('/api/reviews/stop', { method: 'POST' });
+  await apiFetchJson('/api/reviews/stop', { method: 'POST' });
   setReviewsUiState(false);
   refreshQueue();
 });
 
 // FBF Recall Start / Stop (Scheduler tab)
 btnStartRecall?.addEventListener('click', async () => {
-  const res = await fetch('/api/recalls/start', {
+  const { status, data } = await apiFetchJson('/api/recalls/start', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ force: false })
   });
-  const data = await res.json();
   if (data.success) {
     setRecallUiState(true);
     refreshStatus();
   } else {
-    alert(data.error);
-    if (res.status === 401) checkAuth();
+    alert(data.error || 'Could not start recall scraper.');
+    if (status === 401) checkAuth();
   }
 });
 
 btnStopRecall?.addEventListener('click', async () => {
-  await fetch('/api/recalls/stop', { method: 'POST' });
+  await apiFetchJson('/api/recalls/stop', { method: 'POST' });
   setRecallUiState(false);
   refreshStatus();
 });
@@ -1305,21 +1313,25 @@ btnFlushStaging.addEventListener('click', async () => {
 });
 
 btnTestDb.addEventListener('click', async () => {
+  btnTestDb.disabled = true;
   testDbFeedback.innerText = 'Testing connection...';
   testDbFeedback.style.color = '#38bdf8';
-  const url = cfgDbUrl.value.trim();
-  const res = await fetch('/api/db/test', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ databaseUrl: url })
-  });
-  const data = await res.json();
-  if (data.ok) {
-    testDbFeedback.innerText = `✓ Connected to "${data.database}" in ${data.latencyMs}ms!`;
-    testDbFeedback.style.color = '#22c55e';
-  } else {
-    testDbFeedback.innerText = `✗ Failed: ${data.error}`;
-    testDbFeedback.style.color = '#ef4444';
+  const url = (cfgDbUrl?.value || '').trim();
+  try {
+    const { data } = await apiFetchJson('/api/db/test', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ databaseUrl: url })
+    });
+    if (data.ok) {
+      testDbFeedback.innerText = `✓ Connected to "${data.database}" in ${data.latencyMs}ms!`;
+      testDbFeedback.style.color = '#22c55e';
+    } else {
+      testDbFeedback.innerText = `✗ Failed: ${data.error || 'Connection error'}`;
+      testDbFeedback.style.color = '#ef4444';
+    }
+  } finally {
+    btnTestDb.disabled = false;
   }
 });
 
@@ -1414,6 +1426,9 @@ async function startDownloadUpdate() {
 }
 
 // Init
+window.refreshStatus = refreshStatus;
+window.refreshStats = refreshStats;
+window.refreshQueue = refreshQueue;
 checkAuth();
 setupEventSource();
 refreshStatus();
