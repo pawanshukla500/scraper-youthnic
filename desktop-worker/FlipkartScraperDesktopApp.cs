@@ -16,18 +16,21 @@ namespace FlipkartScraperDesktop
         private const string AppTitle = "Flipkart Scraper Worker — Desktop Node";
         private const int DefaultPort = 48291;
 
-        // Cohesive obsidian + restrained teal workbench palette
-        private static readonly Color BgBase = Color.FromArgb(11, 15, 20);          // #0B0F14
-        private static readonly Color BgSurface = Color.FromArgb(16, 21, 30);       // #10151E
-        private static readonly Color BgCard = Color.FromArgb(21, 28, 39);          // #151C27
-        private static readonly Color BgInput = Color.FromArgb(14, 19, 28);         // #0E131C
-        private static readonly Color BorderSubtle = Color.FromArgb(35, 45, 61);    // #232D3D
+        // Cohesive control-room obsidian + signal teal workbench palette
+        private static readonly Color BgBase = Color.FromArgb(8, 12, 17);           // #080C11
+        private static readonly Color BgSurface = Color.FromArgb(13, 18, 25);       // #0D1219
+        private static readonly Color BgCard = Color.FromArgb(18, 25, 35);          // #121923
+        private static readonly Color BgInput = Color.FromArgb(10, 15, 22);         // #0A0F16
+        private static readonly Color BorderSubtle = Color.FromArgb(30, 41, 57);    // #1E2939
+        private static readonly Color BorderStrong = Color.FromArgb(46, 63, 87);    // #2E3F57
         private static readonly Color AccentTeal = Color.FromArgb(20, 184, 166);    // #14B8A6
         private static readonly Color AccentTealBtn = Color.FromArgb(15, 118, 110); // #0F766E
-        private static readonly Color BtnNeutral = Color.FromArgb(35, 45, 61);
-        private static readonly Color BtnDanger = Color.FromArgb(185, 28, 28);
+        private static readonly Color BtnNeutral = Color.FromArgb(26, 35, 49);    // #1A2331
+        private static readonly Color BtnHover = Color.FromArgb(36, 49, 68);      // #243144
+        private static readonly Color BtnDanger = Color.FromArgb(153, 27, 27);    // #991B1B
         private static readonly Color TextPrimary = Color.FromArgb(241, 245, 249);
-        private static readonly Color TextSecondary = Color.FromArgb(148, 163, 184);
+        private static readonly Color TextSecondary = Color.FromArgb(169, 183, 201);
+        private static readonly Color TextMuted = Color.FromArgb(128, 145, 168);
         private static readonly Color StatusOk = Color.FromArgb(52, 211, 153);
         private static readonly Color StatusWarn = Color.FromArgb(251, 191, 36);
         private static readonly Color StatusErr = Color.FromArgb(248, 113, 113);
@@ -65,13 +68,17 @@ namespace FlipkartScraperDesktop
         private Label _lblUser;
         private Button _btnSignOut;
 
-        private TabControl _tabControl;
-        private TabPage _tabDashboard;
-        private TabPage _tabQueue;
-        private TabPage _tabWorkers;
-        private TabPage _tabScheduler;
-        private TabPage _tabSeller;
-        private TabPage _tabSettings;
+        // Custom dark navigation strip & borderless page deck (replaces bright Windows TabControl chrome)
+        private Panel _navPanel;
+        private Panel _contentHost;
+        private Panel _activePage;
+        private readonly Dictionary<Button, Panel> _navMap = new Dictionary<Button, Panel>();
+        private Panel _tabDashboard;
+        private Panel _tabQueue;
+        private Panel _tabWorkers;
+        private Panel _tabScheduler;
+        private Panel _tabSeller;
+        private Panel _tabSettings;
 
         // KPI Cards
         private Label _valDbHealth;
@@ -85,6 +92,7 @@ namespace FlipkartScraperDesktop
         private Button _btnStartPrice;
         private Button _btnStartOffer;
         private Button _btnStartRecall;
+        private Button _btnStartActiveListingsDash;
         private Button _btnRunPipeline;
         private Button _btnStopScraper;
         private Button _btnSellerLogin;
@@ -163,9 +171,11 @@ namespace FlipkartScraperDesktop
         private NumericUpDown _numWorkers;
         private NumericUpDown _numBatchSize;
         private TextBox _txtStagingPath;
+        private TextBox _txtDownloadsPath;
         private Button _btnSaveSettings;
         private Button _btnTestDb;
         private Button _btnOpenStagingDir;
+        private Button _btnOpenDownloadsDir;
         private Button _btnCheckUpdates;
         private Label _lblUpdateStatus;
 
@@ -327,9 +337,9 @@ namespace FlipkartScraperDesktop
             this.ForeColor = TextPrimary;
             this.Font = new Font("Segoe UI", 9F, FontStyle.Regular, GraphicsUnit.Point);
 
-            // 1. Header Panel
+            // 1. Header Panel (responsive left brand + flow status rail + right auth)
             _headerPanel = new Panel();
-            _headerPanel.Size = new Size(1160, 60);
+            _headerPanel.Size = new Size(1160, 62);
             _headerPanel.Dock = DockStyle.Top;
             _headerPanel.BackColor = BgSurface;
             _headerPanel.Padding = new Padding(16, 10, 16, 10);
@@ -339,91 +349,129 @@ namespace FlipkartScraperDesktop
                 {
                     pe.Graphics.DrawLine(borderPen, 0, _headerPanel.Height - 1, _headerPanel.Width, _headerPanel.Height - 1);
                 }
+                using (SolidBrush logoBg = new SolidBrush(Color.FromArgb(14, 52, 54)))
+                using (Pen logoBorder = new Pen(Color.FromArgb(20, 184, 166), 1))
+                {
+                    Rectangle r = new Rectangle(16, 16, 30, 30);
+                    pe.Graphics.FillRectangle(logoBg, r);
+                    pe.Graphics.DrawRectangle(logoBorder, r);
+                }
+                using (SolidBrush bolt = new SolidBrush(AccentTeal))
+                {
+                    Point[] pts = new Point[] {
+                        new Point(33, 21), new Point(25, 32), new Point(31, 32),
+                        new Point(29, 41), new Point(37, 30), new Point(31, 30)
+                    };
+                    pe.Graphics.FillPolygon(bolt, pts);
+                }
             });
 
             _lblTitle = new Label();
-            _lblTitle.Text = "FLIPKART WORKER";
-            _lblTitle.Font = new Font("Segoe UI", 11.5F, FontStyle.Bold);
-            _lblTitle.ForeColor = AccentTeal;
+            _lblTitle.Text = "Flipkart Scraper Worker";
+            _lblTitle.Font = new Font("Segoe UI", 10.5F, FontStyle.Bold);
+            _lblTitle.ForeColor = TextPrimary;
             _lblTitle.AutoSize = true;
-            _lblTitle.Location = new Point(14, 18);
+            _lblTitle.Location = new Point(56, 13);
+
+            Label lblBrandSub = new Label();
+            lblBrandSub.Text = "Desktop Automation Node";
+            lblBrandSub.Font = new Font("Segoe UI", 8F, FontStyle.Regular);
+            lblBrandSub.ForeColor = TextMuted;
+            lblBrandSub.AutoSize = true;
+            lblBrandSub.Location = new Point(56, 33);
+
+            FlowLayoutPanel pnlHeaderStatuses = new FlowLayoutPanel();
+            pnlHeaderStatuses.Location = new Point(250, 18);
+            pnlHeaderStatuses.Size = new Size(560, 26);
+            pnlHeaderStatuses.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+            pnlHeaderStatuses.WrapContents = false;
+            pnlHeaderStatuses.AutoScroll = false;
+            pnlHeaderStatuses.FlowDirection = FlowDirection.LeftToRight;
 
             _lblEngineStatus = new Label();
             _lblEngineStatus.Text = "● Engine: Initializing";
             _lblEngineStatus.Font = new Font("Segoe UI", 8.75F, FontStyle.Bold);
             _lblEngineStatus.ForeColor = StatusWarn;
             _lblEngineStatus.AutoSize = true;
-            _lblEngineStatus.Location = new Point(180, 21);
+            _lblEngineStatus.Margin = new Padding(0, 4, 18, 0);
 
             _lblDbStatus = new Label();
             _lblDbStatus.Text = "● DB: Connecting...";
             _lblDbStatus.Font = new Font("Segoe UI", 8.75F, FontStyle.Bold);
             _lblDbStatus.ForeColor = StatusWarn;
             _lblDbStatus.AutoSize = true;
-            _lblDbStatus.Location = new Point(428, 21);
+            _lblDbStatus.Margin = new Padding(0, 4, 8, 0);
+
+            pnlHeaderStatuses.Controls.Add(_lblEngineStatus);
+            pnlHeaderStatuses.Controls.Add(_lblDbStatus);
 
             _lblUser = new Label();
             _lblUser.Text = "Not Signed In";
-            _lblUser.Font = new Font("Segoe UI", 9F, FontStyle.Regular);
+            _lblUser.Font = new Font("Segoe UI", 8.75F, FontStyle.Regular);
             _lblUser.ForeColor = TextSecondary;
             _lblUser.AutoSize = false;
-            _lblUser.Size = new Size(230, 20);
+            _lblUser.Size = new Size(210, 22);
             _lblUser.TextAlign = ContentAlignment.MiddleRight;
             _lblUser.AutoEllipsis = true;
-            _lblUser.Location = new Point(_headerPanel.Width - 340, 20);
+            _lblUser.Location = new Point(_headerPanel.Width - 322, 20);
             _lblUser.Anchor = AnchorStyles.Top | AnchorStyles.Right;
 
-            _btnSignOut = new Button();
-            _btnSignOut.Text = "Sign In";
-            _btnSignOut.Size = new Size(86, 28);
-            _btnSignOut.Location = new Point(_headerPanel.Width - 102, 16);
+            _btnSignOut = CreateButton("Sign In", BtnNeutral, 88);
+            _btnSignOut.Height = 30;
+            _btnSignOut.Location = new Point(_headerPanel.Width - 104, 16);
             _btnSignOut.Anchor = AnchorStyles.Top | AnchorStyles.Right;
-            _btnSignOut.FlatStyle = FlatStyle.Flat;
-            _btnSignOut.BackColor = BtnNeutral;
-            _btnSignOut.ForeColor = TextPrimary;
-            _btnSignOut.FlatAppearance.BorderColor = BorderSubtle;
-            _btnSignOut.FlatAppearance.BorderSize = 1;
-            _btnSignOut.Cursor = Cursors.Hand;
             _btnSignOut.Click += new EventHandler(BtnSignOut_Click);
 
             _headerPanel.Controls.Add(_lblTitle);
-            _headerPanel.Controls.Add(_lblEngineStatus);
-            _headerPanel.Controls.Add(_lblDbStatus);
+            _headerPanel.Controls.Add(lblBrandSub);
+            _headerPanel.Controls.Add(pnlHeaderStatuses);
             _headerPanel.Controls.Add(_lblUser);
             _headerPanel.Controls.Add(_btnSignOut);
 
-            // 2. Tab Control
-            _tabControl = new TabControl();
-            _tabControl.Dock = DockStyle.Fill;
-            _tabControl.Padding = new Point(14, 7);
-            _tabControl.Font = new Font("Segoe UI", 9.25F, FontStyle.Regular);
+            // 2. Dark Navigation Bar + Borderless Content Host (no Windows classic white tab chrome)
+            _navPanel = new Panel();
+            _navPanel.Dock = DockStyle.Top;
+            _navPanel.Height = 42;
+            _navPanel.BackColor = BgSurface;
+            _navPanel.Padding = new Padding(14, 0, 14, 0);
+            _navPanel.Paint += new PaintEventHandler(delegate(object s, PaintEventArgs pe)
+            {
+                using (Pen borderPen = new Pen(BorderSubtle, 1))
+                {
+                    pe.Graphics.DrawLine(borderPen, 0, _navPanel.Height - 1, _navPanel.Width, _navPanel.Height - 1);
+                }
+            });
 
-            _tabDashboard = new TabPage("  Live Dashboard  ");
-            _tabDashboard.BackColor = BgBase;
+            FlowLayoutPanel navFlow = new FlowLayoutPanel();
+            navFlow.Dock = DockStyle.Fill;
+            navFlow.FlowDirection = FlowDirection.LeftToRight;
+            navFlow.WrapContents = false;
+            navFlow.BackColor = Color.Transparent;
 
-            _tabQueue = new TabPage("  Server Queue & Jobs  ");
-            _tabQueue.BackColor = BgBase;
+            _contentHost = new Panel();
+            _contentHost.Dock = DockStyle.Fill;
+            _contentHost.BackColor = BgBase;
 
-            _tabWorkers = new TabPage("  Marketplace Workers  ");
-            _tabWorkers.BackColor = BgBase;
+            _tabDashboard = new Panel() { Dock = DockStyle.Fill, BackColor = BgBase, Visible = false };
+            _tabQueue = new Panel() { Dock = DockStyle.Fill, BackColor = BgBase, Visible = false };
+            _tabWorkers = new Panel() { Dock = DockStyle.Fill, BackColor = BgBase, Visible = false };
+            _tabScheduler = new Panel() { Dock = DockStyle.Fill, BackColor = BgBase, Visible = false };
+            _tabSeller = new Panel() { Dock = DockStyle.Fill, BackColor = BgBase, Visible = false };
+            _tabSettings = new Panel() { Dock = DockStyle.Fill, BackColor = BgBase, Visible = false };
 
-            _tabScheduler = new TabPage("  Auto Scheduler  ");
-            _tabScheduler.BackColor = BgBase;
+            _contentHost.Controls.AddRange(new Control[] {
+                _tabDashboard, _tabQueue, _tabWorkers, _tabScheduler, _tabSeller, _tabSettings
+            });
 
-            _tabSeller = new TabPage("  Seller Session  ");
-            _tabSeller.BackColor = BgBase;
+            Button navDash = CreateNavButton("Live Dashboard", _tabDashboard, navFlow);
+            CreateNavButton("Server Queue & Jobs", _tabQueue, navFlow);
+            CreateNavButton("Marketplace Workers", _tabWorkers, navFlow);
+            CreateNavButton("Auto Scheduler", _tabScheduler, navFlow);
+            CreateNavButton("Seller Session", _tabSeller, navFlow);
+            CreateNavButton("Database & Settings", _tabSettings, navFlow);
+            _navPanel.Controls.Add(navFlow);
 
-            _tabSettings = new TabPage("  Database & Settings  ");
-            _tabSettings.BackColor = BgBase;
-
-            _tabControl.TabPages.Add(_tabDashboard);
-            _tabControl.TabPages.Add(_tabQueue);
-            _tabControl.TabPages.Add(_tabWorkers);
-            _tabControl.TabPages.Add(_tabScheduler);
-            _tabControl.TabPages.Add(_tabSeller);
-            _tabControl.TabPages.Add(_tabSettings);
-
-            // Build Tab Contents
+            // Build Page Contents
             BuildDashboardTab();
             BuildQueueTab();
             BuildWorkersTab();
@@ -431,42 +479,98 @@ namespace FlipkartScraperDesktop
             BuildSellerTab();
             BuildSettingsTab();
 
-            this.Controls.Add(_tabControl);
+            SelectPage(_tabDashboard);
+            if (navDash != null) navDash.Invalidate();
+
+            this.Controls.Add(_contentHost);
+            this.Controls.Add(_navPanel);
             this.Controls.Add(_headerPanel);
             this.FormClosing += new FormClosingEventHandler(MainForm_FormClosing);
             this.Resize += new EventHandler(MainForm_Resize);
         }
 
+        private Button CreateNavButton(string label, Panel page, FlowLayoutPanel parent)
+        {
+            Button btn = new Button();
+            btn.Text = label;
+            btn.AutoSize = true;
+            btn.MinimumSize = new Size(105, 41);
+            btn.MaximumSize = new Size(210, 41);
+            btn.Margin = new Padding(0, 0, 4, 0);
+            btn.Padding = new Padding(10, 0, 10, 0);
+            btn.FlatStyle = FlatStyle.Flat;
+            btn.FlatAppearance.BorderSize = 0;
+            btn.FlatAppearance.MouseOverBackColor = BgCard;
+            btn.FlatAppearance.MouseDownBackColor = BtnNeutral;
+            btn.BackColor = Color.Transparent;
+            btn.ForeColor = TextSecondary;
+            btn.Font = new Font("Segoe UI", 9.25F, FontStyle.Regular);
+            btn.Cursor = Cursors.Hand;
+            btn.Paint += new PaintEventHandler(delegate(object s, PaintEventArgs pe)
+            {
+                Panel mapped;
+                if (_navMap.TryGetValue(btn, out mapped) && mapped == _activePage)
+                {
+                    using (SolidBrush bar = new SolidBrush(AccentTeal))
+                    {
+                        pe.Graphics.FillRectangle(bar, 6, btn.Height - 3, btn.Width - 12, 3);
+                    }
+                }
+            });
+            btn.Click += new EventHandler(delegate(object s, EventArgs e)
+            {
+                SelectPage(page);
+            });
+            _navMap[btn] = page;
+            parent.Controls.Add(btn);
+            return btn;
+        }
+
+        private void SelectPage(Panel targetPage)
+        {
+            _activePage = targetPage;
+            foreach (Panel p in new Panel[] { _tabDashboard, _tabQueue, _tabWorkers, _tabScheduler, _tabSeller, _tabSettings })
+            {
+                if (p != null) p.Visible = (p == targetPage);
+            }
+            foreach (KeyValuePair<Button, Panel> kv in _navMap)
+            {
+                bool active = (kv.Value == targetPage);
+                kv.Key.ForeColor = active ? TextPrimary : TextSecondary;
+                kv.Key.BackColor = active ? BgCard : Color.Transparent;
+                kv.Key.Font = new Font("Segoe UI", 9.25F, active ? FontStyle.Bold : FontStyle.Regular);
+                kv.Key.Invalidate();
+            }
+        }
+
         private void BuildDashboardTab()
         {
-            Panel pnlCards = new Panel();
+            TableLayoutPanel pnlCards = new TableLayoutPanel();
             pnlCards.Dock = DockStyle.Top;
-            pnlCards.Height = 88;
-            pnlCards.Padding = new Padding(12, 10, 12, 6);
+            pnlCards.Height = 92;
+            pnlCards.ColumnCount = 6;
+            pnlCards.RowCount = 1;
+            pnlCards.Padding = new Padding(14, 12, 14, 8);
+            pnlCards.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+            for (int ci = 0; ci < 6; ci++)
+            {
+                pnlCards.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 16.6667F));
+            }
 
-            int cardW = 148;
-            int cardH = 70;
-            int gap = 8;
+            Panel c1 = CreateCard("PostgreSQL DB", "Online", StatusOk, out _valDbHealth);
+            Panel c2 = CreateCard("Catalog Items", "...", AccentTeal, out _valCatalog);
+            Panel c3 = CreateCard("Active Offers", "...", TextPrimary, out _valOffers);
+            Panel c4 = CreateCard("Prices Today", "...", AccentTeal, out _valPricesToday);
+            Panel c5 = CreateCard("FBF Recalls", "...", TextPrimary, out _valRecalls);
+            Panel c6 = CreateCard("Staging & Downloads", "Clean (0)", StatusOk, out _valStaging);
 
-            Panel c1 = CreateCard("POSTGRESQL DB", "Online", StatusOk, out _valDbHealth);
-            c1.Location = new Point(12, 10); c1.Size = new Size(cardW, cardH);
-
-            Panel c2 = CreateCard("CATALOG ITEMS", "...", AccentTeal, out _valCatalog);
-            c2.Location = new Point(12 + (cardW + gap), 10); c2.Size = new Size(cardW, cardH);
-
-            Panel c3 = CreateCard("ACTIVE OFFERS", "...", TextPrimary, out _valOffers);
-            c3.Location = new Point(12 + (cardW + gap) * 2, 10); c3.Size = new Size(cardW, cardH);
-
-            Panel c4 = CreateCard("PRICES TODAY", "...", StatusWarn, out _valPricesToday);
-            c4.Location = new Point(12 + (cardW + gap) * 3, 10); c4.Size = new Size(cardW, cardH);
-
-            Panel c5 = CreateCard("FBF RECALLS", "...", TextPrimary, out _valRecalls);
-            c5.Location = new Point(12 + (cardW + gap) * 4, 10); c5.Size = new Size(cardW, cardH);
-
-            Panel c6 = CreateCard("STAGING QUEUE", "0 files", StatusOk, out _valStaging);
-            c6.Location = new Point(12 + (cardW + gap) * 5, 10); c6.Size = new Size(cardW, cardH);
-
-            pnlCards.Controls.AddRange(new Control[] { c1, c2, c3, c4, c5, c6 });
+            Panel[] cardList = new Panel[] { c1, c2, c3, c4, c5, c6 };
+            for (int idx = 0; idx < cardList.Length; idx++)
+            {
+                cardList[idx].Dock = DockStyle.Fill;
+                cardList[idx].Margin = new Padding(idx == 0 ? 0 : 4, 0, idx == 5 ? 0 : 4, 0);
+                pnlCards.Controls.Add(cardList[idx], idx, 0);
+            }
 
             // Flow-wrapped Action Strip (zero horizontal clipping at MinimumSize 950px)
             FlowLayoutPanel pnlActions = new FlowLayoutPanel();
@@ -475,33 +579,37 @@ namespace FlipkartScraperDesktop
             pnlActions.AutoSizeMode = AutoSizeMode.GrowAndShrink;
             pnlActions.WrapContents = true;
             pnlActions.FlowDirection = FlowDirection.LeftToRight;
-            pnlActions.Padding = new Padding(12, 4, 12, 6);
+            pnlActions.Padding = new Padding(14, 4, 14, 8);
 
-            _btnStartPrice = CreateButton("Price Scrape", BtnNeutral, 112);
-            _btnStartPrice.Margin = new Padding(0, 2, 8, 4);
-            _btnStartPrice.Click += new EventHandler(delegate(object s, EventArgs e) { TriggerApi("prices/start"); });
-
-            _btnStartOffer = CreateButton("Offer Scrape", BtnNeutral, 112);
-            _btnStartOffer.Margin = new Padding(0, 2, 8, 4);
-            _btnStartOffer.Click += new EventHandler(delegate(object s, EventArgs e) { TriggerApi("offers/start"); });
-
-            _btnStartRecall = CreateButton("FBF Recall", BtnNeutral, 104);
-            _btnStartRecall.Margin = new Padding(0, 2, 8, 4);
-            _btnStartRecall.Click += new EventHandler(delegate(object s, EventArgs e) { TriggerApi("recalls/start"); });
-
-            _btnRunPipeline = CreateButton("Full Pipeline", AccentTealBtn, 116);
+            _btnRunPipeline = CreateButton("Full Pipeline", AccentTealBtn, 118);
             _btnRunPipeline.Margin = new Padding(0, 2, 8, 4);
             _btnRunPipeline.Click += new EventHandler(delegate(object s, EventArgs e) { TriggerApi("pipeline/start"); });
 
-            _btnStopScraper = CreateButton("Stop All", BtnDanger, 92);
+            _btnStartPrice = CreateButton("Price Scrape", BtnNeutral, 108);
+            _btnStartPrice.Margin = new Padding(0, 2, 8, 4);
+            _btnStartPrice.Click += new EventHandler(delegate(object s, EventArgs e) { TriggerApi("prices/start"); });
+
+            _btnStartOffer = CreateButton("Offer Scrape", BtnNeutral, 108);
+            _btnStartOffer.Margin = new Padding(0, 2, 8, 4);
+            _btnStartOffer.Click += new EventHandler(delegate(object s, EventArgs e) { TriggerApi("offers/start"); });
+
+            _btnStartActiveListingsDash = CreateButton("Active Listings", BtnNeutral, 118);
+            _btnStartActiveListingsDash.Margin = new Padding(0, 2, 8, 4);
+            _btnStartActiveListingsDash.Click += new EventHandler(delegate(object s, EventArgs e) { TriggerApi("active-listings/start"); });
+
+            _btnStartRecall = CreateButton("FBF Recall", BtnNeutral, 100);
+            _btnStartRecall.Margin = new Padding(0, 2, 8, 4);
+            _btnStartRecall.Click += new EventHandler(delegate(object s, EventArgs e) { TriggerApi("recalls/start"); });
+
+            _btnStopScraper = CreateButton("Stop All", BtnDanger, 88);
             _btnStopScraper.Margin = new Padding(0, 2, 8, 4);
             _btnStopScraper.Click += new EventHandler(delegate(object s, EventArgs e) { StopActiveWorkers(); });
 
-            _btnSellerLogin = CreateButton("Seller Login", BtnNeutral, 110);
+            _btnSellerLogin = CreateButton("Seller Login", BtnNeutral, 104);
             _btnSellerLogin.Margin = new Padding(0, 2, 8, 4);
             _btnSellerLogin.Click += new EventHandler(delegate(object s, EventArgs e) { TriggerApi("login/open"); });
 
-            _btnRefreshStats = CreateButton("Refresh", BtnNeutral, 88);
+            _btnRefreshStats = CreateButton("Refresh", BtnNeutral, 84);
             _btnRefreshStats.Margin = new Padding(0, 2, 8, 4);
             _btnRefreshStats.Click += new EventHandler(delegate(object s, EventArgs e) { RefreshStatus(); });
 
@@ -510,7 +618,7 @@ namespace FlipkartScraperDesktop
             _btnOpenWeb.Click += new EventHandler(delegate(object s, EventArgs e) { Process.Start(_appUrl); });
 
             pnlActions.Controls.AddRange(new Control[] {
-                _btnStartPrice, _btnStartOffer, _btnStartRecall, _btnRunPipeline, _btnStopScraper, _btnSellerLogin, _btnRefreshStats, _btnOpenWeb
+                _btnRunPipeline, _btnStartPrice, _btnStartOffer, _btnStartActiveListingsDash, _btnStartRecall, _btnStopScraper, _btnSellerLogin, _btnRefreshStats, _btnOpenWeb
             });
 
             // Inline OTP Alert Banner (shown whenever a queue job or login waits for an OTP)
@@ -698,10 +806,52 @@ namespace FlipkartScraperDesktop
             _lvQueue.MultiSelect = false;
             _lvQueue.HideSelection = false;
             _lvQueue.GridLines = false;
+            _lvQueue.OwnerDraw = true;
             _lvQueue.BackColor = BgInput;
             _lvQueue.ForeColor = TextPrimary;
             _lvQueue.BorderStyle = BorderStyle.FixedSingle;
             _lvQueue.Font = new Font("Segoe UI", 9F, FontStyle.Regular);
+            _lvQueue.DrawColumnHeader += new DrawListViewColumnHeaderEventHandler(delegate(object s, DrawListViewColumnHeaderEventArgs pe)
+            {
+                using (SolidBrush hdrBg = new SolidBrush(BgSurface))
+                using (Pen linePen = new Pen(BorderSubtle, 1))
+                {
+                    pe.Graphics.FillRectangle(hdrBg, pe.Bounds);
+                    pe.Graphics.DrawLine(linePen, pe.Bounds.Left, pe.Bounds.Bottom - 1, pe.Bounds.Right, pe.Bounds.Bottom - 1);
+                }
+                TextRenderer.DrawText(
+                    pe.Graphics,
+                    pe.Header.Text,
+                    new Font("Segoe UI", 8.25F, FontStyle.Bold),
+                    new Rectangle(pe.Bounds.X + 8, pe.Bounds.Y, Math.Max(1, pe.Bounds.Width - 12), pe.Bounds.Height),
+                    TextMuted,
+                    TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis
+                );
+            });
+            _lvQueue.DrawItem += new DrawListViewItemEventHandler(delegate(object s, DrawListViewItemEventArgs pe)
+            {
+                // DrawSubItem handles full row painting cleanly
+            });
+            _lvQueue.DrawSubItem += new DrawListViewSubItemEventHandler(delegate(object s, DrawListViewSubItemEventArgs pe)
+            {
+                bool selected = pe.Item != null && pe.Item.Selected;
+                Color rowBg = selected ? Color.FromArgb(20, 42, 58) : ((pe.ItemIndex % 2 == 0) ? BgInput : BgSurface);
+                using (SolidBrush bgBrush = new SolidBrush(rowBg))
+                using (Pen sepPen = new Pen(Color.FromArgb(22, 31, 44), 1))
+                {
+                    pe.Graphics.FillRectangle(bgBrush, pe.Bounds);
+                    pe.Graphics.DrawLine(sepPen, pe.Bounds.Left, pe.Bounds.Bottom - 1, pe.Bounds.Right, pe.Bounds.Bottom - 1);
+                }
+                Color fg = (pe.ColumnIndex == 2 && pe.Item != null) ? pe.Item.ForeColor : (pe.ColumnIndex == 0 ? TextMuted : TextPrimary);
+                TextRenderer.DrawText(
+                    pe.Graphics,
+                    pe.SubItem != null ? pe.SubItem.Text : "",
+                    pe.Item != null && pe.ColumnIndex == 1 ? new Font("Segoe UI", 9F, FontStyle.Bold) : _lvQueue.Font,
+                    new Rectangle(pe.Bounds.X + 8, pe.Bounds.Y, Math.Max(1, pe.Bounds.Width - 12), pe.Bounds.Height),
+                    fg,
+                    TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis
+                );
+            });
 
             _lvQueue.Columns.Add("ID", 68);
             _lvQueue.Columns.Add("Scraper", 140);
@@ -1077,7 +1227,7 @@ namespace FlipkartScraperDesktop
             _numBatchSize.ForeColor = TextPrimary;
 
             Label lblStg = new Label();
-            lblStg.Text = "Local Staging Directory (Auto-Cleaned after DB push):";
+            lblStg.Text = "Local Staging & Downloads (Downloads auto-deleted after DB ingest):";
             lblStg.ForeColor = TextSecondary;
             lblStg.Location = new Point(30, 250);
             lblStg.AutoSize = true;
@@ -1092,23 +1242,40 @@ namespace FlipkartScraperDesktop
                 Process.Start("explorer.exe", _txtStagingPath.Text);
             });
 
+            Label lblDl = new Label();
+            lblDl.Text = "Worker Downloads Directory (Transient files wiped after each scrape):";
+            lblDl.ForeColor = TextSecondary;
+            lblDl.Location = new Point(30, 308);
+            lblDl.AutoSize = true;
+
+            _txtDownloadsPath = CreateInputBox(Path.Combine(ResolveAppDataDir(), "downloads"), 500, new Point(30, 330));
+            _txtDownloadsPath.ReadOnly = true;
+
+            _btnOpenDownloadsDir = CreateButton("Open Downloads Folder", BtnNeutral, 175);
+            _btnOpenDownloadsDir.Location = new Point(544, 326);
+            _btnOpenDownloadsDir.Click += new EventHandler(delegate(object s, EventArgs e) {
+                if (!Directory.Exists(_txtDownloadsPath.Text)) Directory.CreateDirectory(_txtDownloadsPath.Text);
+                Process.Start("explorer.exe", _txtDownloadsPath.Text);
+            });
+
             _btnSaveSettings = CreateButton("Save Settings", AccentTealBtn, 160);
-            _btnSaveSettings.Location = new Point(30, 320);
+            _btnSaveSettings.Location = new Point(30, 378);
             _btnSaveSettings.Click += new EventHandler(BtnSaveSettings_Click);
 
             _btnCheckUpdates = CreateButton("Check for Updates", BtnNeutral, 180);
-            _btnCheckUpdates.Location = new Point(204, 320);
+            _btnCheckUpdates.Location = new Point(204, 378);
             _btnCheckUpdates.Click += new EventHandler(BtnCheckUpdates_Click);
 
             _lblUpdateStatus = new Label();
             _lblUpdateStatus.Text = "Server: " + _serverUrl + " | Checking worker version...";
             _lblUpdateStatus.ForeColor = TextSecondary;
-            _lblUpdateStatus.Location = new Point(30, 366);
+            _lblUpdateStatus.Location = new Point(30, 424);
             _lblUpdateStatus.AutoSize = true;
 
             pnl.Controls.AddRange(new Control[] {
                 title, lblSrv, _txtServerUrl, lblDb, _txtDbUrl, _btnTestDb, lblW, _numWorkers, lblB, _numBatchSize,
-                lblStg, _txtStagingPath, _btnOpenStagingDir, _btnSaveSettings, _btnCheckUpdates, _lblUpdateStatus
+                lblStg, _txtStagingPath, _btnOpenStagingDir, lblDl, _txtDownloadsPath, _btnOpenDownloadsDir,
+                _btnSaveSettings, _btnCheckUpdates, _lblUpdateStatus
             });
             _tabSettings.Controls.Add(pnl);
         }
@@ -1117,21 +1284,25 @@ namespace FlipkartScraperDesktop
         {
             Panel p = new Panel();
             p.BackColor = BgCard;
-            p.Padding = new Padding(10, 8, 10, 8);
+            p.Padding = new Padding(14, 10, 12, 10);
+            Color stripeColor = valColor == TextPrimary ? BorderStrong : valColor;
             p.Paint += new PaintEventHandler(delegate(object s, PaintEventArgs pe)
             {
                 using (Pen borderPen = new Pen(BorderSubtle, 1))
+                using (SolidBrush stripe = new SolidBrush(stripeColor))
                 {
                     pe.Graphics.DrawRectangle(borderPen, 0, 0, p.Width - 1, p.Height - 1);
+                    pe.Graphics.FillRectangle(stripe, 0, 0, 3, p.Height);
                 }
             });
 
             Label lblT = new Label();
             lblT.Text = title;
-            lblT.Font = new Font("Segoe UI", 7.25F, FontStyle.Bold);
-            lblT.ForeColor = TextSecondary;
+            lblT.Font = new Font("Segoe UI", 8F, FontStyle.Regular);
+            lblT.ForeColor = TextMuted;
             lblT.Dock = DockStyle.Top;
-            lblT.Height = 16;
+            lblT.Height = 18;
+            lblT.AutoEllipsis = true;
 
             Label lblV = new Label();
             lblV.Text = initialVal;
@@ -1139,6 +1310,7 @@ namespace FlipkartScraperDesktop
             lblV.ForeColor = valColor;
             lblV.Dock = DockStyle.Bottom;
             lblV.Height = 34;
+            lblV.AutoEllipsis = true;
 
             p.Controls.Add(lblV);
             p.Controls.Add(lblT);
@@ -1152,6 +1324,7 @@ namespace FlipkartScraperDesktop
             p.Location = new Point(x, y);
             p.Size = new Size(w, h);
             p.BackColor = BgCard;
+            p.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
             p.Paint += new PaintEventHandler(delegate(object s, PaintEventArgs pe)
             {
                 using (Pen borderPen = new Pen(BorderSubtle, 1))
@@ -1174,7 +1347,7 @@ namespace FlipkartScraperDesktop
         {
             TextBox tb = new TextBox();
             tb.Text = initialText;
-            tb.Size = new Size(width, 25);
+            tb.Size = new Size(width, 26);
             tb.Location = loc;
             tb.BackColor = BgInput;
             tb.ForeColor = TextPrimary;
@@ -1192,8 +1365,10 @@ namespace FlipkartScraperDesktop
             b.BackColor = bg;
             b.ForeColor = TextPrimary;
             b.Font = new Font("Segoe UI", 8.75F, FontStyle.Bold);
-            b.FlatAppearance.BorderColor = BorderSubtle;
+            b.FlatAppearance.BorderColor = (bg == AccentTealBtn) ? AccentTeal : ((bg == BtnDanger) ? Color.FromArgb(220, 38, 38) : BorderStrong);
             b.FlatAppearance.BorderSize = 1;
+            b.FlatAppearance.MouseOverBackColor = (bg == AccentTealBtn) ? Color.FromArgb(13, 148, 136) : ((bg == BtnDanger) ? Color.FromArgb(185, 28, 28) : BtnHover);
+            b.FlatAppearance.MouseDownBackColor = bg;
             b.Cursor = Cursors.Hand;
             return b;
         }
@@ -1321,21 +1496,43 @@ namespace FlipkartScraperDesktop
             }
         }
 
+        private static string FormatEngineLogLine(string raw)
+        {
+            if (string.IsNullOrEmpty(raw)) return raw;
+            string trimmed = raw.Trim();
+            if (trimmed.StartsWith("{") && trimmed.EndsWith("}"))
+            {
+                Dictionary<string, object> obj = SafeParseJson(trimmed);
+                if (obj != null && obj.ContainsKey("msg"))
+                {
+                    int lvl = SafeInt(obj, "level", 30);
+                    string tag = lvl >= 50 ? "[ERROR]" : (lvl >= 40 ? "[WARN]" : "[INFO]");
+                    string msg = SafeStr(obj, "msg", "");
+                    string target = SafeStr(obj, "target", "");
+                    string errTxt = SafeStr(obj, "err", "");
+                    if (!string.IsNullOrEmpty(target)) msg = msg + " (" + target + ")";
+                    if (!string.IsNullOrEmpty(errTxt)) msg = msg + " — " + errTxt;
+                    return tag + " " + msg;
+                }
+            }
+            return raw;
+        }
+
         private void OnEngineOutput(object sender, DataReceivedEventArgs e)
         {
             if (string.IsNullOrEmpty(e.Data)) return;
 
-            string line = e.Data;
-            Color color = Color.FromArgb(203, 213, 225);
+            string line = FormatEngineLogLine(e.Data);
+            Color color = TextSecondary;
 
             if (line.Contains("[ERROR]") || line.Contains("Error:") || line.Contains("failed"))
-                color = Color.FromArgb(248, 113, 113); // Red
+                color = StatusErr;
             else if (line.Contains("[STAGING]") || line.Contains("✓") || line.Contains("flushed to DB") || line.Contains("success"))
-                color = Color.FromArgb(52, 211, 153); // Emerald
+                color = StatusOk;
             else if (line.Contains("[PROGRESS]") || line.Contains("Batch") || line.Contains("Scraping"))
-                color = Color.FromArgb(56, 189, 248); // Sky
+                color = AccentTeal;
             else if (line.Contains("[WARN]") || line.Contains("warning"))
-                color = Color.FromArgb(251, 191, 36); // Amber
+                color = StatusWarn;
 
             AppendLog("", line, color);
         }
@@ -1870,7 +2067,7 @@ namespace FlipkartScraperDesktop
                     if (!_pnlOtpBanner.Visible)
                     {
                         _pnlOtpBanner.Visible = true;
-                        if (_tabControl != null && _tabControl.SelectedTab == _tabDashboard && _txtOtpCode != null && !_txtOtpCode.Focused)
+                        if (_activePage == _tabDashboard && _txtOtpCode != null && !_txtOtpCode.Focused)
                         {
                             _txtOtpCode.Focus();
                         }
@@ -2733,9 +2930,24 @@ namespace FlipkartScraperDesktop
         // System Tray & Window Lifecycle
         // =========================================================================
 
+        private class DarkTrayColorTable : ProfessionalColorTable
+        {
+            public override Color MenuItemSelected { get { return BtnHover; } }
+            public override Color MenuItemBorder { get { return BorderStrong; } }
+            public override Color MenuBorder { get { return BorderSubtle; } }
+            public override Color ToolStripDropDownBackground { get { return BgCard; } }
+            public override Color ImageMarginGradientBegin { get { return BgSurface; } }
+            public override Color ImageMarginGradientMiddle { get { return BgSurface; } }
+            public override Color ImageMarginGradientEnd { get { return BgSurface; } }
+            public override Color SeparatorDark { get { return BorderSubtle; } }
+        }
+
         private void SetupSystemTray()
         {
             _trayMenu = new ContextMenuStrip();
+            _trayMenu.Renderer = new ToolStripProfessionalRenderer(new DarkTrayColorTable());
+            _trayMenu.BackColor = BgCard;
+            _trayMenu.ForeColor = TextPrimary;
             _trayMenu.Items.Add("Open Worker Dashboard", null, new EventHandler(delegate(object s, EventArgs e) { ShowWindow(); }));
             _trayMenu.Items.Add(new ToolStripSeparator());
             _trayMenu.Items.Add("Start Price Scrape", null, new EventHandler(delegate(object s, EventArgs e) { TriggerApi("prices/start"); }));

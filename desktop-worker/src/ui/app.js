@@ -191,6 +191,8 @@ document.querySelectorAll('.nav-link').forEach((btn) => {
     document.querySelectorAll('.tab-pane').forEach((p) => p.classList.remove('active'));
     btn.classList.add('active');
     document.getElementById(targetTab)?.classList.add('active');
+    const bodyEl = document.querySelector('.content-body');
+    if (bodyEl) bodyEl.scrollTop = 0;
     appState.currentTab = targetTab;
   });
 });
@@ -714,8 +716,8 @@ async function refreshStatus() {
 
     // Scheduler Countdown
     if (data.scheduler) {
-      schedNextOffer.innerText = data.scheduler.nextOfferIn || '--';
-      schedNextPrice.innerText = data.scheduler.nextPriceIn || '--';
+      schedNextOffer.innerText = data.scheduler.nextOfferIn || data.scheduler.tasks?.offers?.nextIn || '--';
+      schedNextPrice.innerText = data.scheduler.nextPriceIn || data.scheduler.tasks?.prices?.nextIn || '--';
       if (document.activeElement !== schedOfferTime) schedOfferTime.value = data.scheduler.offerTime || '09:00';
       if (document.activeElement !== schedPriceTime) schedPriceTime.value = data.scheduler.priceTime || '11:00';
       if (document.activeElement !== schedMasterEnable) schedMasterEnable.checked = Boolean(data.scheduler.enabled);

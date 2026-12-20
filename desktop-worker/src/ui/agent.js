@@ -401,6 +401,29 @@
 
   /* ---------- one-time code prompt ---------- */
 
+  function otpTargetInfo(entry) {
+    if (!entry) return null;
+    const rawKey = String(entry.marketplace || entry.target || entry.kind || 'flipkart');
+    const norm = rawKey.toLowerCase();
+    const mp = MARKETPLACES.find((m) => m.id === norm);
+    const labelMap = {
+      recall: entry.jobId ? `Flipkart FBF Recall #${entry.jobId}` : 'Flipkart FBF Recall',
+      active_listings: entry.jobId ? `Flipkart Active Listings #${entry.jobId}` : 'Flipkart Active Listings',
+      activelistings: entry.jobId ? `Flipkart Active Listings #${entry.jobId}` : 'Flipkart Active Listings',
+    };
+    const displayName = entry.label || (mp ? mp.name : null) || labelMap[norm] || rawKey || 'Flipkart Seller Hub';
+    let endpoint = `/api/sessions/${rawKey}/otp`;
+    let useJobPayload = false;
+    if (norm === 'recall' && entry.jobId != null) {
+      endpoint = '/api/recalls/otp';
+      useJobPayload = true;
+    } else if ((norm === 'active_listings' || norm === 'activelistings') && entry.jobId != null) {
+      endpoint = '/api/active-listings/otp';
+      useJobPayload = true;
+    }
+    return { key: rawKey, displayName, endpoint, useJobPayload, jobId: entry.jobId || null };
+  }
+
   function renderOtpDialog() {
     const dialog = $('otp-dialog');
     if (!dialog) return;
@@ -409,8 +432,8 @@
     const wasHidden = dialog.classList.contains('hidden');
     dialog.classList.toggle('hidden', !show);
     if (!show) return;
-    const mp = MARKETPLACES.find((m) => m.id === first.marketplace);
-    $('otp-subtitle').textContent = `${mp ? mp.name : first.marketplace} is waiting for the code that was just sent to you (SMS, e-mail or authenticator).`;
+    const info = otpTargetInfo(first);
+    $('otp-subtitle').textContent = `${info.displayName} is waiting for the code that was just sent to you (SMS, e-mail or authenticator).`;
     if (wasHidden) {
       $('otp-input').value = '';
       $('otp-error').classList.add('hidden');
@@ -424,7 +447,8 @@
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
       const first = ui.otpPending[0];
-      if (!first) return;
+      const info = otpTargetInfo(first);
+      if (!first || !info) return;
       const input = $('otp-input');
       const error = $('otp-error');
       const code = input.value.replace(/\s+/g, '');
@@ -436,17 +460,20 @@
       const submit = $('btn-otp-submit');
       submit.disabled = true;
       try {
-        const { res, data } = await getJson(`/api/sessions/${first.marketplace}/otp`, {
+        const body = info.useJobPayload ? { jobId: info.jobId, code } : { code };
+        const { res, data } = await getJson(info.endpoint, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ code }),
+          body: JSON.stringify(body),
         });
         if (res.ok) {
           input.value = '';
           error.classList.add('hidden');
-          ui.otpPending = ui.otpPending.filter((p) => p.marketplace !== first.marketplace);
+          ui.otpPending = ui.otpPending.filter((p) => p !== first && (p.marketplace || p.target || p.kind) !== info.key);
           renderOtpDialog();
-          setMessage(first.marketplace, 'Code sent — finishing the sign-in…', 'info');
+          if (MARKETPLACES.some((m) => m.id === info.key)) {
+            setMessage(info.key, 'Code sent — finishing the sign-in…', 'info');
+          }
         } else {
           error.textContent = data.error || 'The code was not accepted.';
           error.classList.remove('hidden');
@@ -536,10 +563,73 @@
     refreshAgent();
   }
 
+  function initFlipkartCredentialsForm() {
+    const form = $('fk-creds-form');
+    const btn = $('btn-save-fk-creds');
+    if (!form && !btn) return;
+    const submitCreds = async () => {
+      const emailInput = $('input-fk-cred-email');
+      const passInput = $('input-fk-cred-password');
+      const fb = $('fk-cred-feedback');
+      const email = emailInput ? emailInput.value.trim() : '';
+      const password = passInput ? passInput.value : '';
+      if (!email || !password) {
+        if (fb) {
+          fb.textContent = 'Enter both Flipkart Seller email/phone and password.';
+          fb.className = 'test-feedback error';
+        }
+        return;
+      }
+      if (btn) btn.disabled = true;
+      if (fb) {
+        fb.textContent = 'Encrypting and saving credentials...';
+        fb.className = 'test-feedback';
+      }
+      try {
+        const { res, data } = await getJson('/api/sessions/flipkart/credentials', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email, password }),
+        });
+        if (!res.ok) {
+          if (fb) {
+            fb.textContent = data.error || 'Failed to save credentials.';
+            fb.className = 'test-feedback error';
+          }
+          if (res.status === 401 && window.checkAuth) window.checkAuth();
+          return;
+        }
+        if (passInput) passInput.value = '';
+        if (fb) {
+          fb.textContent = 'Saved and DPAPI-encrypted for long-term Flipkart sign-in.';
+          fb.className = 'test-feedback success';
+        }
+        refreshSessions();
+      } catch (err) {
+        if (fb) {
+          fb.textContent = `Save failed: ${err.message}`;
+          fb.className = 'test-feedback error';
+        }
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    };
+    if (btn) btn.addEventListener('click', submitCreds);
+    if (form) {
+      form.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          submitCreds();
+        }
+      });
+    }
+  }
+
   function init() {
     initPasswordToggle();
     initSessionActions();
     initOtp();
+    initFlipkartCredentialsForm();
     $('btn-restart-dismiss')?.addEventListener('click', () => { ui.restartDismissed = true; renderRestartBanner(); });
     $('btn-sync-now')?.addEventListener('click', async () => {
       const btn = $('btn-sync-now');
