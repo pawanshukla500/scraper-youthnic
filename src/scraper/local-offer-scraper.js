@@ -307,7 +307,10 @@ async function main() {
     puppeteer = require('puppeteer');
   }
 
-  const profileDir = path.resolve(__dirname, '..', '..', 'data', 'chrome-seller-profile');
+  const dataRoot = process.env.WORKER_DATA_DIR
+    ? path.resolve(process.env.WORKER_DATA_DIR)
+    : path.resolve(__dirname, '..', '..', 'data');
+  const profileDir = path.join(dataRoot, 'chrome-seller-profile');
   fs.mkdirSync(profileDir, { recursive: true });
 
   console.log(yellow('[*] Launching Chrome in visible desktop mode...'));
@@ -387,7 +390,9 @@ async function main() {
          updated_at = now()`,
       ['desktop-manual-session', cookiesJson]
     );
-    console.log(green('[+] Synced session cookies to Hostinger VPS database.'));
+    const { writeLocalFlipkartSessionFiles } = require('./session-files');
+    writeLocalFlipkartSessionFiles({ email: 'desktop-manual-session', cookies });
+    console.log(green('[+] Synced session cookies to Hostinger VPS database and local session store.'));
   } catch (err) {
     console.log(yellow(`[!] Note: Could not sync cookies to DB: ${err.message}`));
   }
@@ -407,7 +412,10 @@ async function main() {
   const PROMO_URL = 'https://seller.flipkart.com/index.html#dashboard/promo/fk/listV2?offerState=OPTED_IN&filters=%7B%22status%22%3A%5B%22ONGOING%22%5D%7D&source=nav-menu';
   const config = require('../config');
   config.offersListUrl = PROMO_URL;
-  const downloadDir = path.join(__dirname, '..', '..', 'tmp', 'downloads');
+  const downloadDir = process.env.DOWNLOAD_DIR ||
+    (process.env.WORKER_DATA_DIR
+      ? path.join(path.resolve(process.env.WORKER_DATA_DIR), 'downloads')
+      : path.join(__dirname, '..', '..', 'data', 'downloads'));
   fs.mkdirSync(downloadDir, { recursive: true });
   config.downloadDir = downloadDir;
 

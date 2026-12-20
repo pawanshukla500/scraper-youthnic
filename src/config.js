@@ -110,7 +110,11 @@ const config = {
     .split(',')
     .map((s) => s.trim().toUpperCase())
     .filter(Boolean),
-  downloadDir: process.env.DOWNLOAD_DIR || path.join(os.tmpdir(), 'flipkart-downloads'),
+  downloadDir:
+    process.env.DOWNLOAD_DIR ||
+    (process.env.WORKER_DATA_DIR
+      ? path.join(path.resolve(process.env.WORKER_DATA_DIR), 'downloads')
+      : path.join(os.tmpdir(), 'flipkart-downloads')),
   maxOffers: Number(process.env.FLIPKART_MAX_OFFERS || 0) || 0,
   scraperHeadless: (() => {
     if (process.env.K_SERVICE || process.env.CLOUD_RUN_JOB) return true;

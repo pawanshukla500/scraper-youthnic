@@ -20,6 +20,7 @@ const {
 const { loginToDashboard, waitForDashboard, requestOtpIfNeeded, humanPause } = require('./login');
 const { dismissFlipkartOverlays } = require('./offers-list');
 const { enableDownloads, cleanupDownloadDir } = require('./offer-details');
+const { writeLocalFlipkartSessionFiles, readLocalFlipkartSessionFiles } = require('./session-files');
 const {
   parseBulkRecallCsv,
   parseRecallDetailWorkbook,
@@ -123,11 +124,13 @@ async function persistSession(page, email) {
        updated_at = now()`,
     [email, JSON.stringify(cookies), JSON.stringify(localStorageData)]
   );
+  writeLocalFlipkartSessionFiles({ email, cookies, localStorageData });
 }
 
 async function loadSession(email) {
   const { rows } = await db.query('SELECT * FROM seller_sessions WHERE seller_email = $1', [email]);
-  return rows[0] || null;
+  if (rows[0]) return rows[0];
+  return readLocalFlipkartSessionFiles(email);
 }
 
 async function forceFreshSettingsLogin(page, jobId, sellerCreds, log) {

@@ -158,6 +158,7 @@ function migrateLegacyEngineData(targetDataDir, baseDir = path.resolve(__dirname
     'staging',
     'chrome-seller-profile',
     'chrome-recall-profile',
+    'chrome-active-listings-profile',
   ];
   for (const name of entries) {
     const src = path.join(legacyEngineData, name);
@@ -166,6 +167,37 @@ function migrateLegacyEngineData(targetDataDir, baseDir = path.resolve(__dirname
     migrated += 1;
   }
   return { migrated, from: legacyEngineData, to: resolvedTarget };
+}
+
+/**
+ * Create all working subdirectories inside the application's resolved data directory
+ * so downloads, sessions, staging, and persistent Chrome profiles live together inside
+ * the installed folder cleanly.
+ */
+function ensureWorkingDirectories(targetDataDir) {
+  const base = path.resolve(targetDataDir || resolveDataDir());
+  const dirs = [
+    base,
+    path.join(base, 'downloads'),
+    path.join(base, 'sessions'),
+    path.join(base, 'staging'),
+    path.join(base, 'staging', 'offers'),
+    path.join(base, 'staging', 'prices'),
+    path.join(base, 'chrome-seller-profile'),
+    path.join(base, 'chrome-recall-profile'),
+    path.join(base, 'chrome-active-listings-profile'),
+  ];
+  for (const dir of dirs) {
+    try {
+      fs.mkdirSync(dir, { recursive: true });
+    } catch (_) {}
+  }
+  return base;
+}
+
+function resolveDownloadsDir(targetDataDir) {
+  const base = ensureWorkingDirectories(targetDataDir);
+  return path.join(base, 'downloads');
 }
 
 module.exports = {
@@ -177,4 +209,6 @@ module.exports = {
   isIsolatedDataDirOverride,
   resolvePersistentBackupDir,
   migrateLegacyEngineData,
+  ensureWorkingDirectories,
+  resolveDownloadsDir,
 };

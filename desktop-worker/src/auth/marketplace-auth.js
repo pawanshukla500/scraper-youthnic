@@ -853,6 +853,33 @@ async function validateSession(marketplace, { browser, page, notify = () => {}, 
   }
 }
 
+async function syncLocalSessionToDb(marketplace = 'flipkart', { accountKey = 'default', method = 'cookies', updatedByDevice } = {}) {
+  let fileSession = readSessionFile(marketplace);
+  if (!fileSession && marketplace === 'flipkart') {
+    const legacy = browserService.loadSavedSessionFile();
+    if (legacy && Array.isArray(legacy.cookies) && legacy.cookies.length > 0) {
+      fileSession = { cookies: legacy.cookies, localStorage: legacy.localStorage || {}, userAgent: legacy.userAgent || null };
+    }
+  }
+  if (!fileSession || !Array.isArray(fileSession.cookies) || fileSession.cookies.length === 0) {
+    return { synced: false, cookieCount: 0 };
+  }
+  await upsertDbSession({
+    marketplace,
+    accountKey,
+    cookies: fileSession.cookies,
+    localStorage: fileSession.localStorage || {},
+    userAgent: fileSession.userAgent || null,
+    state: 'valid',
+    loginMethod: method,
+    failCount: 0,
+    nextAttemptAt: null,
+    lastError: null,
+    updatedByDevice,
+  });
+  return { synced: true, cookieCount: fileSession.cookies.length };
+}
+
 module.exports = {
   ensureSession,
   validateSession,
@@ -865,6 +892,7 @@ module.exports = {
   getConfiguredCredentials,
   getAdapter,
   FormLoginAdapter,
+  syncLocalSessionToDb,
   _internals: { isNetworkNavigationError, configuredLogin },
   otpGate,
   COOLDOWN_MS,

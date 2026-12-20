@@ -449,8 +449,8 @@ function cleanupDownloadDir() {
         const st = fs.statSync(full);
         if (!st.isFile()) continue;
         if (
-          /\.(csv|zip|crdownload|tmp|xlsx|xls|part|download)$/i.test(name) ||
-          /listing|mapped|promo|opted|recall/i.test(name)
+          /\.(csv|zip|crdownload|tmp|xlsx|xls|part|download|json|tsv|ods|pdf|txt)$/i.test(name) ||
+          /listing|mapped|promo|opted|recall|offer|report|export/i.test(name)
         ) {
           fs.unlinkSync(full);
         }
