@@ -1,4 +1,4 @@
-# Build script to generate the self-contained Flipkart Scraper Desktop Worker Tool & Distribution ZIP
+﻿# Build script to generate the self-contained Flipkart Scraper Desktop Worker Tool & Distribution ZIP
 #   .\build-desktop-worker.ps1 -Version 1.2.0
 param(
     [string]$Version = "1.0.0",
@@ -29,12 +29,20 @@ if (Test-Path $TargetDir) {
 $RuntimeDir = Join-Path $TargetDir "engine\runtime"
 $SrcDir = Join-Path $TargetDir "engine\src"
 $DataDir = Join-Path $TargetDir "data\chrome-seller-profile"
+$RecallProfileDir = Join-Path $TargetDir "data\chrome-recall-profile"
+$ActiveProfileDir = Join-Path $TargetDir "data\chrome-active-listings-profile"
+$DownloadsDir = Join-Path $TargetDir "data\downloads"
+$SessionsDir = Join-Path $TargetDir "data\sessions"
 $StagingOffersDir = Join-Path $TargetDir "data\staging\offers"
 $StagingPricesDir = Join-Path $TargetDir "data\staging\prices"
 
 New-Item -ItemType Directory -Path $RuntimeDir -Force | Out-Null
 New-Item -ItemType Directory -Path $SrcDir -Force | Out-Null
 New-Item -ItemType Directory -Path $DataDir -Force | Out-Null
+New-Item -ItemType Directory -Path $RecallProfileDir -Force | Out-Null
+New-Item -ItemType Directory -Path $ActiveProfileDir -Force | Out-Null
+New-Item -ItemType Directory -Path $DownloadsDir -Force | Out-Null
+New-Item -ItemType Directory -Path $SessionsDir -Force | Out-Null
 New-Item -ItemType Directory -Path $StagingOffersDir -Force | Out-Null
 New-Item -ItemType Directory -Path $StagingPricesDir -Force | Out-Null
 

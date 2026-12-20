@@ -20,7 +20,7 @@ if (require.main === module) {
   supervisor.exitWithSupervisor();
 }
 
-const { resolveConfigPath, resolveDataDir, migrateLegacyEngineData } = require('./utils/data-dir');
+const { resolveConfigPath, resolveDataDir, resolveDownloadsDir, ensureWorkingDirectories, migrateLegacyEngineData } = require('./utils/data-dir');
 
 // 1. Resolve worker-config.json robustly before loading any modules
 function findConfig() {
@@ -46,7 +46,10 @@ function findConfig() {
 
 const DATA_DIR = resolveDataDir();
 migrateLegacyEngineData(DATA_DIR);
+ensureWorkingDirectories(DATA_DIR);
 if (!process.env.WORKER_DATA_DIR) process.env.WORKER_DATA_DIR = DATA_DIR;
+const DOWNLOAD_DIR = resolveDownloadsDir(DATA_DIR);
+process.env.DOWNLOAD_DIR = DOWNLOAD_DIR;
 const resolvedConfig = findConfig();
 const initialConfig = resolvedConfig.data;
 let configPath = resolvedConfig.path;
@@ -1297,6 +1300,18 @@ app.get('/api/logs', (req, res) => {
 // DESKTOP_NO_AUTOSTART=1 keeps verification probes side-effect free: no staging
 // flush, no scheduler, no queue polling - the API stays fully testable.
 if (process.env.DESKTOP_NO_AUTOSTART !== '1') {
+  try {
+    const { cleanupDownloadDir } = require(path.join(
+      fs.existsSync(path.join(__dirname, '..', '..', 'src', 'scraper', 'offer-details.js'))
+        ? path.join(__dirname, '..', '..', 'src')
+        : (fs.existsSync(path.join(__dirname, '..', 'src', 'scraper', 'offer-details.js'))
+            ? path.join(__dirname, '..', 'src')
+            : path.join(process.cwd(), 'src')),
+      'scraper',
+      'offer-details'
+    ));
+    cleanupDownloadDir();
+  } catch (_) {}
   stagingManager.flushPendingStagedData((m) => addLog('Staging', 'info', m)).catch(() => {});
   agentClient.restore().then((restored) => {
     if (restored.restored) {

@@ -571,7 +571,11 @@ async function run() {
     const { resolveBrowserPath } = require('../../desktop-worker/src/scraper/browser-service');
     const browserExe = resolveBrowserPath();
     if (browserExe) {
-      const uiBrowser = await puppeteer.launch({ executablePath: browserExe, headless: 'new', args: ['--no-sandbox'] });
+      const uiBrowser = await puppeteer.launch({
+        executablePath: browserExe,
+        headless: 'new',
+        args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage', '--disable-gpu'],
+      });
       try {
         const uiPage = await uiBrowser.newPage();
         const pageErrors = [];

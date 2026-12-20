@@ -20,8 +20,11 @@ function findRootSrc() {
 
 const rootSrc = findRootSrc();
 const { runActiveListingsScrape } = require(path.join(rootSrc, 'scraper', 'active-listings-runner'));
+const { cleanupDownloadDir } = require(path.join(rootSrc, 'scraper', 'offer-details'));
+const config = require(path.join(rootSrc, 'config'));
 const otpBus = require(path.join(rootSrc, 'utils', 'otp-bus'));
 const marketplaceAuth = require('../auth/marketplace-auth');
+const { resolveDownloadsDir } = require('../utils/data-dir');
 
 function getOfferDb() {
   return typeof db.forTarget === 'function' ? db.forTarget('offer') : db;
@@ -168,6 +171,11 @@ class ActiveListingsWorker extends EventEmitter {
         } catch (_) {}
       };
 
+      // 2b. Route all downloads into <appRoot>/data/downloads
+      const downloadDir = resolveDownloadsDir();
+      config.downloadDir = downloadDir;
+      process.env.DOWNLOAD_DIR = downloadDir;
+
       // 3. Execute active listings scrape with cross-process OTP relay polling
       this.startOtpRelayPolling();
       const fkCreds = marketplaceAuth.getConfiguredCredentials('flipkart');
@@ -186,6 +194,8 @@ class ActiveListingsWorker extends EventEmitter {
           this.emit('otp_required', { jobId: this.currentJobId });
         }
       });
+
+      await marketplaceAuth.syncLocalSessionToDb('flipkart', { method: 'cookies' }).catch(() => {});
 
       if (this.shouldAbort) {
         if (this.currentJobId) {
@@ -214,6 +224,7 @@ class ActiveListingsWorker extends EventEmitter {
     } finally {
       if (this._runSeq === myRunSeq) {
         this.stopOtpRelayPolling();
+        try { cleanupDownloadDir(); } catch (_) {}
         this.isRunning = false;
         this.currentJobId = null;
       }

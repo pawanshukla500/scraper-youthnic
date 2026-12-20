@@ -18,6 +18,7 @@ const {
 const { loginToDashboard, waitForDashboard, humanPause } = require('./login');
 const { dismissFlipkartOverlays } = require('./offers-list');
 const { enableDownloads, cleanupDownloadDir } = require('./offer-details');
+const { writeLocalFlipkartSessionFiles, readLocalFlipkartSessionFiles } = require('./session-files');
 const { parseActiveListingsFile } = require('./active-listings-parser');
 const { analyzeDrawerScreenshot } = require('../utils/geminiVision');
 
@@ -80,28 +81,8 @@ async function persistSession(page, email) {
     );
   }
 
-  // Also write to local application files
-  try {
-    const payload = {
-      sellerEmail: email,
-      savedAt: new Date().toISOString(),
-      cookieCount: cookies.length,
-      cookies,
-      localStorage: localStorageData
-    };
-    const localAppData = process.env.LOCALAPPDATA;
-    const targets = [
-      path.resolve(__dirname, '..', '..', 'data'),
-      localAppData ? path.join(localAppData, 'FlipkartScraperWorker') : null
-    ].filter(Boolean);
-    for (const dir of targets) {
-      try {
-        fs.mkdirSync(dir, { recursive: true });
-        fs.writeFileSync(path.join(dir, 'flipkart-session.json'), JSON.stringify(payload, null, 2), 'utf8');
-        fs.writeFileSync(path.join(dir, 'flipkart-session-cookies.json'), JSON.stringify(cookies, null, 2), 'utf8');
-      } catch (_) {}
-    }
-  } catch (_) {}
+  // Also write to local application files inside WORKER_DATA_DIR / backup dirs
+  writeLocalFlipkartSessionFiles({ email, cookies, localStorageData });
 }
 
 async function loadSession(email) {
@@ -111,25 +92,8 @@ async function loadSession(email) {
     rows = fallback.rows;
   }
   if (!rows.length) {
-    try {
-      const localAppData = process.env.LOCALAPPDATA;
-      const candidates = [
-        localAppData ? path.join(localAppData, 'FlipkartScraperWorker', 'flipkart-session.json') : null,
-        path.resolve(__dirname, '..', '..', 'data', 'flipkart-session.json')
-      ].filter(Boolean);
-      for (const c of candidates) {
-        if (fs.existsSync(c)) {
-          const parsed = JSON.parse(fs.readFileSync(c, 'utf8'));
-          if (parsed && Array.isArray(parsed.cookies)) {
-            return {
-              seller_email: parsed.sellerEmail || email,
-              cookies_json: parsed.cookies,
-              local_storage: parsed.localStorage || {}
-            };
-          }
-        }
-      }
-    } catch (_) {}
+    const fileSession = readLocalFlipkartSessionFiles(email);
+    if (fileSession) return fileSession;
   }
   return rows[0] || null;
 }
@@ -594,9 +558,14 @@ async function runActiveListingsScrape({
     throw new Error('Flipkart seller credentials missing. Configure them in Settings or .env');
   }
 
-  const browser = await launchBrowser();
+  const browser = await launchBrowser(
+    process.env.WORKER_DATA_DIR
+      ? { persistent: true, profileName: 'chrome-active-listings-profile' }
+      : {}
+  );
   let page = null;
   let previewInterval = null;
+  let downloadedFilePath = null;
 
   try {
     page = await browser.newPage();
@@ -671,7 +640,6 @@ async function runActiveListingsScrape({
     const maxWaitMs = Number(process.env.ACTIVE_LISTINGS_MAX_WAIT_MS) || (60 * 60_000); // up to 60 minutes for Flipkart to generate large file (11.6k listings)
     const waitStart = Date.now();
     let fileReady = false;
-    let downloadedFilePath = null;
     let pollCount = 0;
     let lastPercent = null;
     let lastKeepAliveMs = Date.now();
@@ -902,6 +870,14 @@ async function runActiveListingsScrape({
     throw err;
   } finally {
     if (previewInterval) clearInterval(previewInterval);
+    if (downloadedFilePath) {
+      try {
+        if (fs.existsSync(downloadedFilePath)) fs.unlinkSync(downloadedFilePath);
+      } catch (_) {}
+    }
+    try {
+      cleanupDownloadDir();
+    } catch (_) {}
     if (browser) {
       try {
         await closeBrowser(browser);

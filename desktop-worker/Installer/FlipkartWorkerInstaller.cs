@@ -402,6 +402,7 @@ namespace FlipkartWorkerInstaller
                         {
                             string dir = Path.GetDirectoryName(destinationPath);
                             if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
+                            if (ShouldPreserveExistingFile(targetDir, destinationPath)) continue;
                             entry.ExtractToFile(destinationPath, true);
                         }
                     }
@@ -415,8 +416,13 @@ namespace FlipkartWorkerInstaller
                 string toolDir = Path.Combine(baseDir, "Flipkart-Scraper-Worker-Tool");
                 if (!Directory.Exists(toolDir)) toolDir = baseDir;
 
-                CopyDirectory(toolDir, targetDir);
+                CopyDirectory(toolDir, targetDir, targetDir);
             }
+
+            // Ensure all runtime working/download/session/staging directories exist in the install folder
+            // and clean up any leftover temporary files in data\downloads from prior runs.
+            EnsureWorkingDirectories(targetDir);
+            CleanupStaleDownloads(Path.Combine(targetDir, "data", "downloads"));
 
             // Create Uninstall.bat
             string targetExe = Path.Combine(targetDir, ExeName);
@@ -442,7 +448,67 @@ namespace FlipkartWorkerInstaller
             }
         }
 
-        private static void CopyDirectory(string sourceDir, string targetDir)
+        private static bool ShouldPreserveExistingFile(string rootDir, string destinationPath)
+        {
+            try
+            {
+                if (!File.Exists(destinationPath)) return false;
+                string fullRoot = Path.GetFullPath(rootDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                string fullDest = Path.GetFullPath(destinationPath);
+                if (!fullDest.StartsWith(fullRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) return false;
+                string rel = fullDest.Substring(fullRoot.Length + 1);
+                if (string.Equals(rel, "worker-config.json", StringComparison.OrdinalIgnoreCase))
+                {
+                    FileInfo fi = new FileInfo(fullDest);
+                    return fi.Length > 0;
+                }
+                if (rel.StartsWith("data" + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) &&
+                    !rel.StartsWith("data" + Path.DirectorySeparatorChar + "downloads" + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        private static void EnsureWorkingDirectories(string targetDir)
+        {
+            string[] dirs = new string[] {
+                Path.Combine(targetDir, "data"),
+                Path.Combine(targetDir, "data", "downloads"),
+                Path.Combine(targetDir, "data", "sessions"),
+                Path.Combine(targetDir, "data", "staging"),
+                Path.Combine(targetDir, "data", "staging", "offers"),
+                Path.Combine(targetDir, "data", "staging", "prices"),
+                Path.Combine(targetDir, "data", "chrome-seller-profile"),
+                Path.Combine(targetDir, "data", "chrome-recall-profile"),
+                Path.Combine(targetDir, "data", "chrome-active-listings-profile")
+            };
+            foreach (string d in dirs)
+            {
+                try
+                {
+                    if (!Directory.Exists(d)) Directory.CreateDirectory(d);
+                }
+                catch { }
+            }
+        }
+
+        private static void CleanupStaleDownloads(string downloadsDir)
+        {
+            try
+            {
+                if (!Directory.Exists(downloadsDir)) return;
+                foreach (string file in Directory.GetFiles(downloadsDir))
+                {
+                    try { File.Delete(file); } catch { }
+                }
+            }
+            catch { }
+        }
+
+        private static void CopyDirectory(string sourceDir, string targetDir, string rootTargetDir)
         {
             Directory.CreateDirectory(targetDir);
             foreach (string file in Directory.GetFiles(sourceDir))
@@ -450,13 +516,14 @@ namespace FlipkartWorkerInstaller
                 string fileName = Path.GetFileName(file);
                 if (fileName.EndsWith("-Setup.exe", StringComparison.OrdinalIgnoreCase)) continue;
                 string dest = Path.Combine(targetDir, fileName);
+                if (ShouldPreserveExistingFile(rootTargetDir, dest)) continue;
                 File.Copy(file, dest, true);
             }
             foreach (string dir in Directory.GetDirectories(sourceDir))
             {
                 string dirName = Path.GetFileName(dir);
                 string destDir = Path.Combine(targetDir, dirName);
-                CopyDirectory(dir, destDir);
+                CopyDirectory(dir, destDir, rootTargetDir);
             }
         }
 

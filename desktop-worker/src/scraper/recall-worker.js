@@ -22,8 +22,12 @@ function findRootSrc() {
 
 const rootSrc = findRootSrc();
 const { runRecallScrape } = require(path.join(rootSrc, 'scraper', 'recall-runner'));
+const { cleanupDownloadDir } = require(path.join(rootSrc, 'scraper', 'offer-details'));
+const config = require(path.join(rootSrc, 'config'));
 // Same otp-bus instance the runner waits on (in-process handoff for Seller Hub OTP).
 const otpBus = require(path.join(rootSrc, 'utils', 'otp-bus'));
+const marketplaceAuth = require('../auth/marketplace-auth');
+const { resolveDownloadsDir } = require('../utils/data-dir');
 
 class RecallWorker extends EventEmitter {
   constructor() {
@@ -168,11 +172,18 @@ class RecallWorker extends EventEmitter {
         } catch (_) {}
       };
 
+      // 2b. Route all recall downloads into <appRoot>/data/downloads
+      const downloadDir = resolveDownloadsDir();
+      config.downloadDir = downloadDir;
+      process.env.DOWNLOAD_DIR = downloadDir;
+
       // 3. Execute Recall Scrape
       const result = await runRecallScrape(this.currentJobId, {
         shouldAbort: () => this.shouldAbort,
         log: logAdapter,
       });
+
+      await marketplaceAuth.syncLocalSessionToDb('flipkart', { method: 'cookies' }).catch(() => {});
 
       const finalStatus = this.shouldAbort ? 'cancelled' : (result.status || 'success');
       await db.query(
@@ -212,6 +223,7 @@ class RecallWorker extends EventEmitter {
       throw err;
     } finally {
       if (this._runSeq === myRunSeq) {
+        try { cleanupDownloadDir(); } catch (_) {}
         this.isRunning = false;
         this.currentJobId = null;
       }

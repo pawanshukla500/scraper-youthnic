@@ -520,6 +520,7 @@ class OfferWorker extends EventEmitter {
           await browserService.closeResilientBrowser(this.activeBrowser).catch(() => {});
           this.activeBrowser = null;
         }
+        try { cleanupDownloadDir(); } catch (_) {}
         this.isRunning = false;
         this.currentJobId = null;
       }
