@@ -9,11 +9,11 @@
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <!-- Header Bar -->
+  <!-- Header Command Bar -->
   <header class="top-nav">
     <div class="brand">
       <div class="logo-box" aria-hidden="true">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
           <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon>
         </svg>
       </div>
@@ -24,17 +24,19 @@
     </div>
 
     <div class="nav-status-group">
-      <div id="agent-badge" class="status-pill status-loading" role="status" aria-live="polite" title="Connection to the web console">
-        <span class="dot"></span>
-        <span class="text">Server: connecting&hellip;</span>
-      </div>
-      <div id="db-badge" class="status-pill status-loading">
-        <span class="dot"></span>
-        <span class="text">Connecting to database...</span>
-      </div>
-      <div id="worker-state-badge" class="status-pill status-idle">
-        <span class="dot"></span>
-        <span class="text">Idle</span>
+      <div class="telemetry-rail">
+        <div id="agent-badge" class="status-pill status-loading" role="status" aria-live="polite" title="Connection to the web console">
+          <span class="dot"></span>
+          <span class="text">Server: connecting&hellip;</span>
+        </div>
+        <div id="db-badge" class="status-pill status-loading">
+          <span class="dot"></span>
+          <span class="text">Connecting to database...</span>
+        </div>
+        <div id="worker-state-badge" class="status-pill status-idle">
+          <span class="dot"></span>
+          <span class="text">Idle</span>
+        </div>
       </div>
 
       <!-- User Profile Pill (Visible when authenticated) -->
@@ -46,7 +48,7 @@
           <span id="nav-user-name" class="user-name">Signed in</span>
           <span id="nav-user-role" class="user-role badge-role">admin</span>
         </div>
-        <button id="btn-sign-out" class="btn-logout" title="Sign Out" aria-label="Sign Out">
+        <button type="button" id="btn-sign-out" class="btn-logout" title="Sign Out" aria-label="Sign Out">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path>
             <polyline points="16 17 21 12 16 7"></polyline>
@@ -57,7 +59,7 @@
 
       <div class="version-tag">
         <span id="app-version">v1.0.0</span>
-        <button id="btn-quick-check-update" class="btn-icon" title="Check for GitHub Updates" aria-label="Check for updates">
+        <button type="button" id="btn-quick-check-update" class="btn-icon" title="Check for GitHub Updates" aria-label="Check for updates">
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <polyline points="23 4 23 10 17 10"></polyline>
             <polyline points="1 20 1 14 7 14"></polyline>
@@ -73,12 +75,12 @@
     <div class="auth-card">
       <div class="auth-card-top">
         <div class="auth-brand-logo" aria-hidden="true">
-          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1">
             <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon>
           </svg>
         </div>
         <h3 id="auth-title" class="ts-title">Sign in to Desktop Worker</h3>
-        <p>Use your web console <strong>admin</strong> credentials. This desktop node pulls its database, schedule and marketplace logins directly from that server.</p>
+        <p>Use your web console <strong>admin</strong> credentials. This node pulls its database route, schedule, and marketplace logins directly from the shared server.</p>
         <span class="auth-server-chip" id="auth-server-chip" title="Server this desktop connects to">
           <span class="dot"></span><span id="auth-server-host">scraper.youthnic.shop</span>
         </span>
@@ -86,7 +88,7 @@
 
       <div id="auth-error-alert" class="alert-error hidden" role="alert">
         <span id="auth-error-text">Invalid email or password.</span>
-        <a id="auth-error-link" class="auth-error-link hidden" href="#" target="_blank" rel="noopener"></a>
+        <a id="auth-error-link" class="auth-error-link hidden" href="https://scraper.youthnic.shop" target="_blank" rel="noopener"></a>
       </div>
 
       <form id="auth-form" class="auth-form" autocomplete="on">
@@ -107,8 +109,8 @@
       </form>
 
       <div class="auth-footer-notice">
-        <span>Need an account? <a id="auth-register-link" href="#" target="_blank" rel="noopener">Request access on the web console</a>. An admin approves new accounts.</span>
-        <span>Session tokens are encrypted locally and rotated with the server.</span>
+        <span>Need an account? <a id="auth-register-link" href="https://scraper.youthnic.shop/register" target="_blank" rel="noopener">Request access on the web console</a>. An admin approves new accounts.</span>
+        <span>Session tokens are DPAPI-encrypted on this computer and rotated with the server.</span>
       </div>
     </div>
   </div>
@@ -121,30 +123,30 @@
       </div>
       <div class="update-info">
         <strong id="update-title">Desktop update ready</strong>
-        <span id="update-version-label">A newer version is available on GitHub Releases.</span>
+        <span id="update-version-label">A newer release is available on GitHub Releases.</span>
       </div>
     </div>
     <div class="update-actions">
-      <button id="btn-view-update" class="btn btn-secondary btn-sm">Release Notes</button>
-      <button id="btn-apply-update" class="btn btn-primary btn-sm">Update &amp; Restart</button>
+      <button type="button" id="btn-view-update" class="btn btn-secondary btn-sm">Release notes</button>
+      <button type="button" id="btn-apply-update" class="btn btn-primary btn-sm">Update and restart</button>
     </div>
   </div>
 
-  <!-- Restart-required banner (server granted a new database) -->
+  <!-- Restart-required banner -->
   <div id="restart-banner" class="notice-banner notice-warn hidden" role="status">
     <div class="notice-text">
       <strong id="restart-title">Restart needed</strong>
       <span id="restart-detail">The server changed this desktop's settings.</span>
     </div>
-    <button id="btn-restart-dismiss" class="btn btn-secondary btn-sm">Dismiss</button>
+    <button type="button" id="btn-restart-dismiss" class="btn btn-secondary btn-sm">Dismiss</button>
   </div>
 
-  <!-- One-time code prompt (marketplace login waiting for an OTP) -->
+  <!-- One-time code prompt (marketplace or job login waiting for an OTP) -->
   <div id="otp-dialog" class="otp-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="otp-title">
     <form id="otp-form" class="otp-card" autocomplete="off">
-      <h3 id="otp-title" class="ts-title">Enter the one-time code</h3>
-      <p id="otp-subtitle">A marketplace sign-in is waiting for the code that was just sent to you.</p>
-      <input type="text" id="otp-input" class="input otp-input" inputmode="numeric" autocomplete="one-time-code" maxlength="10" placeholder="123456" aria-label="One-time code">
+      <h3 id="otp-title" class="ts-title">Enter verification code</h3>
+      <p id="otp-subtitle">Flipkart Seller Hub is waiting for the verification code sent to you.</p>
+      <input type="text" id="otp-input" class="input otp-input" inputmode="numeric" autocomplete="one-time-code" maxlength="10" placeholder="123456" aria-label="Verification code">
       <p id="otp-error" class="otp-error hidden" role="alert"></p>
       <div class="button-group">
         <button type="submit" id="btn-otp-submit" class="btn btn-primary">Submit code</button>
@@ -158,31 +160,31 @@
     <!-- Sidebar Navigation -->
     <aside class="sidebar">
       <nav class="nav-links" aria-label="Worker sections">
-        <button class="nav-link active" data-tab="tab-dashboard">
+        <button type="button" class="nav-link active" data-tab="tab-dashboard">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7"></rect><rect x="14" y="3" width="7" height="7"></rect><rect x="14" y="14" width="7" height="7"></rect><rect x="3" y="14" width="7" height="7"></rect></svg>
           <span>Workspace</span>
         </button>
-        <button class="nav-link" data-tab="tab-offers">
+        <button type="button" class="nav-link" data-tab="tab-offers">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"></path><line x1="7" y1="7" x2="7.01" y2="7"></line></svg>
           <span>Offers Config</span>
         </button>
-        <button class="nav-link" data-tab="tab-prices">
+        <button type="button" class="nav-link" data-tab="tab-prices">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="1" x2="12" y2="23"></line><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"></path></svg>
           <span>Prices Config</span>
         </button>
-        <button class="nav-link" data-tab="tab-scheduler">
+        <button type="button" class="nav-link" data-tab="tab-scheduler">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>
           <span>Auto Scheduler</span>
         </button>
-        <button class="nav-link" data-tab="tab-session">
+        <button type="button" class="nav-link" data-tab="tab-session">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path><circle cx="12" cy="7" r="4"></circle></svg>
           <span>Marketplace Logins</span>
         </button>
-        <button class="nav-link" data-tab="tab-terminal">
+        <button type="button" class="nav-link" data-tab="tab-terminal">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"></polyline><line x1="12" y1="19" x2="20" y2="19"></line></svg>
           <span>Live Logs</span>
         </button>
-        <button class="nav-link" data-tab="tab-settings">
+        <button type="button" class="nav-link" data-tab="tab-settings">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>
           <span>Settings</span>
         </button>
@@ -190,6 +192,7 @@
 
       <div class="sidebar-footer">
         <div class="system-usage">
+          <div class="usage-heading">Node health</div>
           <div class="usage-row">
             <span>Queue Stream</span>
             <span id="sys-queue-listener">Checking</span>
@@ -225,11 +228,11 @@
         <div class="pane-head-row">
           <div class="pane-header">
             <h2 class="ts-title">Worker Operations &amp; Server Queue</h2>
-            <p>Claims queued jobs from the shared PostgreSQL database and executes local browser tasks.</p>
+            <p>Claims queued jobs from the shared PostgreSQL database and executes local browser automation.</p>
           </div>
           <div class="pane-head-actions">
-            <button id="btn-poll-queue" class="btn btn-secondary btn-sm">Check Queue Now</button>
-            <button id="btn-run-full-pipeline" class="btn btn-primary btn-sm">Run Full Pipeline</button>
+            <button type="button" id="btn-poll-queue" class="btn btn-secondary btn-sm">Check Queue</button>
+            <button type="button" id="btn-run-full-pipeline" class="btn btn-primary btn-sm">Run Full Pipeline</button>
           </div>
         </div>
 
@@ -241,47 +244,27 @@
           </div>
           <div class="inline-otp-controls">
             <input type="text" id="input-queue-otp" class="input input-sm mono" inputmode="numeric" maxlength="10" placeholder="6-digit OTP" aria-label="Worker job OTP code">
-            <button id="btn-submit-queue-otp" class="btn btn-primary btn-sm">Submit OTP</button>
+            <button type="button" id="btn-submit-queue-otp" class="btn btn-primary btn-sm">Submit OTP</button>
           </div>
         </div>
 
         <!-- Telemetry Strip -->
         <div class="metrics-grid">
-          <div class="metric-card">
-            <div class="metric-icon neutral" aria-hidden="true">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"></path><line x1="7" y1="7" x2="7.01" y2="7"></line></svg>
-            </div>
-            <div class="metric-data">
-              <span class="label">Total Offers</span>
-              <span id="stat-offers-count" class="value">--</span>
-            </div>
+          <div class="metric-card accent-slate">
+            <span class="label">Total Offers</span>
+            <span id="stat-offers-count" class="value">--</span>
           </div>
-          <div class="metric-card">
-            <div class="metric-icon neutral" aria-hidden="true">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line></svg>
-            </div>
-            <div class="metric-data">
-              <span class="label">Offer Listings</span>
-              <span id="stat-listings-count" class="value">--</span>
-            </div>
+          <div class="metric-card accent-slate">
+            <span class="label">Offer Listings</span>
+            <span id="stat-listings-count" class="value">--</span>
           </div>
-          <div class="metric-card">
-            <div class="metric-icon teal" aria-hidden="true">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"></rect><path d="M3 9h18"></path><path d="M9 21V9"></path></svg>
-            </div>
-            <div class="metric-data">
-              <span class="label">Unique Listings</span>
-              <span id="stat-unique-count" class="value">--</span>
-            </div>
+          <div class="metric-card accent-teal">
+            <span class="label">Unique Listings</span>
+            <span id="stat-unique-count" class="value">--</span>
           </div>
-          <div class="metric-card">
-            <div class="metric-icon green" aria-hidden="true">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="1" x2="12" y2="23"></line><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"></path></svg>
-            </div>
-            <div class="metric-data">
-              <span class="label">Prices Today</span>
-              <span id="stat-prices-count" class="value">--</span>
-            </div>
+          <div class="metric-card accent-green">
+            <span class="label">Prices Today</span>
+            <span id="stat-prices-count" class="value">--</span>
           </div>
         </div>
 
@@ -323,210 +306,205 @@
           </div>
         </section>
 
-        <!-- Primary Control Cards -->
-        <div class="cards-grid">
-          <!-- Offer Scraper Card -->
-          <div class="action-card">
-            <div class="card-top">
-              <div class="card-title-group">
-                <h3>Flipkart Offer Scraper</h3>
-                <span id="offer-status-pill" class="badge badge-idle">Ready</span>
+        <!-- Channel Group 1: Flipkart Seller Operations -->
+        <div class="dispatch-section">
+          <div class="dispatch-section-head">
+            <h3>Flipkart Seller Operations</h3>
+            <span>Uses saved DPAPI credentials and shared session cookies in the installed data folder.</span>
+          </div>
+          <div class="cards-grid cards-grid-3">
+            <!-- Offer Scraper Card -->
+            <article class="action-card">
+              <div class="card-top">
+                <div class="card-title-group">
+                  <h4>Flipkart Offers</h4>
+                  <span id="offer-status-pill" class="badge badge-idle">Ready</span>
+                </div>
+                <p>Scrapes Opted-In Seller Hub promotions and syncs campaign listings into PostgreSQL.</p>
               </div>
-              <p>Collects Opted-In Seller Hub promotions and saves campaign listing sheets into PostgreSQL.</p>
-            </div>
 
-            <div id="offer-progress-container" class="progress-box hidden">
-              <div class="progress-labels">
-                <span id="offer-progress-title">Scraping offers...</span>
-                <span id="offer-progress-pct">0%</span>
+              <div id="offer-progress-container" class="progress-box hidden">
+                <div class="progress-labels">
+                  <span id="offer-progress-title">Scraping offers...</span>
+                  <span id="offer-progress-pct">0%</span>
+                </div>
+                <div class="progress-bar-bg">
+                  <div id="offer-progress-bar" class="progress-bar-fill" style="width: 0%"></div>
+                </div>
+                <div class="progress-sub">
+                  <span id="offer-progress-counts">0 of 0</span>
+                  <span id="offer-progress-saved">0 saved</span>
+                </div>
               </div>
-              <div class="progress-bar-bg">
-                <div id="offer-progress-bar" class="progress-bar-fill" style="width: 0%"></div>
-              </div>
-              <div class="progress-sub">
-                <span id="offer-progress-counts">Processed 0 of 0</span>
-                <span id="offer-progress-saved">0 listings saved</span>
-              </div>
-            </div>
 
-            <div class="card-bottom">
-              <div class="toggle-group">
+              <div class="card-bottom">
                 <label class="switch-label">
                   <input type="checkbox" id="chk-skip-today-offer" checked>
-                  <span>Skip offers already scraped today</span>
+                  <span>Skip offers scraped today</span>
                 </label>
+                <div class="button-group">
+                  <button type="button" id="btn-start-offers" class="btn btn-primary btn-sm">
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
+                    Start Offers
+                  </button>
+                  <button type="button" id="btn-stop-offers" class="btn btn-danger btn-sm hidden">Stop</button>
+                </div>
               </div>
-              <div class="button-group">
-                <button id="btn-start-offers" class="btn btn-primary">
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
-                  Start Offer Scrape
-                </button>
-                <button id="btn-stop-offers" class="btn btn-danger hidden">
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12"></rect></svg>
-                  Stop
-                </button>
-              </div>
-            </div>
-          </div>
+            </article>
 
-          <!-- Price Scraper Card -->
-          <div class="action-card">
-            <div class="card-top">
-              <div class="card-title-group">
-                <h3>Flipkart Price Scraper</h3>
-                <span id="price-status-pill" class="badge badge-idle">Ready</span>
+            <!-- Price Scraper Card -->
+            <article class="action-card">
+              <div class="card-top">
+                <div class="card-title-group">
+                  <h4>Selling Prices</h4>
+                  <span id="price-status-pill" class="badge badge-idle">Ready</span>
+                </div>
+                <p>Extracts customer-facing prices across catalog items using multi-tab automation.</p>
               </div>
-              <p>Extracts customer selling prices across catalog listings using resource-blocked browser tabs.</p>
-            </div>
 
-            <div id="price-progress-container" class="progress-box hidden">
-              <div class="progress-labels">
-                <span id="price-progress-title">Scraping prices...</span>
-                <span id="price-progress-pct">0%</span>
+              <div id="price-progress-container" class="progress-box hidden">
+                <div class="progress-labels">
+                  <span id="price-progress-title">Scraping prices...</span>
+                  <span id="price-progress-pct">0%</span>
+                </div>
+                <div class="progress-bar-bg">
+                  <div id="price-progress-bar" class="progress-bar-fill green" style="width: 0%"></div>
+                </div>
+                <div class="progress-sub">
+                  <span id="price-progress-counts">0 of 0</span>
+                  <span id="price-progress-rate">0 items/min</span>
+                </div>
               </div>
-              <div class="progress-bar-bg">
-                <div id="price-progress-bar" class="progress-bar-fill green" style="width: 0%"></div>
-              </div>
-              <div class="progress-sub">
-                <span id="price-progress-counts">Processed 0 of 0</span>
-                <span id="price-progress-rate">0 items/min</span>
-              </div>
-            </div>
 
-            <div class="card-bottom">
-              <div class="toggle-group">
+              <div class="card-bottom">
                 <label class="switch-label">
                   <input type="checkbox" id="chk-force-all-prices">
-                  <span>Force re-scrape all catalog items</span>
+                  <span>Force re-scrape all items</span>
                 </label>
+                <div class="button-group">
+                  <button type="button" id="btn-start-prices" class="btn btn-primary btn-sm">
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
+                    Start Prices
+                  </button>
+                  <button type="button" id="btn-stop-prices" class="btn btn-danger btn-sm hidden">Stop</button>
+                </div>
               </div>
-              <div class="button-group">
-                <button id="btn-start-prices" class="btn btn-primary">
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
-                  Start Price Scrape
-                </button>
-                <button id="btn-stop-prices" class="btn btn-danger hidden">
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12"></rect></svg>
-                  Stop
-                </button>
-              </div>
-            </div>
-          </div>
+            </article>
 
-          <!-- Active Listings Scraper Card -->
-          <div class="action-card">
-            <div class="card-top">
-              <div class="card-title-group">
-                <h3>Flipkart Active Listings</h3>
-                <span id="active-listings-status-pill" class="badge badge-idle">Ready</span>
+            <!-- Active Listings Scraper Card -->
+            <article class="action-card">
+              <div class="card-top">
+                <div class="card-title-group">
+                  <h4>Active Listings</h4>
+                  <span id="active-listings-status-pill" class="badge badge-idle">Ready</span>
+                </div>
+                <p>Downloads Seller Hub inventory files to data/downloads, ingests to DB, and deletes local files.</p>
               </div>
-              <p>Downloads active inventory CSVs from Seller Hub and updates daily stock and settlement metrics.</p>
-            </div>
-            <div class="card-bottom">
-              <div class="button-group">
-                <button id="btn-start-active-listings" class="btn btn-primary">
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
-                  Start Active Listings
-                </button>
-                <button id="btn-stop-active-listings" class="btn btn-danger hidden">
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12"></rect></svg>
-                  Stop
-                </button>
-              </div>
-            </div>
-          </div>
 
-          <!-- Amazon ASIN Scraper Card -->
-          <div class="action-card">
-            <div class="card-top">
-              <div class="card-title-group">
-                <h3>Amazon ASIN Scraper</h3>
-                <span id="amazon-status-pill" class="badge badge-idle">Ready</span>
+              <div class="card-bottom">
+                <p class="card-note">Recall scheduling &amp; OTP controls live in Auto Scheduler.</p>
+                <div class="button-group">
+                  <button type="button" id="btn-start-active-listings" class="btn btn-primary btn-sm">
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
+                    Start Active Listings
+                  </button>
+                  <button type="button" id="btn-stop-active-listings" class="btn btn-danger btn-sm hidden">Stop</button>
+                </div>
               </div>
-              <p>Fetches buybox price, stock state, and seller details for entered or queued ASINs.</p>
-            </div>
-            <div class="card-inline-fields">
-              <input type="text" id="input-amazon-asins" class="input input-sm mono" placeholder="ASINs (e.g. B08N5WRWNW, B0C7Q48Y6H)">
-              <div class="inline-field-pair">
-                <select id="select-amazon-mode" class="input input-sm" aria-label="Amazon scrape mode">
-                  <option value="browser">Browser Mode</option>
-                  <option value="fast">Fast HTTP</option>
-                </select>
-                <input type="number" id="input-amazon-workers" class="input input-sm" value="2" min="1" max="6" aria-label="Amazon worker threads">
-              </div>
-            </div>
-            <div class="card-bottom">
-              <div class="button-group">
-                <button id="btn-start-amazon" class="btn btn-primary">
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
-                  Start Amazon Scraper
-                </button>
-                <button id="btn-stop-amazon" class="btn btn-danger hidden">
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12"></rect></svg>
-                  Stop
-                </button>
-              </div>
-            </div>
+            </article>
           </div>
+        </div>
 
-          <!-- Myntra Scraper Card -->
-          <div class="action-card">
-            <div class="card-top">
-              <div class="card-title-group">
-                <h3>Myntra Catalog Scraper</h3>
-                <span id="myntra-status-pill" class="badge badge-idle">Ready</span>
-              </div>
-              <p>Collects Myntra category ranks, discounts, and SKU prices using local browser automation.</p>
-            </div>
-            <div class="card-inline-fields">
-              <input type="text" id="input-myntra-url" class="input input-sm" placeholder="Optional category URL (leave blank for saved categories)">
-              <input type="number" id="input-myntra-pages" class="input input-sm" value="5" min="1" max="30" placeholder="Max pages" aria-label="Myntra max pages">
-            </div>
-            <div class="card-bottom">
-              <div class="button-group">
-                <button id="btn-start-myntra" class="btn btn-primary">
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
-                  Start Myntra Scraper
-                </button>
-                <button id="btn-stop-myntra" class="btn btn-danger hidden">
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12"></rect></svg>
-                  Stop
-                </button>
-              </div>
-            </div>
+        <!-- Channel Group 2: External Marketplaces -->
+        <div class="dispatch-section">
+          <div class="dispatch-section-head">
+            <h3>Marketplace &amp; Review Crawlers</h3>
+            <span>Run ad-hoc fetches here or process jobs queued from the web dashboard.</span>
           </div>
+          <div class="cards-grid cards-grid-3">
+            <!-- Amazon ASIN Scraper Card -->
+            <article class="action-card">
+              <div class="card-top">
+                <div class="card-title-group">
+                  <h4>Amazon ASINs</h4>
+                  <span id="amazon-status-pill" class="badge badge-idle">Ready</span>
+                </div>
+                <p>Collects buybox prices, stock status, and seller offers for target ASINs.</p>
+              </div>
+              <div class="card-inline-fields">
+                <input type="text" id="input-amazon-asins" class="input input-sm mono" placeholder="ASINs (e.g. B08N5WRWNW)" aria-label="Amazon ASINs to scrape">
+                <div class="inline-field-pair">
+                  <select id="select-amazon-mode" class="input input-sm" aria-label="Amazon scrape mode">
+                    <option value="browser">Browser Mode</option>
+                    <option value="fast">Fast HTTP</option>
+                  </select>
+                  <input type="number" id="input-amazon-workers" class="input input-sm" value="2" min="1" max="6" aria-label="Amazon worker threads">
+                </div>
+              </div>
+              <div class="card-bottom">
+                <div class="button-group">
+                  <button type="button" id="btn-start-amazon" class="btn btn-secondary btn-sm">
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
+                    Start Amazon
+                  </button>
+                  <button type="button" id="btn-stop-amazon" class="btn btn-danger btn-sm hidden">Stop</button>
+                </div>
+              </div>
+            </article>
 
-          <!-- Reviews Scraper Card -->
-          <div class="action-card">
-            <div class="card-top">
-              <div class="card-title-group">
-                <h3>Product Reviews Scraper</h3>
-                <span id="reviews-status-pill" class="badge badge-idle">Ready</span>
+            <!-- Myntra Scraper Card -->
+            <article class="action-card">
+              <div class="card-top">
+                <div class="card-title-group">
+                  <h4>Myntra Catalog</h4>
+                  <span id="myntra-status-pill" class="badge badge-idle">Ready</span>
+                </div>
+                <p>Tracks Myntra category ranks, discounts, and SKU prices using local browser sessions.</p>
               </div>
-              <p>Scrapes customer ratings and review text for Flipkart FSNs or Amazon ASINs.</p>
-            </div>
-            <div class="card-inline-fields">
-              <div class="inline-field-pair">
-                <select id="select-reviews-mp" class="input input-sm" aria-label="Reviews marketplace">
-                  <option value="flipkart">Flipkart</option>
-                  <option value="amazon">Amazon</option>
-                </select>
-                <input type="number" id="input-reviews-days" class="input input-sm" value="20" min="1" max="365" title="Lookback days" aria-label="Lookback days">
+              <div class="card-inline-fields">
+                <input type="text" id="input-myntra-url" class="input input-sm" placeholder="Optional category URL (blank = saved)" aria-label="Myntra category URL">
+                <input type="number" id="input-myntra-pages" class="input input-sm" value="5" min="1" max="30" placeholder="Max pages" aria-label="Myntra max pages">
               </div>
-              <input type="text" id="input-reviews-ids" class="input input-sm mono" placeholder="IDs/URLs (optional, blank uses tracked catalog)">
-            </div>
-            <div class="card-bottom">
-              <div class="button-group">
-                <button id="btn-start-reviews" class="btn btn-primary">
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
-                  Start Reviews Scraper
-                </button>
-                <button id="btn-stop-reviews" class="btn btn-danger hidden">
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12"></rect></svg>
-                  Stop
-                </button>
+              <div class="card-bottom">
+                <div class="button-group">
+                  <button type="button" id="btn-start-myntra" class="btn btn-secondary btn-sm">
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
+                    Start Myntra
+                  </button>
+                  <button type="button" id="btn-stop-myntra" class="btn btn-danger btn-sm hidden">Stop</button>
+                </div>
               </div>
-            </div>
+            </article>
+
+            <!-- Reviews Scraper Card -->
+            <article class="action-card">
+              <div class="card-top">
+                <div class="card-title-group">
+                  <h4>Product Reviews</h4>
+                  <span id="reviews-status-pill" class="badge badge-idle">Ready</span>
+                </div>
+                <p>Collects verified customer ratings and review feedback for Flipkart or Amazon IDs.</p>
+              </div>
+              <div class="card-inline-fields">
+                <div class="inline-field-pair">
+                  <select id="select-reviews-mp" class="input input-sm" aria-label="Reviews marketplace">
+                    <option value="flipkart">Flipkart</option>
+                    <option value="amazon">Amazon</option>
+                  </select>
+                  <input type="number" id="input-reviews-days" class="input input-sm" value="20" min="1" max="365" title="Lookback days" aria-label="Lookback days">
+                </div>
+                <input type="text" id="input-reviews-ids" class="input input-sm mono" placeholder="IDs/URLs (blank uses tracked catalog)" aria-label="Product IDs or URLs for reviews">
+              </div>
+              <div class="card-bottom">
+                <div class="button-group">
+                  <button type="button" id="btn-start-reviews" class="btn btn-secondary btn-sm">
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
+                    Start Reviews
+                  </button>
+                  <button type="button" id="btn-stop-reviews" class="btn btn-danger btn-sm hidden">Stop</button>
+                </div>
+              </div>
+            </article>
           </div>
         </div>
       </section>
@@ -535,30 +513,30 @@
       <section id="tab-offers" class="tab-pane">
         <div class="pane-header">
           <h2 class="ts-title">Flipkart Opted-In Offer Scraping</h2>
-          <p>Extracts promotion details and associated listing CSVs directly into PostgreSQL.</p>
+          <p>Extracts promotion metadata and mapped listing CSVs directly into PostgreSQL.</p>
         </div>
 
         <div class="card settings-box">
           <div class="form-row">
             <div class="form-group">
-              <label>Opted-In Promotion URL</label>
-              <input type="text" class="input" readonly value="https://seller.flipkart.com/index.html#dashboard/promo/fk/listV2?offerState=OPTED_IN&filters={status:[ONGOING]}">
+              <label for="cfg-offers-url">Opted-In Promotion URL</label>
+              <input type="text" id="cfg-offers-url" class="input mono" readonly value="https://seller.flipkart.com/index.html#dashboard/promo/fk/listV2?offerState=OPTED_IN&filters={status:[ONGOING]}">
             </div>
           </div>
           <div class="form-row">
             <div class="form-group">
-              <label>Offer Pause Delay (ms)</label>
+              <label for="cfg-offer-pause">Offer Pause Delay (ms)</label>
               <input type="number" id="cfg-offer-pause" class="input" value="2500" min="1000" max="6000">
-              <span class="hint">Polite pause between offers to avoid rate limiting.</span>
+              <span class="hint">Polite pause between offers to avoid Seller Hub throttling.</span>
             </div>
             <div class="form-group">
-              <label>Offer Cap Limit (0 = scrape all)</label>
+              <label for="cfg-offer-cap">Offer Cap Limit (0 = scrape all)</label>
               <input type="number" id="cfg-offer-cap" class="input" value="0" min="0">
-              <span class="hint">Set a small number to test a subset of offers.</span>
+              <span class="hint">Set a small number to spot-check a subset of promotions.</span>
             </div>
           </div>
           <div class="button-group-right">
-            <button id="btn-tab-start-offers" class="btn btn-primary">Start Offer Scrape</button>
+            <button type="button" id="btn-tab-start-offers" class="btn btn-primary">Start Offer Scrape</button>
           </div>
         </div>
       </section>
@@ -567,13 +545,13 @@
       <section id="tab-prices" class="tab-pane">
         <div class="pane-header">
           <h2 class="ts-title">Flipkart Selling Price Scraper</h2>
-          <p>Extracts customer selling prices and updates <code>listing_selling_prices</code>.</p>
+          <p>Extracts live customer selling prices and updates <code>listing_selling_prices</code>.</p>
         </div>
 
         <div class="card settings-box">
           <div class="form-row">
             <div class="form-group">
-              <label>Worker Concurrency (Browser Tabs)</label>
+              <label for="cfg-price-workers">Worker Concurrency (Browser Tabs)</label>
               <select id="cfg-price-workers" class="input">
                 <option value="1">1 Tab (Minimal RAM)</option>
                 <option value="2">2 Tabs (Balanced)</option>
@@ -582,16 +560,16 @@
               </select>
             </div>
             <div class="form-group">
-              <label>Batch Size</label>
+              <label for="cfg-price-batch-size">Batch Size</label>
               <input type="number" id="cfg-price-batch-size" class="input" value="60" min="10" max="200">
               <span class="hint">Listings flushed per PostgreSQL write batch.</span>
             </div>
           </div>
           <div class="form-row">
             <div class="form-group">
-              <label>Limit Listings (0 = all pending)</label>
+              <label for="cfg-price-limit">Limit Listings (0 = all pending)</label>
               <input type="number" id="cfg-price-limit" class="input" value="0" min="0">
-              <span class="hint">Set e.g. 50 for a quick spot-check run.</span>
+              <span class="hint">Set e.g. 50 for a quick verification run.</span>
             </div>
             <div class="form-group checkbox-group">
               <label class="switch-label">
@@ -601,7 +579,7 @@
             </div>
           </div>
           <div class="button-group-right">
-            <button id="btn-tab-start-prices" class="btn btn-primary">Start Price Scraper</button>
+            <button type="button" id="btn-tab-start-prices" class="btn btn-primary">Start Price Scraper</button>
           </div>
         </div>
       </section>
@@ -610,7 +588,7 @@
       <section id="tab-scheduler" class="tab-pane">
         <div class="pane-header">
           <h2 class="ts-title">Automated Background Scheduler</h2>
-          <p>Manage daily and cron schedules synchronized with the web console.</p>
+          <p>Configure daily triggers and 5-field cron schedules synchronized with the web console.</p>
         </div>
 
         <div id="sched-managed-banner" class="notice-banner notice-info hidden">
@@ -632,14 +610,14 @@
 
           <div class="form-row">
             <div class="form-group">
-              <label>Daily Offer Scrape Time</label>
+              <label for="sched-offer-time">Daily Offer Scrape Time</label>
               <input type="time" id="sched-offer-time" class="input" value="09:00">
               <span class="hint">Scrapes Flipkart Opted-In offers daily at this time.</span>
             </div>
             <div class="form-group">
-              <label>Daily Price Scrape Time</label>
+              <label for="sched-price-time">Daily Price Scrape Time</label>
               <input type="time" id="sched-price-time" class="input" value="11:00">
-              <span class="hint">Scrapes selling prices for catalog items daily at this time.</span>
+              <span class="hint">Scrapes customer selling prices for catalog items daily.</span>
             </div>
           </div>
 
@@ -654,89 +632,113 @@
             </div>
           </div>
 
-          <h3>Per-Task Schedules</h3>
-          <p class="hint">Each task runs at its set time on the selected days. A 5-field cron expression (minute hour day-of-month month weekday) overrides the time.</p>
+          <div class="subhead-row">
+            <h3>Per-Task Schedules</h3>
+            <span class="hint" id="sched-timezone-label">Timezone: --</span>
+          </div>
+          <p class="hint">A 5-field cron expression (minute hour day-of-month month weekday) overrides the daily clock time.</p>
+
           <div id="sched-task-list">
-            <div class="form-row sched-task-row" data-task="offers">
+            <div class="sched-task-row" data-task="offers">
               <label class="switch-label"><input type="checkbox" id="sched-enable-offers" checked> <strong>Offers</strong></label>
-              <input type="time" id="sched-time-offers" class="input" value="09:00">
-              <input type="text" id="sched-cron-offers" class="input mono input-cron" placeholder="cron (optional), e.g. 0 9,15 * * *" spellcheck="false" aria-label="Cron expression for offers">
-              <span class="hint" id="sched-next-offers">Next: --</span>
-              <span class="hint" id="sched-last-offers">Last: --</span>
-              <button id="btn-run-offers" class="btn btn-secondary btn-sm" data-run-task="offers">Run Now</button>
+              <input type="time" id="sched-time-offers" class="input input-sm" value="09:00" aria-label="Offers daily time">
+              <input type="text" id="sched-cron-offers" class="input input-sm mono input-cron" placeholder="cron (optional), e.g. 0 9,15 * * *" spellcheck="false" aria-label="Cron expression for offers">
+              <div class="sched-row-actions">
+                <button type="button" id="btn-run-offers" class="btn btn-secondary btn-sm" data-run-task="offers">Run Now</button>
+              </div>
+              <span class="hint sched-meta-next" id="sched-next-offers">Next: --</span>
+              <span class="hint sched-meta-last" id="sched-last-offers">Last: --</span>
             </div>
-            <div class="form-row sched-task-row" data-task="prices">
+
+            <div class="sched-task-row" data-task="prices">
               <label class="switch-label"><input type="checkbox" id="sched-enable-prices" checked> <strong>Prices</strong></label>
-              <input type="time" id="sched-time-prices" class="input" value="11:00">
-              <input type="text" id="sched-cron-prices" class="input mono input-cron" placeholder="cron (optional), e.g. 0 9,15 * * *" spellcheck="false" aria-label="Cron expression for prices">
-              <span class="hint" id="sched-next-prices">Next: --</span>
-              <span class="hint" id="sched-last-prices">Last: --</span>
-              <button id="btn-run-prices" class="btn btn-secondary btn-sm" data-run-task="prices">Run Now</button>
+              <input type="time" id="sched-time-prices" class="input input-sm" value="11:00" aria-label="Prices daily time">
+              <input type="text" id="sched-cron-prices" class="input input-sm mono input-cron" placeholder="cron (optional), e.g. 0 9,15 * * *" spellcheck="false" aria-label="Cron expression for prices">
+              <div class="sched-row-actions">
+                <button type="button" id="btn-run-prices" class="btn btn-secondary btn-sm" data-run-task="prices">Run Now</button>
+              </div>
+              <span class="hint sched-meta-next" id="sched-next-prices">Next: --</span>
+              <span class="hint sched-meta-last" id="sched-last-prices">Last: --</span>
             </div>
-            <div class="form-row sched-task-row" data-task="recall">
+
+            <div class="sched-task-row" data-task="recall">
               <label class="switch-label"><input type="checkbox" id="sched-enable-recall"> <strong>FBF Recall</strong></label>
-              <input type="time" id="sched-time-recall" class="input" value="23:00">
-              <input type="text" id="sched-cron-recall" class="input mono input-cron" placeholder="cron (optional), e.g. 0 9,15 * * *" spellcheck="false" aria-label="Cron expression for recall">
-              <span class="hint" id="sched-next-recall">Next: --</span>
-              <span class="hint" id="sched-last-recall">Last: --</span>
-              <button id="btn-run-recall" class="btn btn-secondary btn-sm" data-run-task="recall">Run Now</button>
-              <button id="btn-start-recall" class="btn btn-sm">Start</button>
-              <button id="btn-stop-recall" class="btn btn-danger btn-sm hidden">Stop</button>
-              <span id="recall-status-pill" class="badge badge-idle">Ready</span>
+              <input type="time" id="sched-time-recall" class="input input-sm" value="23:00" aria-label="Recall daily time">
+              <input type="text" id="sched-cron-recall" class="input input-sm mono input-cron" placeholder="cron (optional), e.g. 0 9,15 * * *" spellcheck="false" aria-label="Cron expression for recall">
+              <div class="sched-row-actions">
+                <span id="recall-status-pill" class="badge badge-idle">Ready</span>
+                <button type="button" id="btn-start-recall" class="btn btn-primary btn-sm">Start</button>
+                <button type="button" id="btn-stop-recall" class="btn btn-danger btn-sm hidden">Stop</button>
+                <button type="button" id="btn-run-recall" class="btn btn-secondary btn-sm" data-run-task="recall">Run Now</button>
+              </div>
+              <span class="hint sched-meta-next" id="sched-next-recall">Next: --</span>
+              <span class="hint sched-meta-last" id="sched-last-recall">Last: --</span>
             </div>
-            <div class="form-row sched-task-row" data-task="activeListings">
+
+            <div class="sched-task-row" data-task="activeListings">
               <label class="switch-label"><input type="checkbox" id="sched-enable-activeListings"> <strong>Active Listings</strong></label>
-              <input type="time" id="sched-time-activeListings" class="input" value="06:00">
-              <input type="text" id="sched-cron-activeListings" class="input mono input-cron" placeholder="cron (optional), e.g. 0 9,15 * * *" spellcheck="false" aria-label="Cron expression for activeListings">
-              <span class="hint" id="sched-next-activeListings">Next: --</span>
-              <span class="hint" id="sched-last-activeListings">Last: --</span>
-              <button id="btn-run-activeListings" class="btn btn-secondary btn-sm" data-run-task="activeListings">Run Now</button>
+              <input type="time" id="sched-time-activeListings" class="input input-sm" value="06:00" aria-label="Active listings daily time">
+              <input type="text" id="sched-cron-activeListings" class="input input-sm mono input-cron" placeholder="cron (optional), e.g. 0 9,15 * * *" spellcheck="false" aria-label="Cron expression for activeListings">
+              <div class="sched-row-actions">
+                <button type="button" id="btn-run-activeListings" class="btn btn-secondary btn-sm" data-run-task="activeListings">Run Now</button>
+              </div>
+              <span class="hint sched-meta-next" id="sched-next-activeListings">Next: --</span>
+              <span class="hint sched-meta-last" id="sched-last-activeListings">Last: --</span>
             </div>
-            <div class="form-row sched-task-row" data-task="amazon">
+
+            <div class="sched-task-row" data-task="amazon">
               <label class="switch-label"><input type="checkbox" id="sched-enable-amazon"> <strong>Amazon</strong></label>
-              <input type="time" id="sched-time-amazon" class="input" value="06:00">
-              <input type="text" id="sched-cron-amazon" class="input mono input-cron" placeholder="cron (optional), e.g. 0 9,15 * * *" spellcheck="false" aria-label="Cron expression for amazon">
-              <span class="hint" id="sched-next-amazon">Next: --</span>
-              <span class="hint" id="sched-last-amazon">Last: --</span>
-              <button id="btn-run-amazon" class="btn btn-secondary btn-sm" data-run-task="amazon">Run Now</button>
+              <input type="time" id="sched-time-amazon" class="input input-sm" value="06:00" aria-label="Amazon daily time">
+              <input type="text" id="sched-cron-amazon" class="input input-sm mono input-cron" placeholder="cron (optional), e.g. 0 9,15 * * *" spellcheck="false" aria-label="Cron expression for amazon">
+              <div class="sched-row-actions">
+                <button type="button" id="btn-run-amazon" class="btn btn-secondary btn-sm" data-run-task="amazon">Run Now</button>
+              </div>
+              <span class="hint sched-meta-next" id="sched-next-amazon">Next: --</span>
+              <span class="hint sched-meta-last" id="sched-last-amazon">Last: --</span>
             </div>
-            <div class="form-row sched-task-row" data-task="myntra">
+
+            <div class="sched-task-row" data-task="myntra">
               <label class="switch-label"><input type="checkbox" id="sched-enable-myntra"> <strong>Myntra</strong></label>
-              <input type="time" id="sched-time-myntra" class="input" value="01:00">
-              <input type="text" id="sched-cron-myntra" class="input mono input-cron" placeholder="cron (optional), e.g. 0 9,15 * * *" spellcheck="false" aria-label="Cron expression for myntra">
-              <span class="hint" id="sched-next-myntra">Next: --</span>
-              <span class="hint" id="sched-last-myntra">Last: --</span>
-              <button id="btn-run-myntra" class="btn btn-secondary btn-sm" data-run-task="myntra">Run Now</button>
+              <input type="time" id="sched-time-myntra" class="input input-sm" value="01:00" aria-label="Myntra daily time">
+              <input type="text" id="sched-cron-myntra" class="input input-sm mono input-cron" placeholder="cron (optional), e.g. 0 9,15 * * *" spellcheck="false" aria-label="Cron expression for myntra">
+              <div class="sched-row-actions">
+                <button type="button" id="btn-run-myntra" class="btn btn-secondary btn-sm" data-run-task="myntra">Run Now</button>
+              </div>
+              <span class="hint sched-meta-next" id="sched-next-myntra">Next: --</span>
+              <span class="hint sched-meta-last" id="sched-last-myntra">Last: --</span>
             </div>
-            <div class="form-row sched-task-row" data-task="reviews">
+
+            <div class="sched-task-row" data-task="reviews">
               <label class="switch-label"><input type="checkbox" id="sched-enable-reviews"> <strong>Reviews</strong></label>
-              <input type="time" id="sched-time-reviews" class="input" value="08:00">
-              <input type="text" id="sched-cron-reviews" class="input mono input-cron" placeholder="cron (optional), e.g. 0 9,15 * * *" spellcheck="false" aria-label="Cron expression for reviews">
-              <span class="hint" id="sched-next-reviews">Next: --</span>
-              <span class="hint" id="sched-last-reviews">Last: --</span>
-              <button id="btn-run-reviews" class="btn btn-secondary btn-sm" data-run-task="reviews">Run Now</button>
+              <input type="time" id="sched-time-reviews" class="input input-sm" value="08:00" aria-label="Reviews daily time">
+              <input type="text" id="sched-cron-reviews" class="input input-sm mono input-cron" placeholder="cron (optional), e.g. 0 9,15 * * *" spellcheck="false" aria-label="Cron expression for reviews">
+              <div class="sched-row-actions">
+                <button type="button" id="btn-run-reviews" class="btn btn-secondary btn-sm" data-run-task="reviews">Run Now</button>
+              </div>
+              <span class="hint sched-meta-next" id="sched-next-reviews">Next: --</span>
+              <span class="hint sched-meta-last" id="sched-last-reviews">Last: --</span>
             </div>
           </div>
-          <p class="hint" id="sched-timezone-label">Timezone: --</p>
 
           <div class="button-group-right">
-            <button id="btn-save-scheduler" class="btn btn-primary">Save Scheduler Settings</button>
+            <button type="button" id="btn-save-scheduler" class="btn btn-primary">Save Scheduler Settings</button>
           </div>
+        </div>
 
-          <h3>FBF Recall OTP</h3>
-          <p class="hint">When a recall run waits for a Seller Hub OTP, enter the code here.</p>
+        <div class="card settings-box">
+          <h3>FBF Recall OTP Verification</h3>
+          <p class="subtitle">When a Recall run pauses for Seller Hub verification, enter the OTP code below.</p>
           <div class="form-row">
             <div class="form-group">
               <label>Active Recall Job</label>
               <span id="recall-otp-job" class="countdown-val">none</span>
             </div>
             <div class="form-group">
-              <label>One-Time Code</label>
-              <input type="text" id="recall-otp-code" class="input" inputmode="numeric" autocomplete="one-time-code" placeholder="6-digit code">
+              <label for="recall-otp-code">One-Time Code</label>
+              <input type="text" id="recall-otp-code" class="input mono" inputmode="numeric" autocomplete="one-time-code" placeholder="6-digit code">
             </div>
-            <div class="form-group">
-              <label>&nbsp;</label>
-              <button id="btn-submit-recall-otp" class="btn btn-primary">Submit OTP</button>
+            <div class="form-group form-group-end">
+              <button type="button" id="btn-submit-recall-otp" class="btn btn-primary">Submit OTP</button>
             </div>
           </div>
           <p class="hint" id="recall-otp-feedback"></p>
@@ -747,14 +749,33 @@
       <section id="tab-session" class="tab-pane">
         <div class="pane-header">
           <h2 class="ts-title">Marketplace Sign-ins</h2>
-          <p>Cookies are saved cleanly on this computer so sign-ins stay active across runs. If a prompt appears, finish verification in the opened browser window or enter the OTP code here.</p>
+          <p>Cookies are stored in this installation's data folder and DPAPI-backed on Windows so logins stay signed in across runs and updates.</p>
         </div>
 
         <div id="mp-session-grid" class="mp-grid" aria-live="polite">
           <div class="mp-empty" id="mp-session-empty">Sign in to the desktop worker to view marketplace sessions.</div>
         </div>
 
-        <p class="hint mp-privacy">Marketplace credentials come from the server and remain in memory only.</p>
+        <div class="card settings-box" id="fk-creds-card">
+          <h3>Save Flipkart Seller Login (DPAPI Encrypted)</h3>
+          <p class="subtitle">Encrypted locally inside data/ with backup in LocalAppData; enables unattended Seller Hub login when cookies expire.</p>
+          <div id="fk-creds-form" class="form-row">
+            <div class="form-group">
+              <label for="input-fk-cred-email">Flipkart Seller Email or Phone</label>
+              <input type="text" id="input-fk-cred-email" class="input" autocomplete="off" placeholder="seller@company.com">
+            </div>
+            <div class="form-group">
+              <label for="input-fk-cred-password">Password</label>
+              <input type="password" id="input-fk-cred-password" class="input" autocomplete="new-password" placeholder="Enter Seller Hub password">
+            </div>
+            <div class="form-group form-group-end-compact">
+              <button type="button" id="btn-save-fk-creds" class="btn btn-primary">Save Flipkart Login</button>
+            </div>
+          </div>
+          <span id="fk-cred-feedback" class="test-feedback" role="status"></span>
+        </div>
+
+        <p class="hint mp-privacy">Credentials provided from the web console or stored on this node are never displayed in plaintext.</p>
       </section>
 
       <!-- TAB 6: TERMINAL LOGS -->
@@ -762,18 +783,18 @@
         <div class="pane-header terminal-header">
           <div>
             <h2 class="ts-title">Live Streaming Logs</h2>
-            <p>Real-time worker events, queue claims, and database sync status.</p>
+            <p>Real-time worker events, queue claims, and database relay status.</p>
           </div>
           <div class="terminal-controls">
-            <select id="log-filter" class="input input-sm">
+            <select id="log-filter" class="input input-sm" aria-label="Filter logs by severity">
               <option value="ALL">All Levels</option>
               <option value="INFO">Info</option>
               <option value="SUCCESS">Success</option>
               <option value="WARN">Warnings</option>
               <option value="ERROR">Errors</option>
             </select>
-            <button id="btn-clear-logs" class="btn btn-secondary btn-sm">Clear</button>
-            <button id="btn-download-logs" class="btn btn-secondary btn-sm">Download</button>
+            <button type="button" id="btn-clear-logs" class="btn btn-secondary btn-sm">Clear</button>
+            <button type="button" id="btn-download-logs" class="btn btn-secondary btn-sm">Download</button>
           </div>
         </div>
 
@@ -814,23 +835,23 @@
           </div>
           <p id="srv-error" class="srv-error hidden" role="alert"></p>
           <div class="test-db-row">
-            <button id="btn-sync-now" class="btn btn-secondary">Sync Now</button>
+            <button type="button" id="btn-sync-now" class="btn btn-secondary">Sync Now</button>
             <span id="sync-feedback" class="test-feedback"></span>
           </div>
         </div>
 
-        <!-- Local Staging Queue Management -->
+        <!-- Local Staging & Clean Working Folders -->
         <div class="card settings-box">
-          <h3>Local Staging Queue &amp; Cleanup</h3>
-          <p class="subtitle">Scraped files stage on disk only while in flight and clear once stored in PostgreSQL.</p>
+          <h3>Working Folders, Staging &amp; Cleanup</h3>
+          <p class="subtitle">Downloads go into data/downloads inside the app folder and auto-delete after DB ingestion; cookies persist in data/sessions.</p>
           <div class="form-row">
             <div class="form-group">
-              <label>Unpushed Staging Files</label>
+              <label for="cfg-staging-status">Unpushed Staging Files</label>
               <input type="text" id="cfg-staging-status" class="input" readonly value="0 files pending">
             </div>
           </div>
           <div class="test-db-row">
-            <button id="btn-flush-staging" class="btn btn-secondary">Flush Staging Queue</button>
+            <button type="button" id="btn-flush-staging" class="btn btn-secondary">Flush Staging Queue</button>
             <span id="staging-feedback" class="test-feedback"></span>
           </div>
         </div>
@@ -841,12 +862,12 @@
           <p class="subtitle" id="db-card-subtitle">Connection used to store scraped offers, listings, prices, and queue state. Provided automatically after sign-in unless overridden below.</p>
           <div class="form-row">
             <div class="form-group flex-2">
-              <label>Database Connection URL</label>
+              <label for="cfg-db-url">Database Connection URL</label>
               <input type="text" id="cfg-db-url" class="input mono" placeholder="postgresql://user:password@host:port/database">
             </div>
           </div>
           <div class="test-db-row">
-            <button id="btn-test-db" class="btn btn-secondary">Test Connection</button>
+            <button type="button" id="btn-test-db" class="btn btn-secondary">Test Connection</button>
             <span id="test-db-feedback" class="test-feedback"></span>
           </div>
         </div>
@@ -857,17 +878,17 @@
           <p class="subtitle">Checks GitHub Releases for newer desktop packages and updates when idle.</p>
           <div class="form-row">
             <div class="form-group">
-              <label>GitHub Repository (owner/repo)</label>
+              <label for="cfg-github-repo">GitHub Repository (owner/repo)</label>
               <input type="text" id="cfg-github-repo" class="input" value="pawanshukla500/scraper-youthnic">
             </div>
             <div class="form-group">
-              <label>Current Installed Version</label>
-              <input type="text" id="cfg-current-version" class="input" readonly value="v1.1.4">
+              <label for="cfg-current-version">Current Installed Version</label>
+              <input type="text" id="cfg-current-version" class="input mono" readonly value="v1.1.11">
             </div>
           </div>
 
           <div class="update-check-box">
-            <button id="btn-manual-check-update" class="btn btn-primary">
+            <button type="button" id="btn-manual-check-update" class="btn btn-primary">
               Check for Updates
             </button>
             <span id="update-check-status" class="update-status-text"></span>
@@ -877,18 +898,18 @@
           <div id="update-details-card" class="update-details-card hidden">
             <div class="update-details-header">
               <h4 id="modal-release-name">Release Name</h4>
-              <span id="modal-release-tag" class="badge badge-success">v1.1.4</span>
+              <span id="modal-release-tag" class="badge badge-success">v1.1.11</span>
             </div>
             <div class="update-meta">
               <span>Published: <strong id="modal-release-date">--</strong></span>
               <span>Asset Size: <strong id="modal-release-size">-- MB</strong></span>
             </div>
             <div class="update-notes">
-              <label>Changelog / Release Notes:</label>
+              <label>Release Notes</label>
               <pre id="modal-release-notes" class="notes-pre"></pre>
             </div>
             <div class="update-download-actions">
-              <button id="btn-start-download-update" class="btn btn-success">
+              <button type="button" id="btn-start-download-update" class="btn btn-primary">
                 Download &amp; Restart
               </button>
             </div>
@@ -897,7 +918,7 @@
 
         <div class="button-group-right config-save-bar">
           <span id="save-config-feedback" class="test-feedback"></span>
-          <button id="btn-save-all-settings" class="btn btn-primary">Save All Configuration</button>
+          <button type="button" id="btn-save-all-settings" class="btn btn-primary">Save All Configuration</button>
         </div>
       </section>
     </main>

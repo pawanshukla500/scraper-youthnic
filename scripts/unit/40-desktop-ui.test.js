@@ -218,10 +218,25 @@ async function main() {
     await page.waitForFunction(() => document.getElementById('otp-dialog').classList.contains('hidden'));
     const otpPost = state.posts.filter((p) => p.url === '/api/sessions/amazon/otp').pop();
     assert.deepStrictEqual(otpPost.body, { code: '481516' });
+
+    /* 6b - job-based OTP (kind: 'recall', no marketplace field) never says "undefined is waiting" */
+    state.otpPending = [{ kind: 'recall', jobId: 31, target: 'recall' }];
+    await page.evaluate(() => window.FdwAgentUi.refreshAgent());
+    await page.waitForFunction(() => !document.getElementById('otp-dialog').classList.contains('hidden'));
+    const jobOtpSub = await text(page, '#otp-subtitle');
+    assert.ok(!/undefined/i.test(jobOtpSub), `OTP subtitle must never contain undefined (got: ${jobOtpSub})`);
+    assert.match(jobOtpSub, /FBF Recall #31/i);
+    await page.type('#otp-input', '654321');
+    await page.click('#btn-otp-submit');
+    await page.waitForFunction(() => document.getElementById('otp-dialog').classList.contains('hidden'));
+    const recallOtpPost = state.posts.filter((p) => p.url === '/api/recalls/otp').pop();
+    assert.deepStrictEqual(recallOtpPost.body, { jobId: 31, code: '654321' });
     state.otpPending = [];
 
-    /* 7 - scheduler: banner, cron round trip, validation */
+    /* 7 - scheduler: banner, cron round trip, validation, styled Recall Start button */
     await tab(page, 'tab-scheduler');
+    const recallBtnCls = await page.$eval('#btn-start-recall', (n) => n.className);
+    assert.ok(recallBtnCls.includes('btn-primary') || recallBtnCls.includes('btn-secondary'), `btn-start-recall must have styled button variant (got: ${recallBtnCls})`);
     await page.waitForFunction(() => !document.getElementById('sched-managed-banner').classList.contains('hidden'));
     assert.match(await text(page, '#sched-managed-detail'), /version 7/);
     assert.strictEqual(await page.$eval('#sched-cron-offers', (n) => n.value), '0 9,15 * * *');
@@ -268,7 +283,17 @@ async function main() {
     await sleep(200);
     assert.strictEqual(await page.evaluate(() => window.__xss), undefined, 'markup in server text stays text');
 
-    /* 10 - narrow window: header stays on one line and nothing overflows horizontally */
+    /* 9b - Flipkart encrypted credentials card inside Marketplace Logins submits cleanly */
+    await tab(page, 'tab-session');
+    await page.type('#input-fk-cred-email', 'seller@example.com');
+    await page.type('#input-fk-cred-password', 'secret123');
+    await page.click('#btn-save-fk-creds');
+    await page.waitForFunction(() => /saved/i.test(document.getElementById('fk-cred-feedback').textContent));
+    const fkCredPost = state.posts.filter((p) => p.url === '/api/sessions/flipkart/credentials').pop();
+    assert.deepStrictEqual(fkCredPost.body, { email: 'seller@example.com', password: 'secret123' });
+    assert.strictEqual(await page.$eval('#input-fk-cred-password', (n) => n.value), '', 'Flipkart password field cleared after save');
+
+    /* 10 - narrow window & mobile (390px): header stays clean and zero horizontal overflow */
     await page.close();
     state.agent.restartPending = false;
     state.agent.lastError = null;
@@ -278,6 +303,11 @@ async function main() {
     assert.ok(header < 80, `header does not wrap at the shell's minimum width (was ${header}px)`);
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
     assert.ok(overflow <= 1, `no horizontal overflow at 950px (was ${overflow}px)`);
+    await page.close();
+
+    page = await open(390, 844);
+    const mobileOverflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    assert.ok(mobileOverflow <= 1, `no horizontal overflow at 390px mobile width (was ${mobileOverflow}px)`);
     await page.close();
 
     /* 11 - signed out again: sessions are cleared, overlay returns */
