@@ -135,6 +135,7 @@ async function loadSession(email) {
 }
 
 async function ensureLoggedIn(page, jobId, sellerCreds, log) {
+  const effectiveEmail = (sellerCreds && sellerCreds.email) || 'desktop-manual-session';
   const waitForOtp = async () => {
     await updateJob(jobId, { status: 'awaiting_otp' });
     await appendLog(jobId, 'info', 'OTP required - enter it on the Active Listings page', log);
@@ -144,7 +145,7 @@ async function ensureLoggedIn(page, jobId, sellerCreds, log) {
     return code;
   };
 
-  const savedSession = await loadSession(sellerCreds.email);
+  const savedSession = await loadSession(effectiveEmail);
   if (savedSession) {
     await appendLog(jobId, 'info', 'Restoring saved Flipkart seller session', log);
     await restoreSession(page, savedSession);
@@ -154,12 +155,16 @@ async function ensureLoggedIn(page, jobId, sellerCreds, log) {
       const isDashboard = await waitForDashboard(page, 15_000);
       if (isDashboard) {
         await appendLog(jobId, 'info', 'Seller session validated successfully', log);
-        await persistSession(page, sellerCreds.email);
+        await persistSession(page, savedSession.seller_email || effectiveEmail);
         return;
       }
     } catch (err) {
       await appendLog(jobId, 'warn', `Session validation failed (${err.message}) - re-authenticating`, log);
     }
+  }
+
+  if (!sellerCreds || !sellerCreds.email || !sellerCreds.password) {
+    throw new Error('Flipkart seller session expired and no credentials are configured. Configure them in Settings or Desktop.');
   }
 
   await appendLog(jobId, 'info', `Signing into Flipkart Seller Hub as ${sellerCreds.email}`, log);
@@ -565,6 +570,7 @@ async function clickTopListingDownloadButton(page) {
  */
 async function runActiveListingsScrape({
   jobId,
+  credentials = null,
   isAborted = () => false,
   log = defaultLog(jobId),
   onPreview = () => {},
@@ -576,8 +582,15 @@ async function runActiveListingsScrape({
 
   clearStaleChromeProfiles({ olderThanMs: 15 * 60_000 });
 
-  const sellerCreds = await getSellerCredentials();
-  if (!sellerCreds.email || !sellerCreds.password) {
+  const dbCreds = await getSellerCredentials();
+  const sellerCreds =
+    credentials && credentials.email && credentials.password
+      ? credentials
+      : dbCreds;
+  const savedSessionFallback = (!sellerCreds.email || !sellerCreds.password)
+    ? await loadSession(sellerCreds.email || 'desktop-manual-session')
+    : null;
+  if ((!sellerCreds.email || !sellerCreds.password) && !savedSessionFallback) {
     throw new Error('Flipkart seller credentials missing. Configure them in Settings or .env');
   }
 

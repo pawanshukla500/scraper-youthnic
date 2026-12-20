@@ -37,13 +37,13 @@ class ReviewsWorker extends EventEmitter {
   }
 
   async stop() {
-    if (!this.isRunning) return;
+    if (!this.isRunning || this.shouldAbort) return;
     this.log('warn', 'Reviews scraping cancellation requested...');
     this.shouldAbort = true;
     if (this.currentJobId) {
       try {
         await db.query(
-          `UPDATE review_scrape_jobs SET status = 'cancelled', finished_at = now() WHERE id = $1`,
+          `UPDATE review_scrape_jobs SET status = 'cancelled', finished_at = now() WHERE id = $1 AND status <> 'cancelled'`,
           [this.currentJobId]
         );
       } catch (_) {}

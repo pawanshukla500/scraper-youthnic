@@ -695,6 +695,7 @@ async function ensureSession({
   onManual,
   manualTimeoutMs = MANUAL_TIMEOUT_MS,
   pollMs = MANUAL_POLL_MS,
+  shouldAbort = null,
   updatedByDevice,
 } = {}) {
   const adapter = getAdapter(marketplace);
@@ -779,16 +780,25 @@ async function ensureSession({
 
     // 3) Manual fallback in a visible browser; poll until signed in.
     if (allowManual && !headless) {
+      if (typeof shouldAbort === 'function' && shouldAbort()) {
+        return done({ ok: false, state: 'aborted', aborted: true, method: null, cookieCount: 0, page });
+      }
       if (typeof onManual === 'function') onManual();
       notify(`Please sign in to ${marketplace} in the opened browser window (15 min).`);
       const start = Date.now();
       while (Date.now() - start < manualTimeoutMs) {
+        if (typeof shouldAbort === 'function' && shouldAbort()) {
+          return done({ ok: false, state: 'aborted', aborted: true, method: null, cookieCount: 0, page });
+        }
         if (page.isClosed && page.isClosed()) break;
         if (await adapter.isLoggedIn(page)) {
           const persisted = await persistSession(marketplace, page, { accountKey, method: 'manual', notify, updatedByDevice });
           return done({ ok: true, state: 'valid', method: 'manual', cookieCount: persisted.cookieCount, page });
         }
         await sleep(pollMs);
+      }
+      if (typeof shouldAbort === 'function' && shouldAbort()) {
+        return done({ ok: false, state: 'aborted', aborted: true, method: null, cookieCount: 0, page });
       }
       try {
         await upsertDbSession({ marketplace, accountKey, state: 'needs_manual', lastError: 'Manual sign-in not completed' });

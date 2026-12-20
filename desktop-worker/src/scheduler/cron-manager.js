@@ -581,9 +581,16 @@ class CronManager extends EventEmitter {
     try {
       const args = { ...defaultRunArgs(name), triggeredBy };
       if (name !== 'offers' && name !== 'prices') args.triggeredBy = triggeredBy;
-      await worker.run(args);
+      const runOutcome = await worker.run(args);
       if (workerError) throw workerError;
       const durationMs = Date.now() - startedAt;
+      if (runOutcome && (runOutcome.aborted || runOutcome.status === 'cancelled')) {
+        this.config.tasks[name].lastResult = 'cancelled';
+        this.config.tasks[name].lastDurationMs = durationMs;
+        this.log('warn', `Scheduled ${name} scrape cancelled after ${Math.round(durationMs / 1000)}s.`);
+        this.persist();
+        return { status: 'cancelled', durationMs };
+      }
       this.config.tasks[name].lastResult = 'success';
       this.config.tasks[name].lastDurationMs = durationMs;
       this.log('info', `Scheduled ${name} scrape finished in ${Math.round(durationMs / 1000)}s.`);
@@ -633,7 +640,8 @@ class CronManager extends EventEmitter {
       this.deferred.set(name, { dateStr, slot, since: Date.now(), trigger });
       return outcome;
     }
-    await this.finishClaimedRun(name, dateStr, 'success', null, slot);
+    const finalStatus = outcome && outcome.status === 'cancelled' ? 'cancelled' : 'success';
+    await this.finishClaimedRun(name, dateStr, finalStatus, null, slot);
     return outcome;
   }
 

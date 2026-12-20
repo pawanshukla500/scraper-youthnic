@@ -21,6 +21,7 @@ function findRootSrc() {
 const rootSrc = findRootSrc();
 const { runActiveListingsScrape } = require(path.join(rootSrc, 'scraper', 'active-listings-runner'));
 const otpBus = require(path.join(rootSrc, 'utils', 'otp-bus'));
+const marketplaceAuth = require('../auth/marketplace-auth');
 
 function getOfferDb() {
   return typeof db.forTarget === 'function' ? db.forTarget('offer') : db;
@@ -102,13 +103,13 @@ class ActiveListingsWorker extends EventEmitter {
   }
 
   async stop() {
-    if (!this.isRunning) return;
+    if (!this.isRunning || this.shouldAbort) return;
     this.log('warn', 'Active listings scraping cancellation requested...');
     this.shouldAbort = true;
     if (this.currentJobId) {
       try {
         await getOfferDb().query(
-          `UPDATE active_listing_jobs SET status = 'cancelled', finished_at = now() WHERE id = $1`,
+          `UPDATE active_listing_jobs SET status = 'cancelled', finished_at = now() WHERE id = $1 AND status <> 'cancelled'`,
           [this.currentJobId]
         );
       } catch (_) {}
@@ -169,9 +170,11 @@ class ActiveListingsWorker extends EventEmitter {
 
       // 3. Execute active listings scrape with cross-process OTP relay polling
       this.startOtpRelayPolling();
+      const fkCreds = marketplaceAuth.getConfiguredCredentials('flipkart');
       const outcome = await runActiveListingsScrape({
         jobId: this.currentJobId,
         triggeredBy,
+        credentials: fkCreds && fkCreds.email && fkCreds.password ? fkCreds : null,
         isAborted: () => this.shouldAbort,
         log: logAdapter,
         onPreview: (img) => this.emit('preview', { jobId: this.currentJobId, image: img }),

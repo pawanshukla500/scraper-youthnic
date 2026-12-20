@@ -103,13 +103,13 @@ class RecallWorker extends EventEmitter {
   }
 
   async stop() {
-    if (!this.isRunning) return;
+    if (!this.isRunning || this.shouldAbort) return;
     this.log('warn', 'FBF Recall scraping cancellation requested...');
     this.shouldAbort = true;
     if (this.currentJobId) {
       try {
         await db.query(
-          `UPDATE recall_scrape_jobs SET status = 'cancelled', finished_at = now() WHERE id = $1`,
+          `UPDATE recall_scrape_jobs SET status = 'cancelled', finished_at = now() WHERE id = $1 AND status <> 'cancelled'`,
           [this.currentJobId]
         );
       } catch (_) {}

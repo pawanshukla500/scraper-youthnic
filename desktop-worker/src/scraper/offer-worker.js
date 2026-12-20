@@ -54,12 +54,12 @@ class OfferWorker extends EventEmitter {
   }
 
   async stop() {
-    if (!this.isRunning) return;
+    if (!this.isRunning || this.shouldAbort) return;
     this.log('warn', 'Offer scraping cancellation requested...');
     this.shouldAbort = true;
     if (this.currentJobId) {
       try {
-        await db.query(`UPDATE scrape_jobs SET status = 'cancelled', finished_at = now() WHERE id = $1`, [this.currentJobId]);
+        await db.query(`UPDATE scrape_jobs SET status = 'cancelled', finished_at = now() WHERE id = $1 AND status <> 'cancelled'`, [this.currentJobId]);
       } catch (_) {}
     }
     if (this.activeBrowser) {
@@ -167,7 +167,15 @@ class OfferWorker extends EventEmitter {
         headless: false,
         notify: (m) => this.log('info', m),
         onManual: () => this.emit('need_login'),
+        shouldAbort: () => this.shouldAbort,
       });
+      if (this.shouldAbort || session.aborted) {
+        if (this.currentJobId) {
+          await db.query(`UPDATE scrape_jobs SET status = 'cancelled', finished_at = now() WHERE id = $1 AND status <> 'cancelled'`, [this.currentJobId]).catch(() => {});
+        }
+        this.log('warn', 'Offer scrape aborted during login.');
+        return;
+      }
       if (!session.ok) {
         throw new Error(`Flipkart Seller login failed (state: ${session.state}). Complete sign-in in the opened Chrome window, then retry.`);
       }

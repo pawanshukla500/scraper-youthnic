@@ -496,7 +496,7 @@ if (process.env.DESKTOP_NO_AUTOSTART !== '1') {
           review_scrape_jobs: reviewsWorker,
         };
         const targetWorker = tableWorkerMap[event.table];
-        if (targetWorker && targetWorker.isRunning && Number(targetWorker.currentJobId) === Number(event.id)) {
+        if (targetWorker && targetWorker.isRunning && !targetWorker.shouldAbort && Number(targetWorker.currentJobId) === Number(event.id)) {
           addLog('Queue', 'warn', `Web dashboard cancelled Job #${event.id} on ${event.table}; stopping local worker...`);
           Promise.resolve(targetWorker.stop()).catch(() => {});
         }

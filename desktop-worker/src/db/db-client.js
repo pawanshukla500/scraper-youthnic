@@ -708,7 +708,8 @@ async function ensureTargetQueueTriggers(target, tables) {
       CREATE OR REPLACE FUNCTION notify_job_queue_event()
       RETURNS trigger AS $$
       BEGIN
-        IF NEW.status IN ('queued', 'pending', 'cancelled') THEN
+        IF NEW.status IN ('queued', 'pending', 'cancelled')
+           AND (TG_OP = 'INSERT' OR OLD.status IS DISTINCT FROM NEW.status) THEN
           PERFORM pg_notify('job_queue_events', json_build_object('table', TG_TABLE_NAME, 'id', NEW.id, 'status', NEW.status)::text);
         END IF;
         RETURN NEW;

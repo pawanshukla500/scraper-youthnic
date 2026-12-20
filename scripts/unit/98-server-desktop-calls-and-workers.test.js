@@ -622,6 +622,60 @@ async function runMockedTests() {
       assert.ok(csSrc.includes('_lastSyncedSchedKey'), 'WinForms must track remote schedule updates live');
       assert.ok(csSrc.includes('expectedSha256'), 'WinForms updater must forward SHA256 checksum metadata');
 
+      // ------------------------------------------------------------------
+      // 8. Live-E2E Regression Guards (pg_notify loop, resumeIncomplete, cron cancelled, UI sync)
+      // ------------------------------------------------------------------
+      // 8a. Postgres trigger must NOT re-emit job_queue_events on idempotent cancelled -> cancelled updates
+      const listenClient = new Client({ connectionString: primaryDb.url });
+      await listenClient.connect();
+      const eventsSeen = [];
+      listenClient.on('notification', (msg) => {
+        try { eventsSeen.push(JSON.parse(msg.payload)); } catch (_) {}
+      });
+      await listenClient.query('LISTEN job_queue_events');
+      const trigJob = await primaryDirectClient.query(
+        `INSERT INTO scrape_jobs (status, triggered_by) VALUES ('queued', 'trig-test-98') RETURNING id`
+      );
+      const tjId = trigJob.rows[0].id;
+      await new Promise((r) => setTimeout(r, 80));
+      await primaryDirectClient.query(`UPDATE scrape_jobs SET status = 'running' WHERE id = $1`, [tjId]);
+      await primaryDirectClient.query(`UPDATE scrape_jobs SET status = 'cancelled' WHERE id = $1`, [tjId]);
+      await primaryDirectClient.query(`UPDATE scrape_jobs SET status = 'cancelled' WHERE id = $1`, [tjId]);
+      await primaryDirectClient.query(`UPDATE scrape_jobs SET status = 'cancelled' WHERE id = $1`, [tjId]);
+      await new Promise((r) => setTimeout(r, 150));
+      await listenClient.end();
+      const cancelEvents = eventsSeen.filter((e) => e.table === 'scrape_jobs' && Number(e.id) === tjId && e.status === 'cancelled');
+      assert.strictEqual(cancelEvents.length, 1, `trigger must fire cancelled notification exactly once, got ${cancelEvents.length}`);
+
+      // 8b. resumeIncomplete must preserve queued & desktop-claimed jobs and skip VPS resume in desktop mode
+      const qKeep = await primaryDirectClient.query(
+        `INSERT INTO scrape_jobs (status, started_at, triggered_by) VALUES ('queued', now() - interval '1 hour', 'keep-q-98') RETURNING id`
+      );
+      const dKeep = await primaryDirectClient.query(
+        `INSERT INTO scrape_jobs (status, claimed_by_device, started_at, triggered_by)
+         VALUES ('running', 'dev-active-98', now() - interval '1 hour', 'keep-d-98') RETURNING id`
+      );
+      process.env.DATABASE_URL = primaryDb.url;
+      process.env.EXECUTION_MODE = 'desktop';
+      delete require.cache[require.resolve('../../src/utils/resumeIncomplete')];
+      const resumeMod = require('../../src/utils/resumeIncomplete');
+      await resumeMod.markOrphanedOfferJobs();
+      const qAfter = await primaryDirectClient.query(`SELECT status FROM scrape_jobs WHERE id = $1`, [qKeep.rows[0].id]);
+      const dAfter = await primaryDirectClient.query(`SELECT status FROM scrape_jobs WHERE id = $1`, [dKeep.rows[0].id]);
+      assert.strictEqual(qAfter.rows[0].status, 'queued', 'queued desktop job must not be failed on server restart');
+      assert.strictEqual(dAfter.rows[0].status, 'running', 'desktop-claimed running job must not be failed on server restart');
+      const skipRes = await resumeMod.resumeIncompleteScrapesOnBoot();
+      assert.strictEqual(skipRes && skipRes.reason, 'execution-mode-desktop');
+
+      // 8c. UI contracts: apiFetchJson guard, window.refreshStatus + agent Sync Now hook, activeElement check
+      const uiAppSrc = fs.readFileSync(path.join(ROOT, 'desktop-worker', 'src', 'ui', 'app.js'), 'utf8');
+      const uiAgentSrc = fs.readFileSync(path.join(ROOT, 'desktop-worker', 'src', 'ui', 'agent.js'), 'utf8');
+      assert.ok(uiAppSrc.includes('async function apiFetchJson'), 'app.js must wrap fetches in apiFetchJson');
+      assert.ok(uiAppSrc.includes('window.refreshStatus = refreshStatus'), 'app.js must expose window.refreshStatus');
+      assert.ok(uiAppSrc.includes('document.activeElement !== timeEl'), 'app.js must not overwrite focused schedule time');
+      assert.ok(uiAppSrc.includes('payload.databaseUrl = dbVal'), 'app.js must forward empty databaseUrl to un-pin');
+      assert.ok(uiAgentSrc.includes('window.refreshStatus'), 'agent.js Sync Now must refresh app.js scheduler/status UI');
+
       console.log('ok: all line-wise server<->desktop calls, multi-DB routing, workers, staging & WinForms contracts verified');
     } finally {
       await splitPriceDirectClient.end().catch(() => {});
@@ -640,6 +694,8 @@ async function runMockedTests() {
     }
     try { await require('../../desktop-worker/src/db/db-client').close?.(); } catch (_) {}
     try { await require('../../src/db').pool?.end?.(); } catch (_) {}
+    try { await require('../../src/db/offerDb').pool?.end?.(); } catch (_) {}
+    try { await require('../../src/db/priceDb').pool?.end?.(); } catch (_) {}
     try { await require('../../src/db/myntraDb').pool?.end?.(); } catch (_) {}
     await splitPriceDb.drop().catch(() => {});
     await primaryDb.drop().catch(() => {});

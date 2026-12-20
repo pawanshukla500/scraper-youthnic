@@ -558,6 +558,9 @@
         btn.disabled = false;
         refreshAgent();
         refreshSessions();
+        if (typeof window.refreshStatus === 'function') window.refreshStatus();
+        if (typeof window.refreshStats === 'function') window.refreshStats();
+        if (typeof window.refreshQueue === 'function') window.refreshQueue();
       }
     });
     renderSessions();

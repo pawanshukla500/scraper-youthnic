@@ -37,14 +37,14 @@ class AmazonWorker extends EventEmitter {
   }
 
   async stop() {
-    if (!this.isRunning) return;
+    if (!this.isRunning || this.shouldAbort) return;
     this.log('warn', 'Amazon ASIN scraping cancellation requested...');
     this.shouldAbort = true;
     amazonAsinJobManager.stopRequested = true;
     if (this.currentJobId) {
       try {
         await db.query(
-          `UPDATE amazon_asin_scrape_jobs SET status = 'cancelled', finished_at = now() WHERE id = $1`,
+          `UPDATE amazon_asin_scrape_jobs SET status = 'cancelled', finished_at = now() WHERE id = $1 AND status <> 'cancelled'`,
           [this.currentJobId]
         );
       } catch (_) {}
